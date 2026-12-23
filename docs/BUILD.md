@@ -18,6 +18,7 @@ Este documento describe los perfiles y comandos previstos. Las rutas concretas d
 | CMake | Docker Linux x86 (scout) | CMake 3.18.4, Ninja 1.8.2, `-S`/`-B` y `cmake/toolchain-linux-x86-scout.cmake` | `hl.so` ELF32 i386 (sin prefijo `lib`) y `hl.so_map.txt` |
 | CMake | Linux x86 (CMake moderno >= 3.21) | Preset `linux-x86-release` (`Ninja`, `cmake/toolchain-linux-x86.cmake`) | `build/linux-x86-release/hl.so` ELF32 i386 |
 | Análisis | Ninja | Preset `analysis-ninja` (`CMAKE_EXPORT_COMPILE_COMMANDS=ON`) o `-S`/`-B` en scout | `compile_commands.json` en el árbol de build ignorado por Git |
+| Host HLDS Linux | Docker Linux x86 | `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a...`), volumen nativo `hl-as-stage0-hlds-runtime` | Carga HLDS app 90 (`buildid 15961496`) con `+map crossfire` |
 
 La imagen oficial scout fijada por digest es:
 
@@ -141,7 +142,29 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
 
      En editores LSP, pasar `--compile-commands-dir=<directorio-build>` en los argumentos de `clangd` (o crear un `.clangd` local ignorado por Git apuntando a `CompilationDatabase: build/analysis-ninja`). Comprobar que entradas como `dlls/zombie.cpp` y `pm_shared/pm_shared.c` contienen los `-I`/`/I`, macros y opciones reales del target `hl`.
 
-7. **Despliegue y arranque del mod**: preparar `<instalación>/half-life-angelscript` con `liblist.gam` y sus rutas de módulo verificadas, incluyendo la DLL del servidor y el cliente de referencia donde corresponda. Usar contenido de una instalación legítima para el smoke. Arrancar HLDS Windows con `"<ruta-hlds>\hlds.exe" -console -game half-life-angelscript +map <mapa-stock>` y Linux con `./hlds_run -game half-life-angelscript +map <mapa-stock>` ajustando solo las opciones comprobadas. Abrir desde Steam con `-game half-life-angelscript`, cargar el mismo mapa y registrar rama, versión y módulo mapeado.
+7. **Despliegue y arranque del mod**: preparar `<instalación>/half-life-angelscript` con `liblist.gam` y sus rutas de módulo verificadas, incluyendo la DLL/SO del servidor y el cliente de referencia donde corresponda. Usar contenido de una instalación legítima para el smoke. En Windows, arrancar HLDS con `"<ruta-hlds>\hlds.exe" -console -game half-life-angelscript +map crossfire` y Steam con `-game half-life-angelscript`, registrando rama, versión, PID y módulo mapeado.
+
+   En Linux, mantener `scout` (EGLIBC 2.15) únicamente para **compilar** y usar un runtime moderno separado para ejecutar HLDS app 90 (`buildid 15961496`):
+
+   - `scout` falló al cargar `engine_i486.so` por `undefined symbol: clock_gettime`.
+   - Ubuntu 24.04 (`glibc 2.39` i386) sobre bind-mount Windows falló en `_stat` sobre `half-life-angelscript/liblist.gam`.
+   - Imagen local verificada para runtime: `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32`), con `Ubuntu GLIBC 2.39-0ubuntu8.13`, `libc6:i386`, `libstdc++6:i386`, etc.
+
+   Copiar la instalación HLDS app 90 (`buildid 15961496`) al subdirectorio `/native/hlds-linux` del volumen nativo Docker `hl-as-stage0-hlds-runtime` (el volumen se monta en `/native`, no en `/native/hlds-linux`), desplegar `hl.so` en `/native/hlds-linux/half-life-angelscript/dlls/hl.so` y ejecutar con `--network none`, `LD_LIBRARY_PATH` y los argumentos comprobados en `baseline/scripts/smoke_linux.ps1` y `smoke_linux.sh`:
+
+   ```powershell
+   $runtimeImage = "sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32"
+   $soDir = "E:\Proyecto PavoTeam\halflife-angelscript-stage0-evidence\candidate\build\linux"
+   $smokeHome = "E:\Proyecto PavoTeam\halflife-angelscript-stage0-evidence\candidate\hosts\smoke-home"
+   & docker run --rm --init --network none `
+     --mount "type=volume,source=hl-as-stage0-hlds-runtime,target=/native" `
+     --mount "type=bind,source=$soDir,target=/artifact,readonly" `
+     --mount "type=bind,source=$smokeHome,target=/smoke-home" `
+     $runtimeImage `
+     sh -eu -c 'host=/native/hlds-linux; mod="$host/half-life-angelscript"; module="$mod/dlls/hl.so"; cp /artifact/hl.so "$module"; sha256sum /artifact/hl.so "$module"; file "$host/hlds_linux" "$module"; export HOME=/smoke-home; cd "$host"; export LD_LIBRARY_PATH="$host:$host/linux32:$HOME/.steam/sdk32${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; ./hlds_linux -console -nobreakpad -insecure -nomaster -game half-life-angelscript -port 27190 +sv_lan 1 +log on +map crossfire +status'
+   ```
+
+   Con el proceso activo dentro del contenedor, capturar el PID de `hlds_linux`, filtrar `/native/hlds-linux/half-life-angelscript/dlls/hl.so` en `/proc/<pid>/maps` (entorno del proceso en el contenedor) y comprobar la línea `Started map "crossfire"` en la salida del servidor.
 
 8. **CI en GitHub Actions**: el workflow `.github/workflows/hl1-build.yml` se dispara en `push` y `pull_request` hacia `exp/angelscript-hl1`. El job `win32-cmake-release` usa `windows-2022` con `cmake --preset win32-release` y `cmake --build --preset win32-release`. El job `linux-x86-scout-release` corre en `ubuntu-latest` e invoca `docker run` sobre la imagen scout fijada por digest (para no ejecutar Actions Node 20 dentro de EGLIBC 2.15), con los mismos comandos `cmake -S /src -B /build -G Ninja ...`. Ambos jobs retienen `manifest.txt` (SHA efectivo), `tools.txt`, `build.log`, reportes de formato/dependencias, `hashes.sha256` y el binario generado incluso al fallar cuando exista. Si se prueba un binario de CI en HLDS, usar el ID de ejecución y cotejar el SHA-256 del artefacto descargado y el desplegado.
 

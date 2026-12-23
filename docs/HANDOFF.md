@@ -43,7 +43,7 @@ Abrir una rama por entrega según el acuerdo de la etapa. Mantener la historia c
 
 | Etapa | Estado de ejecución | Pendiente inmediato |
 | --- | --- | --- |
-| 0 | En ejecución | Validar referencia Valve sobre el SHA base en el checkout aislado del verificador. |
+| 0 | En ejecución | Builds y smokes Win32 y Linux acreditados para baseline (`b1b5cf58...`) y candidato CMake (`5658f288...`). Falta verificar el SHA consolidado, publicar al remoto y validar CI. |
 | 1 | Sin iniciar | Baseline aceptado y decisión de inicio. |
 | 2 | Sin iniciar | Suite y ABI x86 de la Etapa 1 aceptadas. |
 | 3 | Sin iniciar | Ciclo de vida y contratos del runtime aceptados. |
@@ -53,10 +53,19 @@ Se observó que `master` del fork apunta a la base indicada y GitHub Actions est
 
 ## Referencia Valve de la Etapa 0
 
-El verificador trabajó sobre `b1b5cf5892918535619b2937bb927e46cb097ba1` en `halflife-angelscript-stage0-verify`. El directorio `halflife-angelscript-stage0-evidence/baseline` contiene los logs, scripts de verificación, manifiestos y binarios por plataforma.
+El verificador trabajó sobre `b1b5cf5892918535619b2937bb927e46cb097ba1` en `halflife-angelscript-stage0-verify`. La evidencia está en `E:\Proyecto PavoTeam\halflife-angelscript-stage0-evidence\baseline`.
 
-- **Win32.** VS 2022 17.14, MSVC 14.44.35207 (`v143`), SDK 10.0.26100.0 y `/MT`. Se usó `v143` porque este equipo no tenía `v142` ni ATL/MFC registrados. MSBuild devolvió 0 para `hldll` y `hl_cdll`. Las dos DLL son PE32 x86. HLDS mapeó la DLL del mod y cargó `crossfire`. Al arrancar desde Steam se verificaron ambas DLL mapeadas y un marcador del archivo de carga del mapa.
-- **Linux.** Docker con scout `sha256:d721294557004228c91057292a61d108d9192aca0cd2623792b065e05c0babc7` y gcc/g++ 5.4.1. El checkout Windows materializó `linux/libSDL2.so` como texto. Se usó un archive del SHA base, se extrajo en el sistema de archivos del contenedor y se normalizó el final de línea de `linux/gendbg.sh` en esa copia de build. `make -C linux -j4 CREATE_OUTPUT_DIRS=1 hl hl_cdll` devolvió 0 y produjo dos ELF32 i386. Los fallos anteriores se conservaron por separado y el checkout Git del verificador quedó intacto.
+- **Win32.** VS 2022 17.14, MSVC 14.44.35207 (`v143`), SDK 10.0.26100.0 y `/MT` (sin `v142` ni ATL/MFC en el host). `hl.dll` (`1,202,176` B, SHA-256 `29448c16be960c1abe406de1e30360afece47228cc928781cf50a98473e33f20`, `KERNEL32.dll`, `489` exports) y `client.dll` (`819,200` B, SHA-256 `9cdcce4a330dcf9620aab754746008c112df9508e8633060b734b8820ff3a6e8`, `640` exports). Smokes PASS en HLDS (PID `19336`, `crossfire` CRC `1997150937`, marcador `STAGE0_MAP_LOADED_639335834808244232`) y Steam `hl.exe` (PID `30292`, ambas DLL mapeadas y verificadas).
+- **Linux.** Build en `scout` (`sha256:d721294557004228c91057292a61d108d9192aca0cd2623792b065e05c0babc7`, gcc/g++ 5.4.1) extrayendo un `git archive` dentro del contenedor (`make -C linux -j4 CREATE_OUTPUT_DIRS=1 hl hl_cdll`; CRLF normalizado solo en el helper efímero de post-build). `hl.so` (`7,611,382` B, SHA-256 `77f728eaa982890cf0d0c57c7a52c7b176de8a3b8d6edfe15160cde8b2e4d773`, `NEEDED: libgcc_s.so.1, libc.so.6`, máx. `GLIBC_2.4` / `GCC_3.0`) y `client.so` (`4,303,315` B, SHA-256 `913466e2b08925c9abb5c21df1c05953cbc51deb2fc7b9cbc28172359dbb1323`). Smoke HLDS app 90 (`buildid 15961496`) PASS en `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32`, `Ubuntu GLIBC 2.39-0ubuntu8.13`) sobre volumen nativo `hl-as-stage0-hlds-runtime`: PID `18`, `/native/hlds-linux/half-life-angelscript/dlls/hl.so` mapeado con SHA-256 coincidente, marcador `STAGE0_MAP_LOADED_1797989405_7` y `Started map "crossfire" (CRC "1997150937")` (`baseline/logs/hlds-linux-valve-proof.log`).
+
+## Candidato CMake de la Etapa 0 (`5658f288a357bab2f82b00868d4aca33c33cfbd4`)
+
+Los resultados y hashes siguientes pertenecen exclusivamente al commit de build `5658f288a357bab2f82b00868d4aca33c33cfbd4` (no deben atribuirse al futuro SHA consolidado de documentación). Evidencia en `E:\Proyecto PavoTeam\halflife-angelscript-stage0-evidence\candidate`.
+
+- **Win32 CMake (`win32-release`).** MSVC `19.44.35230.0`, CMake `3.31.6-msvc6`, SDK `10.0.26100.0`, `/MT`. `hl.dll` (`1,177,088` B, SHA-256 `8433862a212f11630b707b2e0c8da122ce7d31559f5e56b32fdc5c34011fbfa3`, PE32 x86, `KERNEL32.dll`, `489` funciones / `489` nombres, `windows-exports-diff.txt` = `0` bytes vs Valve). Base Ninja: `102` entradas (`logs/compile_commands.json`). Smokes PASS en HLDS (PID `12592`, `Loading map "crossfire"`, marcador `STAGE0_MAP_LOADED_639335841190428086`) y Steam `hl.exe` (PID `36884`, `client.dll` Valve `9cdcce4a330dcf9620aab754746008c112df9508e8633060b734b8820ff3a6e8` + `hl.dll` CMake `8433862a...`, mismo marcador).
+- **Linux CMake (`scout`).** ELF32 i386, `hl.so` (`7,552,445` B, SHA-256 `f7d634f8f13778248c8327ae4e16897b400dba9c284942e9d79168812d44da82`, `SONAME: hl.so`, `NEEDED: libstdc++.so.6, libm.so.6, libgcc_s.so.1, libc.so.6`, máx. `GLIBC_2.4` / `GLIBCXX_3.4` / `CXXABI_1.3.8` / `GCC_3.0`, `501` líneas de exports, `linux-exports-diff.txt` = `0` bytes vs Valve). Base Ninja: `103` entradas (`logs/compile_commands-linux.json`, incluye `dlls/vehicle.cpp`). Smoke HLDS app 90 (`buildid 15961496`) PASS en el mismo runtime Ubuntu 24.04 y volumen nativo `hl-as-stage0-hlds-runtime`: PID `15`, `/native/hlds-linux/half-life-angelscript/dlls/hl.so` mapeado con SHA-256 coincidente, marcador `STAGE0_MAP_LOADED_1797989430_7` y `Started map "crossfire" (CRC "1997150937")` (`candidate/logs/hlds-linux-cmake-proof.log`).
+- **Perfiles Linux HLDS descartados.** Se conservaron los fallos previos en `baseline/logs/hlds-linux-scout-failed.log` (`clock_gettime` en `scout`) y en los intentos sobre bind-mount Windows (`_stat` sobre `liblist.gam`, reflejados todavía en `STATUS.md`/`manifest.json` antes de repetir en volumen nativo; ver detalles en [BUILD.md](BUILD.md)).
+- **Pendiente para cerrar Etapa 0.** Solo faltan la verificación del SHA documental consolidado, la publicación al remoto y el CI correspondiente. El coordinador realizará el commit documental, verificará esa revisión y completará el cierre en el manifiesto externo para evitar autorreferencia.
 
 ## Registro por candidato
 
