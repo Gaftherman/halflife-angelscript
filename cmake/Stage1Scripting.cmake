@@ -103,22 +103,25 @@ if(NOT _hl_stage_ready)
     message(FATAL_ERROR "No sdk/ file paths found in patch: ${HL_AS_PATCH_FILE}")
   endif()
 
-  set(_hl_any_crlf FALSE)
   foreach(_hl_rel_path IN LISTS _hl_touched_paths)
     set(_hl_touched_abs "${_hl_stage_tmp}/${_hl_rel_path}")
     if(EXISTS "${_hl_touched_abs}" AND NOT IS_DIRECTORY "${_hl_touched_abs}")
-      file(READ "${_hl_touched_abs}" _hl_file_raw)
-      string(FIND "${_hl_file_raw}" "\r\n" _hl_crlf_pos)
-      if(NOT _hl_crlf_pos EQUAL -1)
-        set(_hl_any_crlf TRUE)
-        string(REPLACE "\r\n" "\n" _hl_file_lf "${_hl_file_raw}")
-        file(WRITE "${_hl_touched_abs}" "${_hl_file_lf}")
+      file(READ "${_hl_touched_abs}" _hl_file_hex HEX)
+      string(FIND "${_hl_file_hex}" "0d0a" _hl_crlf_pos)
+      if(NOT _hl_crlf_pos EQUAL -1 AND EXISTS "${HL_AS_ROOT}/.git")
+        execute_process(
+          COMMAND "${GIT_EXECUTABLE}" -c "safe.directory=${HL_AS_ROOT}" -c core.autocrlf=false -c core.eol=lf -C "${HL_AS_ROOT}" show "HEAD:${_hl_rel_path}"
+          OUTPUT_FILE "${_hl_touched_abs}"
+          RESULT_VARIABLE _hl_show_rc
+          ERROR_VARIABLE _hl_show_err
+        )
+        if(NOT "${_hl_show_rc}" STREQUAL "0")
+          file(REMOVE_RECURSE "${_hl_stage_tmp}")
+          message(FATAL_ERROR "Failed to restore LF blob for ${_hl_rel_path} from ${HL_AS_ROOT} (exit ${_hl_show_rc}):\n${_hl_show_err}")
+        endif()
       endif()
     endif()
   endforeach()
-  if(CMAKE_HOST_WIN32 AND _hl_any_crlf)
-    file(WRITE "${_hl_stage_patch}" "${_hl_patch_lf}")
-  endif()
 
   foreach(_hl_apply_step IN ITEMS check apply)
     if(_hl_apply_step STREQUAL "check")
