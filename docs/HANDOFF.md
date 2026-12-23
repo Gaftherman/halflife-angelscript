@@ -14,6 +14,9 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Mod and launch option | `half-life-angelscript`, `-game half-life-angelscript` |
 | Stage 0 published SHA | `f1e02f68323bd59f976cb51a6e48e593360fec1b` ([CI run 51220822757](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51220822757)) |
 | Stage 0 evidence root | `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage0-evidence/publish/RELEASE.md` |
+| Stage 1 published SHA | `e447e3c3f2ceedd66188df91fc97b689a3d76386` ([Stage 0 CI `51289200826`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289200826), [Stage 1 CI `51289201074`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289201074)) |
+| Stage 1 evidence root | `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/publish/RELEASE.md` |
+| Stage 2 candidate SHA (`pass2`) | `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6` (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/pass2/STATUS.md`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
 
@@ -49,9 +52,9 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | Stage | Execution status | Immediate next item |
 | --- | --- | --- |
 | 0 | **Finished, published, and verified** | Published at `f1e02f68323bd59f976cb51a6e48e593360fec1b`; CI success [run 51220822757](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51220822757); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage0-evidence/publish/RELEASE.md`. |
-| 1 | **Candidate verified (`2e098d83b5d4585cf06ca73f4f2878243831f4b5`), pending publish & CI** | Independent `pass5` + `pass5-winfix` passed all 3 Stage 1 profiles (`3/3` CTest each, 0 sanitizer findings on x64) and all 4 Stage 0 regressions. Final publish verification and push CI tracked at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/publish/RELEASE.md`. |
-| 2 | Not started | Stage 1 suite and x86 native ABI accepted. |
-| 3 | Not started | Runtime lifecycle and contracts accepted. |
+| 1 | **Finished, published, and verified** | Published at `e447e3c3f2ceedd66188df91fc97b689a3d76386`; CI success [Stage 0 `51289200826`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289200826), [Stage 1 `51289201074`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289201074); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/publish/RELEASE.md`. |
+| 2 | **Candidate verified (`16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6`), pending publish & CI** | Neon High review (`NO BLOCKERS`) + independent `pass2` passed all 3 Stage 2 profiles (`4/4` strict x64 sanitizers, `0` findings), Win32 & Linux x86 HLDS `2A–2D` (20 transitions each), and Stage 0/1 regressions. Final publish verification and push CI tracked at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md`. |
+| 3 | Not started | Stage 2 publication and CI accepted. |
 | 4 | Not started | Runtime and generated dispatch validated on real hosts. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
@@ -93,7 +96,24 @@ The results and hashes below belong exclusively to build commit `2e098d83b5d4585
 - **Prior historical records (retained for traceability):**
   - Unadapted x64 candidate `a8ed8e4d454e30a7c0dbf93a2bb83c747a9bb34e` reproduced UBSan misaligned `asPWORD` failures in `as_scriptengine.cpp:4217` and `as_scriptfunction.cpp:1222`.
   - Safe reference fixtures (`344c21801adbf27557c7bd3eb3374af06783e1df`) switched `ref_roundtrip` and `vec3_ref_roundtrip` in `tests/scripting/ScriptSmoke.cpp` to separate `&in` and `&out` parameters.
-  - Evidence root for Stage 1 Pass 5 and closeout: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/` (frozen `pass4/` and `pass5/`, `pass5-winfix/`, and upcoming `publish/RELEASE.md`).
+  - Evidence root for Stage 1 Pass 5 and closeout: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/` (`publish/RELEASE.md`, published at `e447e3c3f2ceedd66188df91fc97b689a3d76386`).
+
+## Stage 2 Verified Candidate (`16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6`)
+
+The results and hashes below belong exclusively to build commit `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6` (reviewed `VERDICT: NO BLOCKERS` by Neon High at `bdaf128afa2ece124556a1a4d3d6e24e6ba9b70c`, plus CRLF blob staging fix in `cmake/Stage1Scripting.cmake`). Final publish verification and push CI across all three workflows are tracked at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md`.
+
+- **Architecture & defaults:** Opt-in `HL_ENABLE_SCRIPTING=OFF`, `HL_BUILD_RUNTIME_TESTS=OFF`, `hl_as_enable="0"`, C++20 isolated in `hl_script_bridge` (`PRIVATE` link to `hl_script_runtime`) while `hl` compiles `#ifdef HL_ENABLE_SCRIPTING` hooks and `GetNewDLLFunctions`. Portable `hl::scripting` runtime implements `IGoldSrcHost`, 5-invariant `EntityHandle`, `ScriptContextPool` (shared budget, depth cap `8`, `LoadingScope`, `DiscardModuleBounded`, `EnterShutdownMode`), `ScriptHookRegistry` (staged rollback + collision rejection), `ScriptModuleManager`, `ScriptBindings`, and `ScriptRuntime`.
+- **Independent `pass2` verification (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/pass2/STATUS.md`, `VERDICT: PASS`):**
+  - Identity: detached `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6`, clean tree, `external/angelscript` `4857f0b48a3122967478417c1270ecef1f4fe590`, `external/asbind20` `345570625e978efc0fe1a6f1536f9450490708a4`, patch SHA-256 `0349a90ff398f7b6a16f5754ddd5cbe9f7a807d89ab50fa20cc67e45ca2bb00e`.
+  - Stage 0 regressions: Win32 `hl.dll` (`f2cadee9f3bc6bc67d417605a097dd47367f2646ea86fb25e43a00970f5d8569`, `489` named exports, no `GetNewDLLFunctions`) and Linux `scout` `gcc-5` `hl.so` (`0546ffcb4de0f41f2119b091270121b1bd3a83a8d12658ac0d72f45b55a22d30`, `501` symbols, no `GetNewDLLFunctions`).
+  - Stage 1 regressions: `script-win32` `3/3` (`10.96s`) and `script-linux-x86` `3/3` (`4.21s`).
+  - Stage 2 Win32 (`server-script-win32`): `1/1` CTest (`0.24s`), `hl.dll` PE32 x86 (`509` named exports incl. `GiveFnptrsToDll`, `GetEntityAPI2`, `GetNewDLLFunctions`, SHA-256 `8b1ec55847a8961212d8fe149b7c9ea9a411675fbb7d3b5ca5539364a2c33336`).
+  - Stage 2 Linux x86 (`server-script-linux-x86`): `1/1` CTest (`1.59s`), `hl.so` ELF32 i386 (`2675` dynamic symbols, max `GLIBC_2.38 <= 2.39`, incl. `GiveFnptrsToDll`, `GetEntityAPI2`, `GetNewDLLFunctions`, SHA-256 `90bab2d8f5604655b6f562e8d3a2b4eed97000df8e4a2173df77c925a4f7a4be`).
+  - Stage 2 Linux x64 strict sanitizers (`runtime-linux-x64-sanitizers`): `4/4` CTest (`23.90s`), **0** ASan/LSan/UBSan findings.
+  - Real HLDS `2A–2D`: Win32 (port `27225`, `map_epoch=1 -> 21`, `frame_avg_us=7`, `frame_max_us=147`, `gc_cur=0`, `remaining_refs=0`, loaded DLL SHA matched) and Docker Linux x86 (port `27226`, `map_epoch=2 -> 22`, `frame_avg_us=10`, `frame_max_us=110`, `gc_cur=0`, `remaining_refs=0`, `/proc/<pid>/maps` SHA matched).
+- **Prior Stage 2 review notes (retained for traceability):**
+  - Independent `pass1` (`bdaf128afa2ece124556a1a4d3d6e24e6ba9b70c`) caught the CMake text-mode CRLF detection bug in `cmake/Stage1Scripting.cmake` when Windows clones use `core.autocrlf=true`; fixed in `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6` via `HEX` detection and `git show HEAD:<path>`.
+  - Initial Neon High review (`neon-stage2-review-v2.ndjson`) identified 6 items (`ServerDeactivate` ordering in `dlls/client.cpp`, `LoadingScope` across rollback, `FNullEnt` in `FindEntityByClassname`, `SyncBudgetFromHost` across entry points, `EnterShutdownMode` for residual GC destructors, and cross-module command collision rejection), all resolved and re-verified `VERDICT: NO BLOCKERS` (`neon-stage2-review-v3.ndjson`).
 
 ## Candidate Record Template
 
