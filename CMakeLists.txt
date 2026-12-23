@@ -5,6 +5,18 @@ project(halflife_angelscript LANGUAGES C CXX)
 
 option(HL_BUILD_SERVER "Build GoldSrc server target hl" ON)
 option(HL_BUILD_SCRIPT_TESTS "Build AngelScript engine, smoke tests, and official suite" OFF)
+option(HL_ENABLE_SCRIPTING "Link Stage 2 AngelScript runtime into GoldSrc server target hl" OFF)
+option(HL_BUILD_RUNTIME_TESTS "Build Stage 2 portable runtime unit tests" OFF)
+
+if(HL_ENABLE_SCRIPTING OR HL_BUILD_SCRIPT_TESTS OR HL_BUILD_RUNTIME_TESTS)
+  if(CMAKE_VERSION VERSION_LESS 3.26)
+    message(FATAL_ERROR "AngelScript targets require CMake 3.26 or newer (got ${CMAKE_VERSION}).")
+  endif()
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Stage1Scripting.cmake")
+  if(HL_ENABLE_SCRIPTING OR HL_BUILD_RUNTIME_TESTS)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Stage2Runtime.cmake")
+  endif()
+endif()
 
 if(HL_BUILD_SERVER)
   if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -256,12 +268,80 @@ elseif(UNIX AND NOT APPLE)
 else()
   message(FATAL_ERROR "Unsupported platform for GoldSrc server target hl.")
 endif()
+
+if(HL_ENABLE_SCRIPTING)
+  add_library(hl_script_bridge STATIC "${CMAKE_CURRENT_SOURCE_DIR}/dlls/script_bridge.cpp")
+  target_include_directories(hl_script_bridge PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dlls"
+    "${CMAKE_CURRENT_SOURCE_DIR}/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/pm_shared"
+    "${CMAKE_CURRENT_SOURCE_DIR}/game_shared"
+    "${CMAKE_CURRENT_SOURCE_DIR}/public"
+  )
+  target_compile_features(hl_script_bridge PRIVATE cxx_std_20)
+  set_target_properties(hl_script_bridge PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+  )
+  target_compile_definitions(hl_script_bridge PRIVATE
+    HL_ENABLE_SCRIPTING=1
+    VALVE_DLL
+    CLIENT_WEAPONS
+    $<$<CONFIG:Debug>:_DEBUG>
+    $<$<CONFIG:Release>:NDEBUG>
+  )
+  if(WIN32)
+    target_compile_definitions(hl_script_bridge PRIVATE WIN32 _WINDOWS QUIVER VOXEL QUAKE2)
+    if(MSVC)
+      set_target_properties(hl_script_bridge PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+      )
+      target_compile_options(hl_script_bridge PRIVATE
+        /W3
+        /GR
+        $<$<CONFIG:Debug>:/Od>
+        $<$<CONFIG:Release>:/O2>
+        $<$<CONFIG:Release>:/Oi>
+        $<$<CONFIG:Release>:/Oy->
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/GL>
+        $<$<CONFIG:Release>:/Zi>
+      )
+    endif()
+  elseif(UNIX AND NOT APPLE)
+    set_target_properties(hl_script_bridge PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_definitions(hl_script_bridge PRIVATE
+      POSIX _POSIX LINUX _LINUX GNUC HL1
+      stricmp=strcasecmp
+      _strnicmp=strncasecmp
+      strnicmp=strncasecmp
+      _snprintf=snprintf
+      _vsnprintf=vsnprintf
+      _alloca=alloca
+      QUIVER QUAKE2 NO_MALLOC_OVERRIDE
+    )
+    target_compile_options(hl_script_bridge PRIVATE
+      -fno-delete-null-pointer-checks
+      -fvisibility=hidden
+      -fno-strict-aliasing
+      -march=pentium-m
+      -mfpmath=387
+      -gdwarf-2
+      -g2
+      -Werror=return-type
+      -w
+      $<$<CONFIG:Release>:-O3>
+      -fpermissive
+    )
+  endif()
+  target_link_libraries(hl_script_bridge PRIVATE hl_script_runtime)
+  target_compile_definitions(hl PRIVATE HL_ENABLE_SCRIPTING=1)
+  target_link_libraries(hl PRIVATE hl_script_bridge)
+endif()
 endif()
 
-if(HL_BUILD_SCRIPT_TESTS)
-  if(CMAKE_VERSION VERSION_LESS 3.26)
-    message(FATAL_ERROR "HL_BUILD_SCRIPT_TESTS requires CMake 3.26 or newer (got ${CMAKE_VERSION}).")
-  endif()
+if(HL_BUILD_SCRIPT_TESTS OR HL_BUILD_RUNTIME_TESTS)
   enable_testing()
-  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Stage1Scripting.cmake")
 endif()

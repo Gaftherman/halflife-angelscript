@@ -33,6 +33,9 @@
 #include "soundent.h"
 #include "gamerules.h"
 #include "game.h"
+#ifdef HL_ENABLE_SCRIPTING
+#include "script_bridge.h"
+#endif
 #include "customentity.h"
 #include "weapons.h"
 #include "weaponinfo.h"
@@ -85,7 +88,14 @@ called when a player connects to a server
 */
 BOOL ClientConnect( edict_t *pEntity, const char *pszName, const char *pszAddress, char szRejectReason[ 128 ]  )
 {	
-	return g_pGameRules->ClientConnected( pEntity, pszName, pszAddress, szRejectReason );
+	BOOL allowed = g_pGameRules->ClientConnected( pEntity, pszName, pszAddress, szRejectReason );
+#ifdef HL_ENABLE_SCRIPTING
+	if ( allowed && !HL_Script_OnClientConnect( pEntity, pszName, pszAddress ) )
+	{
+		return FALSE;
+	}
+#endif
+	return allowed;
 
 // a client connecting during an intermission can cause problems
 //	if (intermission_running)
@@ -132,6 +142,9 @@ void ClientDisconnect( edict_t *pEntity )
 	pEntity->v.solid = SOLID_NOT;// nonsolid
 	UTIL_SetOrigin ( &pEntity->v, pEntity->v.origin );
 
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnClientDisconnect( pEntity );
+#endif
 	g_pGameRules->ClientDisconnected( pEntity );
 }
 
@@ -209,6 +222,9 @@ void ClientPutInServer( edict_t *pEntity )
 
 	pPlayer->pev->iuser1 = 0;	// disable any spec modes
 	pPlayer->pev->iuser2 = 0; 
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnClientPutInServer( pEntity );
+#endif
 }
 
 #include "voice_gamemgr.h"
@@ -596,6 +612,11 @@ void ClientCommand( edict_t *pEntity )
 	{
 		// MenuSelect returns true only if the command is properly handled,  so don't print a warning
 	}
+#ifdef HL_ENABLE_SCRIPTING
+	else if ( HL_Script_OnClientCommand( pEntity ) )
+	{
+	}
+#endif
 	else
 	{
 		// tell the user they entered an unknown command
@@ -691,6 +712,10 @@ static int g_serveractive = 0;
 
 void ServerDeactivate( void )
 {
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnServerDeactivate();
+#endif
+
 	// It's possible that the engine will call this function more times than is necessary
 	//  Therefore, only run it one time for each call to ServerActivate 
 	if ( g_serveractive != 1 )
@@ -736,6 +761,9 @@ void ServerActivate( edict_t *pEdictList, int edictCount, int clientMax )
 
 	// Link user messages here to make sure first client can get them...
 	LinkUserMessages();
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnServerActivate( pEdictList, edictCount, clientMax );
+#endif
 }
 
 
@@ -801,6 +829,9 @@ void StartFrame( void )
 
 	gpGlobals->teamplay = teamplay.value;
 	g_ulFrameCount++;
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnStartFrame();
+#endif
 }
 
 

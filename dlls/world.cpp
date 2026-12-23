@@ -23,6 +23,10 @@
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
+#ifdef HL_ENABLE_SCRIPTING
+#include "script_bridge.h"
+static bool g_hlScriptInWorldSpawn = false;
+#endif
 #include "nodes.h"
 #include "soundent.h"
 #include "client.h"
@@ -471,7 +475,15 @@ extern DLL_GLOBAL BOOL		g_fGameOver;
 void CWorld :: Spawn( void )
 {
 	g_fGameOver = FALSE;
+#ifdef HL_ENABLE_SCRIPTING
+	g_hlScriptInWorldSpawn = true;
+	HL_Script_OnWorldSpawnBegin();
+#endif
 	Precache( );
+#ifdef HL_ENABLE_SCRIPTING
+	g_hlScriptInWorldSpawn = false;
+	HL_Script_OnWorldSpawnEnd();
+#endif
 }
 
 void CWorld :: Precache( void )
@@ -495,6 +507,9 @@ void CWorld :: Precache( void )
 	}
 
 	g_pGameRules = InstallGameRules( );
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnWorldPrecache( g_hlScriptInWorldSpawn );
+#endif
 
 	//!!!UNDONE why is there so much Spawn code in the Precache function? I'll just keep it here 
 

@@ -453,6 +453,10 @@ cvar_t	sk_player_leg3	= { "sk_player_leg3","1" };
 
 cvar_t sv_pushable_fixed_tick_fudge = { "sv_pushable_fixed_tick_fudge", "15" };
 
+#ifdef HL_ENABLE_SCRIPTING
+#include "script_bridge.h"
+#endif
+
 cvar_t sv_busters = { "sv_busters", "0" };
 
 // Register your console variables here
@@ -896,5 +900,8 @@ void GameDLLInit( void )
 	CVAR_REGISTER ( &sv_pushable_fixed_tick_fudge );
 
 	SERVER_COMMAND( "exec skill.cfg\n" );
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_GameDLLInit();
+#endif
 }
 

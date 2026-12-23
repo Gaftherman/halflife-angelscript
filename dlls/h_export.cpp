@@ -24,6 +24,9 @@
 #include "util.h"
 
 #include "cbase.h"
+#ifdef HL_ENABLE_SCRIPTING
+#include "script_bridge.h"
+#endif
 
 // Holds engine functionality callbacks
 enginefuncs_t g_engfuncs;
@@ -58,6 +61,9 @@ extern "C" void DLLEXPORT GiveFnptrsToDll(	enginefuncs_t* pengfuncsFromEngine, g
 {
 	memcpy(&g_engfuncs, pengfuncsFromEngine, sizeof(enginefuncs_t));
 	gpGlobals = pGlobals;
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_GiveFnptrsToDll();
+#endif
 }
 
 

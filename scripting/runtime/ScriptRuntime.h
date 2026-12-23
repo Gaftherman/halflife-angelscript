@@ -1,0 +1,107 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "scripting/ScriptEngine.h"
+#include "scripting/runtime/EntityHandle.h"
+#include "scripting/runtime/ScriptContextPool.h"
+#include "scripting/runtime/ScriptHookRegistry.h"
+#include "scripting/runtime/ScriptModuleManager.h"
+
+namespace hl::scripting {
+
+class IGoldSrcHost;
+
+class ScriptRuntime {
+public:
+    ScriptRuntime() = default;
+    ~ScriptRuntime() noexcept;
+
+    ScriptRuntime(const ScriptRuntime&) = delete;
+    ScriptRuntime& operator=(const ScriptRuntime&) = delete;
+
+    bool AttachHost(IGoldSrcHost& host);
+    bool EnsureInitialized(std::string& outError);
+    int Shutdown() noexcept;
+
+    bool IsInitialized() const noexcept;
+    bool IsMapSessionOpen() const noexcept;
+    bool IsMapActivated() const noexcept;
+    std::uint64_t GetMapEpoch() const noexcept;
+    int GetLastRemainingRefs() const noexcept;
+    std::uint32_t GetLastGcObjects() const noexcept;
+
+    void OnWorldSpawnBegin();
+    void OnWorldPrecache(bool fromSpawn);
+    void OnWorldSpawnEnd();
+    void OnEntitySpawn(int edictIndex);
+    void OnEntityFreed(int edictIndex);
+    void OnServerActivate(int edictCount, int clientMax);
+    void OnStartFrame();
+    bool OnClientConnect(int clientIndex, const char* name, const char* address);
+    void OnClientPutInServer(int clientIndex);
+    bool OnClientCommand(int clientIndex, const std::string& commandName);
+    void OnClientDisconnect(int clientIndex);
+    void OnServerDeactivate();
+
+    bool LoadPlugin(const std::string& relativePath, std::string& outError);
+    bool ReloadPlugin(const std::string& nameOrPath, std::string& outError);
+    bool UnloadPlugin(const std::string& nameOrPath, std::string& outError);
+    bool ReloadMapModule(std::string& outError);
+    bool UnloadMapModule();
+    bool ExecuteCommand(const std::string& commandName, CommandScope callerScope, int clientIndex, std::string& outError);
+    std::uint32_t RunGC(std::uint32_t maxPasses = 4);
+
+    bool RegisterScriptHook(HookType type, asIScriptFunction* func);
+    bool UnregisterScriptHook(HookType type, asIScriptFunction* func);
+    bool RegisterScriptCommand(const std::string& name, CommandScope scope, asIScriptFunction* func);
+    bool UnregisterScriptCommand(const std::string& name);
+
+    EntityHandle MakeEntityHandle(int edictIndex) const noexcept;
+    int ResolveEntityHandle(const EntityHandle& handle) const noexcept;
+    bool IsHandleValid(const EntityHandle& handle) const noexcept;
+
+    std::string FormatStatus() const;
+
+    IGoldSrcHost& GetHost() noexcept;
+    const IGoldSrcHost& GetHost() const noexcept;
+    ScriptEngine& GetEngine() noexcept;
+    ScriptContextPool& GetContextPool() noexcept;
+    ScriptHookRegistry& GetHookRegistry() noexcept;
+    ScriptModuleManager& GetModuleManager() noexcept;
+    const ScriptContextPool& GetContextPool() const noexcept;
+    const ScriptHookRegistry& GetHookRegistry() const noexcept;
+    const ScriptModuleManager& GetModuleManager() const noexcept;
+
+private:
+    static void EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept;
+    static int RegistrarCallback(asIScriptEngine& engine, void* userData, std::string& outError) noexcept;
+
+    void LoadPluginsFromManifest();
+    void CleanupMapSessionIfOpen(const char* reason);
+    void EnsureSlotGenerationsSized(int minCount);
+    std::uint32_t GetSlotGeneration(int edictIndex) const noexcept;
+    void DispatchSimpleHooks(HookType type);
+    void DispatchEntityHooks(HookType type, int edictIndex);
+    void DispatchClientHooks(HookType type, int clientIndex);
+    void SyncBudgetFromHost() noexcept;
+
+    IGoldSrcHost* m_host = nullptr;
+    ScriptEngine m_engine;
+    ScriptContextPool m_pool;
+    ScriptHookRegistry m_hooks;
+    ScriptModuleManager m_modules;
+
+    std::vector<std::uint32_t> m_slotGenerations;
+    std::uint64_t m_mapEpoch = 0;
+    bool m_initialized = false;
+    bool m_pluginsLoaded = false;
+    bool m_mapSessionOpen = false;
+    bool m_mapActivated = false;
+    int m_lastRemainingRefs = 0;
+    std::uint32_t m_lastGcObjects = 0;
+};
+
+}

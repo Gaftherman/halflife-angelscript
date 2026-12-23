@@ -1,0 +1,150 @@
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <angelscript.h>
+
+namespace hl::scripting {
+
+class IGoldSrcHost;
+
+enum class ExecutionStatus {
+    Ok = 0,
+    PrepareFailed,
+    DepthExceeded,
+    PoolExhausted,
+    Exception,
+    Timeout,
+    EngineError
+};
+
+struct ExecutionResult {
+    ExecutionStatus status = ExecutionStatus::Ok;
+    int asResult = asSUCCESS;
+    std::uint64_t stepsUsed = 0;
+    std::string diagnostic;
+};
+
+struct BudgetConfig {
+    int budgetMs = 10;
+    std::uint64_t budgetSteps = 250000;
+    std::size_t maxPooled = 16;
+    std::size_t maxReentryDepth = 8;
+};
+
+struct PoolStats {
+    std::size_t activeContexts = 0;
+    std::size_t pooledContexts = 0;
+    std::size_t peakActiveContexts = 0;
+    std::uint64_t totalCreated = 0;
+    std::uint64_t totalDestroyed = 0;
+    std::uint64_t exceptionCount = 0;
+    std::uint64_t timeoutCount = 0;
+    std::uint64_t internalContextBorrows = 0;
+    std::uint64_t maxInvocationUs = 0;
+    std::uint64_t lastFrameDispatchUs = 0;
+    std::uint64_t maxFrameDispatchUs = 0;
+    std::uint64_t totalFrameDispatchUs = 0;
+    std::uint64_t frameCount = 0;
+};
+
+struct ActiveBudgetState {
+    std::chrono::steady_clock::time_point deadline;
+    std::uint64_t stepsRemaining = 0;
+    std::uint64_t stepsUsed = 0;
+    std::uint32_t clockCheckTick = 0;
+    bool timedOut = false;
+    bool deadlineExceeded = false;
+    bool stepLimitExceeded = false;
+};
+
+class ScriptContextPool {
+public:
+    ScriptContextPool() = default;
+    ~ScriptContextPool();
+
+    ScriptContextPool(const ScriptContextPool&) = delete;
+    ScriptContextPool& operator=(const ScriptContextPool&) = delete;
+
+    bool Attach(asIScriptEngine& engine, IGoldSrcHost& host, const BudgetConfig& config, std::string& outError);
+    void EnterShutdownMode() noexcept;
+    void ResetAfterEngineShutdown() noexcept;
+    void DetachCallbacks() noexcept;
+    void DrainAndRelease() noexcept;
+    void UpdateBudget(int budgetMs, std::uint64_t budgetSteps) noexcept;
+
+    class LoadingScope {
+    public:
+        explicit LoadingScope(ScriptContextPool& pool) noexcept : m_pool(&pool) {
+            ++m_pool->m_loadingOverrideDepth;
+        }
+        ~LoadingScope() noexcept {
+            if (m_pool != nullptr && m_pool->m_loadingOverrideDepth > 0) {
+                --m_pool->m_loadingOverrideDepth;
+            }
+        }
+        LoadingScope(const LoadingScope&) = delete;
+        LoadingScope& operator=(const LoadingScope&) = delete;
+    private:
+        ScriptContextPool* m_pool = nullptr;
+    };
+
+    std::size_t GetDepth() const noexcept;
+    std::size_t GetMaxReentryDepth() const noexcept;
+    const PoolStats& GetStats() const noexcept;
+    void RecordFrameDispatch(std::uint64_t elapsedUs) noexcept;
+
+    std::uint64_t GetCurrentModuleId() const noexcept;
+    bool IsCurrentModuleLoading() const noexcept;
+
+    ExecutionResult ExecuteFunction(
+        asIScriptFunction& function,
+        std::uint64_t moduleId,
+        bool isLoading,
+        const std::function<void(asIScriptContext&)>& prepareArgs = {});
+
+    ExecutionResult ResetGlobalVars(
+        asIScriptModule& module,
+        std::uint64_t moduleId,
+        bool isLoading);
+
+    std::uint32_t RunBoundedGC(std::uint32_t maxPasses = 4);
+    void DiscardModuleBounded(const std::string& moduleName);
+
+    static std::string FormatExceptionDiagnostic(asIScriptContext& ctx);
+
+private:
+    struct FrameGuard;
+    struct InvocationScope;
+
+    static asIScriptContext* RequestContextTrampoline(asIScriptEngine* engine, void* param);
+    static void ReturnContextTrampoline(asIScriptEngine* engine, asIScriptContext* ctx, void* param);
+    static void LineCallbackTrampoline(asIScriptContext* ctx, void* param);
+
+    asIScriptContext* BorrowRawContext(bool isInternal);
+    void ReturnRawContext(asIScriptContext* ctx, bool forceDestroy) noexcept;
+    void EnsureBudgetForActiveContext(asIScriptContext* ctx, bool isInternal) noexcept;
+    void OnLineCallback(asIScriptContext* ctx) noexcept;
+
+    asIScriptEngine* m_engine = nullptr;
+    IGoldSrcHost* m_host = nullptr;
+    BudgetConfig m_config;
+    PoolStats m_stats;
+    std::vector<asIScriptContext*> m_pool;
+    std::vector<std::uint64_t> m_moduleStack;
+    std::vector<bool> m_loadingStack;
+    std::size_t m_depth = 0;
+    ActiveBudgetState* m_activeBudget = nullptr;
+    ActiveBudgetState m_ownedBudget;
+    std::size_t m_loadingOverrideDepth = 0;
+    bool m_internalOwnsBudget = false;
+    bool m_rejectContextRequests = false;
+    bool m_callbacksInstalled = false;
+};
+
+}

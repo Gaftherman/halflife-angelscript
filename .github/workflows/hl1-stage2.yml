@@ -1,0 +1,225 @@
+name: HL1 Stage 2 Runtime
+
+on:
+  push:
+    branches:
+      - exp/angelscript-hl1
+  pull_request:
+    branches:
+      - exp/angelscript-hl1
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hl1-stage2-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_ANGELSCRIPT_SHA: 4857f0b48a3122967478417c1270ecef1f4fe590
+  EXPECTED_ASBIND20_SHA: 345570625e978efc0fe1a6f1536f9450490708a4
+  STAGE1_DOCKER_BASE: ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+  STAGE1_DOCKER_TAG: hl-as-stage1-toolchain:ubuntu24.04-gcc13-i386
+
+jobs:
+  server-script-win32-release:
+    name: server-script-win32-release
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Verify pinned submodules and build Stage 2 Win32 server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:RUNNER_TEMP "stage2-win32"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $effectiveSha = (& git rev-parse HEAD).Trim()
+          $asSha = (& git -C external/angelscript rev-parse HEAD).Trim()
+          $asbindSha = (& git -C external/asbind20 rev-parse HEAD).Trim()
+          $patchPath = "cmake/patches/angelscript-2.39.0-alignment.patch"
+          $patchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $patchPath).Hash.ToLowerInvariant()
+          "$patchSha  $patchPath" | Out-File -FilePath (Join-Path $outDir "patch.sha256") -Encoding utf8
+
+          if ($asSha -ne $env:EXPECTED_ANGELSCRIPT_SHA) { throw "AngelScript SHA mismatch: $asSha" }
+          if ($asbindSha -ne $env:EXPECTED_ASBIND20_SHA) { throw "asbind20 SHA mismatch: $asbindSha" }
+
+          @(
+            "effective_head_sha=$effectiveSha"
+            "angelscript_sha=$asSha"
+            "asbind20_sha=$asbindSha"
+            "angelscript_patch_sha256=$patchSha"
+            "preset=server-script-win32"
+          ) | Out-File -FilePath (Join-Path $outDir "manifest.txt") -Encoding utf8
+
+          $buildDir = Join-Path $env:RUNNER_TEMP "build-server-script-win32"
+          & cmake --preset server-script-win32 -B $buildDir -DHL_BUILD_RUNTIME_TESTS=ON 2>&1 | Tee-Object -FilePath (Join-Path $outDir "cmake-configure.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & cmake --build $buildDir --config Release --parallel 2>&1 | Tee-Object -FilePath (Join-Path $outDir "cmake-build.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & ctest --test-dir $buildDir -C Release --output-on-failure --no-tests=error 2>&1 | Tee-Object -FilePath (Join-Path $outDir "ctest.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $dllPath = Join-Path $buildDir "Release\hl.dll"
+          if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing hl.dll" }
+          Copy-Item -LiteralPath $dllPath -Destination (Join-Path $outDir "hl.dll")
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsInstall = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          $dumpbin = Get-ChildItem -Path (Join-Path $vsInstall "VC\Tools\MSVC") -Recurse -Filter "dumpbin.exe" | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1 -ExpandProperty FullName
+          $headers = (& $dumpbin /headers $dllPath) -join "`n"
+          $exports = (& $dumpbin /exports $dllPath) -join "`n"
+          $headers | Out-File -FilePath (Join-Path $outDir "hl.dll.headers.txt") -Encoding utf8
+          $exports | Out-File -FilePath (Join-Path $outDir "hl.dll.exports.txt") -Encoding utf8
+
+          if ($headers -notmatch "14C machine \(x86\)" -or $headers -notmatch "10B magic (?:# )?\(PE32\)") {
+            throw "Unexpected PE architecture in hl.dll"
+          }
+          foreach ($sym in @("GiveFnptrsToDll", "GetEntityAPI2", "GetNewDLLFunctions")) {
+            if ($exports -notmatch "\b$sym\b") { throw "Missing export $sym in hl.dll" }
+          }
+
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dllPath).Hash.ToLowerInvariant()
+          "$hash  hl.dll" | Out-File -FilePath (Join-Path $outDir "hashes.sha256") -Encoding utf8
+
+      - name: Upload Stage 2 Win32 artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage2-server-script-win32-release
+          path: ${{ runner.temp }}/stage2-win32
+
+  server-script-linux-x86-release:
+    name: server-script-linux-x86-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build Stage 2 Linux x86 server inside pinned Docker toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/stage2-linux-x86"
+          mkdir -p "${OUT_DIR}"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_SHA="$(git -C external/angelscript rev-parse HEAD)"
+          ASBIND_SHA="$(git -C external/asbind20 rev-parse HEAD)"
+          PATCH_PATH="cmake/patches/angelscript-2.39.0-alignment.patch"
+          sha256sum "${PATCH_PATH}" > "${OUT_DIR}/patch.sha256"
+          PATCH_SHA="$(awk '{print $1}' "${OUT_DIR}/patch.sha256")"
+
+          if [[ "${AS_SHA}" != "${EXPECTED_ANGELSCRIPT_SHA}" ]]; then exit 1; fi
+          if [[ "${ASBIND_SHA}" != "${EXPECTED_ASBIND20_SHA}" ]]; then exit 1; fi
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          effective_head_sha=${EFFECTIVE_SHA}
+          angelscript_sha=${AS_SHA}
+          asbind20_sha=${ASBIND_SHA}
+          angelscript_patch_sha256=${PATCH_SHA}
+          preset=server-script-linux-x86
+          EOF
+
+          docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t "${STAGE1_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+
+          docker run --rm --platform linux/amd64 \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE1_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              cd /src
+              cmake --preset server-script-linux-x86 -B /tmp/build-s2-x86 -DHL_BUILD_RUNTIME_TESTS=ON 2>&1 | tee /out/cmake-configure.log
+              cmake --build /tmp/build-s2-x86 --parallel 2>&1 | tee /out/cmake-build.log
+              ctest --test-dir /tmp/build-s2-x86 --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
+              cp /tmp/build-s2-x86/hl.so /out/hl.so
+              file /out/hl.so > /out/hl.so.file.txt
+              readelf -h /out/hl.so > /out/hl.so.headers.txt
+              nm -D --defined-only /out/hl.so > /out/hl.so.exports.txt
+              grep -q "ELF32" /out/hl.so.headers.txt
+              grep -q "Intel 80386" /out/hl.so.headers.txt
+              for sym in GiveFnptrsToDll GetEntityAPI2 GetNewDLLFunctions; do
+                grep -qE "[[:space:]]${sym}$" /out/hl.so.exports.txt
+              done
+              (cd /out && sha256sum hl.so > hashes.sha256)
+            '
+
+      - name: Upload Stage 2 Linux x86 artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage2-server-script-linux-x86-release
+          path: ${{ runner.temp }}/stage2-linux-x86
+
+  runtime-linux-x64-sanitizers:
+    name: runtime-linux-x64-sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build and test Stage 2 runtime with strict ASan/LSan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/stage2-linux-x64-san"
+          mkdir -p "${OUT_DIR}"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_SHA="$(git -C external/angelscript rev-parse HEAD)"
+          ASBIND_SHA="$(git -C external/asbind20 rev-parse HEAD)"
+          PATCH_PATH="cmake/patches/angelscript-2.39.0-alignment.patch"
+          sha256sum "${PATCH_PATH}" > "${OUT_DIR}/patch.sha256"
+          PATCH_SHA="$(awk '{print $1}' "${OUT_DIR}/patch.sha256")"
+
+          if [[ "${AS_SHA}" != "${EXPECTED_ANGELSCRIPT_SHA}" ]]; then exit 1; fi
+          if [[ "${ASBIND_SHA}" != "${EXPECTED_ASBIND20_SHA}" ]]; then exit 1; fi
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          effective_head_sha=${EFFECTIVE_SHA}
+          angelscript_sha=${AS_SHA}
+          asbind20_sha=${ASBIND_SHA}
+          angelscript_patch_sha256=${PATCH_SHA}
+          preset=runtime-linux-x64-sanitizers
+          EOF
+
+          docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t "${STAGE1_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+
+          docker run --rm --platform linux/amd64 --security-opt seccomp=unconfined \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE1_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              cd /src
+              cmake --preset runtime-linux-x64-sanitizers -B /tmp/build-s2-san 2>&1 | tee /out/cmake-configure.log
+              cmake --build /tmp/build-s2-san --parallel 2>&1 | tee /out/cmake-build.log
+              ctest --test-dir /tmp/build-s2-san --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
+              cp /tmp/build-s2-san/tests/scripting/script_runtime_tests /out/script_runtime_tests
+              cp /tmp/build-s2-san/tests/scripting/script_smoke /out/script_smoke
+              cp /tmp/build-s2-san/tests/test_feature/test_feature /out/test_feature
+              (cd /out && sha256sum script_runtime_tests script_smoke test_feature > hashes.sha256)
+            '
+
+      - name: Upload Stage 2 Linux x64 sanitizer artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage2-runtime-linux-x64-sanitizers
+          path: ${{ runner.temp }}/stage2-linux-x64-san

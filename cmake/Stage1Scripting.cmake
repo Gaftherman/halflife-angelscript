@@ -69,7 +69,7 @@ if(NOT _hl_stage_ready)
   file(READ "${HL_AS_PATCH_FILE}" _hl_patch_raw)
   string(REPLACE "\r\n" "\n" _hl_patch_lf "${_hl_patch_raw}")
   set(_hl_stage_patch "${_hl_stage_tmp}/.applied.patch")
-  file(WRITE "${_hl_stage_patch}" "${_hl_patch_lf}")
+  file(COPY_FILE "${HL_AS_PATCH_FILE}" "${_hl_stage_patch}")
 
   set(_hl_patch_header_lines "")
   string(REGEX MATCHALL "(^|\n)--- [^\n]+" _hl_patch_minus "${_hl_patch_lf}")
@@ -103,17 +103,22 @@ if(NOT _hl_stage_ready)
     message(FATAL_ERROR "No sdk/ file paths found in patch: ${HL_AS_PATCH_FILE}")
   endif()
 
+  set(_hl_any_crlf FALSE)
   foreach(_hl_rel_path IN LISTS _hl_touched_paths)
     set(_hl_touched_abs "${_hl_stage_tmp}/${_hl_rel_path}")
     if(EXISTS "${_hl_touched_abs}" AND NOT IS_DIRECTORY "${_hl_touched_abs}")
       file(READ "${_hl_touched_abs}" _hl_file_raw)
       string(FIND "${_hl_file_raw}" "\r\n" _hl_crlf_pos)
       if(NOT _hl_crlf_pos EQUAL -1)
+        set(_hl_any_crlf TRUE)
         string(REPLACE "\r\n" "\n" _hl_file_lf "${_hl_file_raw}")
         file(WRITE "${_hl_touched_abs}" "${_hl_file_lf}")
       endif()
     endif()
   endforeach()
+  if(CMAKE_HOST_WIN32 AND _hl_any_crlf)
+    file(WRITE "${_hl_stage_patch}" "${_hl_patch_lf}")
+  endif()
 
   foreach(_hl_apply_step IN ITEMS check apply)
     if(_hl_apply_step STREQUAL "check")
@@ -233,69 +238,71 @@ set_target_properties(hl_script_engine PROPERTIES
   CXX_STANDARD_REQUIRED ON
 )
 
-add_executable(script_smoke "${CMAKE_SOURCE_DIR}/tests/scripting/ScriptSmoke.cpp")
-target_compile_features(script_smoke PRIVATE cxx_std_20)
-target_link_libraries(script_smoke PRIVATE hl_script_engine hl_asbind20)
-set_target_properties(script_smoke PROPERTIES
-  CXX_STANDARD 20
-  CXX_STANDARD_REQUIRED ON
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
-)
+if(HL_BUILD_SCRIPT_TESTS)
+  add_executable(script_smoke "${CMAKE_SOURCE_DIR}/tests/scripting/ScriptSmoke.cpp")
+  target_compile_features(script_smoke PRIVATE cxx_std_20)
+  target_link_libraries(script_smoke PRIVATE hl_script_engine hl_asbind20)
+  set_target_properties(script_smoke PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
 
-file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tf_manifest_text)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HL_AS_TEST_FEATURE_MANIFEST}")
-string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tf_match "${_hl_tf_manifest_text}")
-if(NOT _hl_tf_match)
-  message(FATAL_ERROR "Failed to parse test_feature source list from ${HL_AS_TEST_FEATURE_MANIFEST}")
-endif()
-
-string(REGEX REPLACE "[ \t\r\n]+" ";" _hl_tf_raw_sources "${CMAKE_MATCH_1}")
-set(_hl_tf_sources "")
-set(_hl_tf_seen "")
-set(_hl_tf_common_matched "")
-
-foreach(_hl_entry IN LISTS _hl_tf_raw_sources)
-  if(_hl_entry STREQUAL "")
-    continue()
+  file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tf_manifest_text)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${HL_AS_TEST_FEATURE_MANIFEST}")
+  string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tf_match "${_hl_tf_manifest_text}")
+  if(NOT _hl_tf_match)
+    message(FATAL_ERROR "Failed to parse test_feature source list from ${HL_AS_TEST_FEATURE_MANIFEST}")
   endif()
-  set(_hl_abs_src "${_hl_entry}")
-  cmake_path(ABSOLUTE_PATH _hl_abs_src BASE_DIRECTORY "${HL_AS_TEST_FEATURE_DIR}/projects/cmake" NORMALIZE)
-  if(NOT EXISTS "${_hl_abs_src}")
-    message(FATAL_ERROR "Missing test_feature source from upstream manifest: ${_hl_entry} (${_hl_abs_src})")
+
+  string(REGEX REPLACE "[ \t\r\n]+" ";" _hl_tf_raw_sources "${CMAKE_MATCH_1}")
+  set(_hl_tf_sources "")
+  set(_hl_tf_seen "")
+  set(_hl_tf_common_matched "")
+
+  foreach(_hl_entry IN LISTS _hl_tf_raw_sources)
+    if(_hl_entry STREQUAL "")
+      continue()
+    endif()
+    set(_hl_abs_src "${_hl_entry}")
+    cmake_path(ABSOLUTE_PATH _hl_abs_src BASE_DIRECTORY "${HL_AS_TEST_FEATURE_DIR}/projects/cmake" NORMALIZE)
+    if(NOT EXISTS "${_hl_abs_src}")
+      message(FATAL_ERROR "Missing test_feature source from upstream manifest: ${_hl_entry} (${_hl_abs_src})")
+    endif()
+    if(_hl_abs_src IN_LIST _hl_tf_seen)
+      message(FATAL_ERROR "Duplicate test_feature source in upstream manifest: ${_hl_abs_src}")
+    endif()
+    list(APPEND _hl_tf_seen "${_hl_abs_src}")
+    if(_hl_abs_src IN_LIST _hl_common_addons_norm)
+      list(APPEND _hl_tf_common_matched "${_hl_abs_src}")
+    else()
+      list(APPEND _hl_tf_sources "${_hl_abs_src}")
+    endif()
+  endforeach()
+
+  list(LENGTH _hl_tf_common_matched _hl_tf_common_count)
+  list(LENGTH _hl_common_addons_norm _hl_common_expected_count)
+  if(NOT _hl_tf_common_count EQUAL _hl_common_expected_count)
+    message(FATAL_ERROR "Expected ${_hl_common_expected_count} shared addon sources in test_feature manifest, matched ${_hl_tf_common_count}.")
   endif()
-  if(_hl_abs_src IN_LIST _hl_tf_seen)
-    message(FATAL_ERROR "Duplicate test_feature source in upstream manifest: ${_hl_abs_src}")
+
+  list(LENGTH _hl_tf_sources _hl_tf_source_count)
+  if(_hl_tf_source_count EQUAL 0)
+    message(FATAL_ERROR "Parsed empty test_feature extra source list from ${HL_AS_TEST_FEATURE_MANIFEST}")
   endif()
-  list(APPEND _hl_tf_seen "${_hl_abs_src}")
-  if(_hl_abs_src IN_LIST _hl_common_addons_norm)
-    list(APPEND _hl_tf_common_matched "${_hl_abs_src}")
-  else()
-    list(APPEND _hl_tf_sources "${_hl_abs_src}")
+
+  add_executable(test_feature ${_hl_tf_sources})
+  target_include_directories(test_feature PRIVATE "${HL_AS_TEST_FEATURE_DIR}/source")
+  target_link_libraries(test_feature PRIVATE hl_script_addons angelscript)
+  set_target_properties(test_feature PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/test_feature"
+  )
+
+  if(WIN32)
+    target_link_libraries(test_feature PRIVATE ws2_32)
   endif()
-endforeach()
-
-list(LENGTH _hl_tf_common_matched _hl_tf_common_count)
-list(LENGTH _hl_common_addons_norm _hl_common_expected_count)
-if(NOT _hl_tf_common_count EQUAL _hl_common_expected_count)
-  message(FATAL_ERROR "Expected ${_hl_common_expected_count} shared addon sources in test_feature manifest, matched ${_hl_tf_common_count}.")
-endif()
-
-list(LENGTH _hl_tf_sources _hl_tf_source_count)
-if(_hl_tf_source_count EQUAL 0)
-  message(FATAL_ERROR "Parsed empty test_feature extra source list from ${HL_AS_TEST_FEATURE_MANIFEST}")
-endif()
-
-add_executable(test_feature ${_hl_tf_sources})
-target_include_directories(test_feature PRIVATE "${HL_AS_TEST_FEATURE_DIR}/source")
-target_link_libraries(test_feature PRIVATE hl_script_addons angelscript)
-set_target_properties(test_feature PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/test_feature"
-)
-
-if(WIN32)
-  target_link_libraries(test_feature PRIVATE ws2_32)
 endif()
 
 if(MSVC)
@@ -303,10 +310,15 @@ if(MSVC)
     angelscript
     hl_script_addons
     hl_script_engine
-    script_smoke
-    test_feature
     PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
   )
+  if(HL_BUILD_SCRIPT_TESTS)
+    set_target_properties(
+      script_smoke
+      test_feature
+      PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
 endif()
 
 if(UNIX AND NOT APPLE)
@@ -329,41 +341,46 @@ if(HL_SCRIPT_SANITIZERS)
     -fno-sanitize-recover=all
     -fno-omit-frame-pointer
   )
-  foreach(_hl_san_tgt IN ITEMS angelscript hl_script_addons hl_script_engine script_smoke test_feature)
+  foreach(_hl_san_tgt IN ITEMS angelscript hl_script_addons hl_script_engine)
     target_compile_options(${_hl_san_tgt} PRIVATE ${_hl_san_flags})
   endforeach()
-  foreach(_hl_san_exe IN ITEMS script_smoke test_feature)
-    target_link_options(${_hl_san_exe} PRIVATE ${_hl_san_flags})
-  endforeach()
+  if(HL_BUILD_SCRIPT_TESTS)
+    foreach(_hl_san_tgt IN ITEMS script_smoke test_feature)
+      target_compile_options(${_hl_san_tgt} PRIVATE ${_hl_san_flags})
+      target_link_options(${_hl_san_tgt} PRIVATE ${_hl_san_flags})
+    endforeach()
+  endif()
 endif()
 
-add_test(
-  NAME script_smoke
-  COMMAND script_smoke --case smoke "${CMAKE_SOURCE_DIR}/scripts/test.as"
-)
-
-add_test(
-  NAME script_native_abi
-  COMMAND script_smoke --case native-abi
-)
-
-add_test(
-  NAME test_feature
-  COMMAND "${CMAKE_COMMAND}"
-    "-DTEST_FEATURE_EXE=$<TARGET_FILE:test_feature>"
-    "-DFIXTURE_SCRIPTS_DIR=${HL_AS_TEST_FEATURE_DIR}/bin/scripts"
-    "-DSCRATCH_ROOT=${CMAKE_BINARY_DIR}/test_feature_runs"
-    "-DSANITIZERS_ENABLED=${HL_SCRIPT_SANITIZERS}"
-    -P "${CMAKE_SOURCE_DIR}/cmake/RunTestFeature.cmake"
-)
-
-if(HL_SCRIPT_SANITIZERS)
-  set(_hl_san_env
-    "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1"
-    "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1"
-    "LSAN_OPTIONS=exitcode=1"
+if(HL_BUILD_SCRIPT_TESTS)
+  add_test(
+    NAME script_smoke
+    COMMAND script_smoke --case smoke "${CMAKE_SOURCE_DIR}/scripts/test.as"
   )
-  set_tests_properties(script_smoke script_native_abi test_feature PROPERTIES
-    ENVIRONMENT "${_hl_san_env}"
+
+  add_test(
+    NAME script_native_abi
+    COMMAND script_smoke --case native-abi
   )
+
+  add_test(
+    NAME test_feature
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_FEATURE_EXE=$<TARGET_FILE:test_feature>"
+      "-DFIXTURE_SCRIPTS_DIR=${HL_AS_TEST_FEATURE_DIR}/bin/scripts"
+      "-DSCRATCH_ROOT=${CMAKE_BINARY_DIR}/test_feature_runs"
+      "-DSANITIZERS_ENABLED=${HL_SCRIPT_SANITIZERS}"
+      -P "${CMAKE_SOURCE_DIR}/cmake/RunTestFeature.cmake"
+  )
+
+  if(HL_SCRIPT_SANITIZERS)
+    set(_hl_san_env
+      "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1"
+      "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1"
+      "LSAN_OPTIONS=exitcode=1"
+    )
+    set_tests_properties(script_smoke script_native_abi test_feature PROPERTIES
+      ENVIRONMENT "${_hl_san_env}"
+    )
+  endif()
 endif()

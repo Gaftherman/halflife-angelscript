@@ -20,6 +20,9 @@
 #include	"decals.h"
 #include	"gamerules.h"
 #include	"game.h"
+#ifdef HL_ENABLE_SCRIPTING
+#include	"script_bridge.h"
+#endif
 
 void EntvarsKeyvalue( entvars_t *pev, KeyValueData *pkvd );
 
@@ -120,8 +123,36 @@ int GetEntityAPI2( DLL_FUNCTIONS *pFunctionTable, int *interfaceVersion )
 	}
 	
 	memcpy( pFunctionTable, &gFunctionTable, sizeof( DLL_FUNCTIONS ) );
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_GetEntityAPI2();
+#endif
 	return TRUE;
 }
+
+#ifdef HL_ENABLE_SCRIPTING
+static NEW_DLL_FUNCTIONS gNewFunctionTable =
+{
+	HL_Script_OnFreeEntPrivateData,
+	HL_Script_OnGameShutdown,
+	NULL,
+	NULL,
+	NULL,
+};
+
+CBASE_DLLEXPORT int GetNewDLLFunctions( NEW_DLL_FUNCTIONS *pFunctionTable, int *interfaceVersion )
+{
+	if ( !pFunctionTable || !interfaceVersion || *interfaceVersion != NEW_DLL_FUNCTIONS_VERSION )
+	{
+		if ( interfaceVersion )
+			*interfaceVersion = NEW_DLL_FUNCTIONS_VERSION;
+		return FALSE;
+	}
+
+	memcpy( pFunctionTable, &gNewFunctionTable, sizeof( NEW_DLL_FUNCTIONS ) );
+	HL_Script_GetNewDLLFunctions();
+	return TRUE;
+}
+#endif
 
 }
 
@@ -175,6 +206,9 @@ int DispatchSpawn( edict_t *pent )
 
 	}
 
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_OnEntitySpawn( pent );
+#endif
 	return 0;
 }
 
