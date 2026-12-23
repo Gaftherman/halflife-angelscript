@@ -1,32 +1,35 @@
-# Compilación y despliegue
+# Build and Deployment
 
-Este documento describe los perfiles y comandos previstos. Las rutas concretas de salida, versiones de herramientas, digests y comandos ejecutados se completan después de verificarlos en cada plataforma. Los artefactos viven en directorios externos o ignorados y se identifican por SHA de código, perfil y plataforma.
+This document defines the build profiles, toolchains, and deployment commands for each stage. Concrete output paths, tool versions, image digests, and executed commands are recorded once verified on each platform. Artifacts live in external or ignored directories and are identified by source SHA, profile, and platform.
 
-## Preparación común
+## Common Setup
 
-- Partir del SHA base `b1b5cf5892918535619b2937bb927e46cb097ba1` para la referencia y de un SHA completo e inmutable para cada candidato. Registrar `git rev-parse HEAD`, estado del árbol, remotos, revisión de dependencias, herramienta de build y argumentos reales.
-- Mantener directorios de fuente, build y despliegue distintos para implementador y verificador. Preparar rutas diferentes para Valve, CMake y los perfiles con sanitizadores. Guardar logs, binarios y manifiestos fuera del directorio de fuentes.
-- Mantener las rutas de Valve. Para un perfil alternativo, conservar la justificación, comparar opciones de ABI y confirmar la carga en el host real correspondiente. El compilador que genere el binario y el entorno que lo cargue se registran por separado.
+- Start from base SHA `b1b5cf5892918535619b2937bb927e46cb097ba1` for the reference and from a full, immutable SHA for each candidate. Record `git rev-parse HEAD`, tree status, remotes, dependency revisions, build tool, and actual arguments.
+- Use recursive checkout (`git clone --recursive` or `git submodule update --init --recursive`) so official gitlinks under `external/` are populated at their pinned commits.
+- Keep separate source, build, and deployment directories for implementer and independent verifier. Separate Valve, CMake, and sanitizer builds. Store logs, binaries, and manifests outside the source directory.
+- Preserve Valve build paths. When using an alternative profile, record the rationale, compare ABI options, and confirm loading on the corresponding real host. Record the build compiler and the runtime host environment separately.
 
-## Etapa 0. Matriz de build y arranque
+## Stage 0. Build and Launch Matrix (Finished, Unchanged)
 
-| Ruta | Plataforma | Perfil | Salida esperada |
+Stage 0 is finished, published, and verified at `f1e02f68323bd59f976cb51a6e48e593360fec1b` ([CI run 51220822757](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51220822757); evidence root: `E:/Proyecto PavoTeam/halflife-angelscript-stage0-evidence/publish/RELEASE.md`). The Stage 0 `scout` toolchain and build paths remain unchanged.
+
+| Path | Platform | Profile | Expected output |
 | --- | --- | --- | --- |
-| Valve | Win32 | `Release\|Win32`, v143 y `/MT` (v142 y MFC ausentes localmente; MSVC 14.44, SDK 10.0.26100.0) | `hl.dll` y `client.dll`, ambos PE32 x86 |
-| Valve | Docker Linux x86 | Steam Runtime scout (`sha256:d7212945...`), `gcc-5`/`g++-5` `-m32` | `hl.so` y `client.so`, ambos ELF32 i386 |
+| Valve | Win32 | `Release\|Win32`, `v143` and `/MT` (`v142` and MFC absent locally; MSVC 14.44, SDK 10.0.26100.0) | `hl.dll` and `client.dll`, both PE32 x86 |
+| Valve | Docker Linux x86 | Steam Runtime `scout` (`sha256:d7212945...`), `gcc-5`/`g++-5` `-m32` | `hl.so` and `client.so`, both ELF32 i386 |
 | CMake | Win32 | Preset `win32-release` (VS 2022, `Win32`, `v143`, `/MT`, `dlls/hl.def`) | `build/win32-release/Release/hl.dll` PE32 x86 |
-| CMake | Docker Linux x86 (scout) | CMake 3.18.4, Ninja 1.8.2, `-S`/`-B` y `cmake/toolchain-linux-x86-scout.cmake` | `hl.so` ELF32 i386 (sin prefijo `lib`) y `hl.so_map.txt` |
-| CMake | Linux x86 (CMake moderno >= 3.21) | Preset `linux-x86-release` (`Ninja`, `cmake/toolchain-linux-x86.cmake`) | `build/linux-x86-release/hl.so` ELF32 i386 |
-| Análisis | Ninja | Preset `analysis-ninja` (`CMAKE_EXPORT_COMPILE_COMMANDS=ON`) o `-S`/`-B` en scout | `compile_commands.json` en el árbol de build ignorado por Git |
-| Host HLDS Linux | Docker Linux x86 | `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a...`), volumen nativo `hl-as-stage0-hlds-runtime` | Carga HLDS app 90 (`buildid 15961496`) con `+map crossfire` |
+| CMake | Docker Linux x86 (`scout`) | CMake 3.18.4, Ninja 1.8.2, `-S`/`-B` and `cmake/toolchain-linux-x86-scout.cmake` | `hl.so` ELF32 i386 (no `lib` prefix) and `hl.so_map.txt` |
+| CMake | Linux x86 (modern CMake >= 3.21) | Preset `linux-x86-release` (`Ninja`, `cmake/toolchain-linux-x86.cmake`) | `build/linux-x86-release/hl.so` ELF32 i386 |
+| Analysis | Ninja | Preset `analysis-ninja` (`CMAKE_EXPORT_COMPILE_COMMANDS=ON`) or `-S`/`-B` in `scout` | `compile_commands.json` in the Git-ignored build tree |
+| HLDS Linux host | Docker Linux x86 | `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a...`), native volume `hl-as-stage0-hlds-runtime` | Loads HLDS app 90 (`buildid 15961496`) with `+map crossfire` |
 
-La imagen oficial scout fijada por digest es:
+The official `scout` image pinned by digest is:
 
 `registry.gitlab.steamos.cloud/steamrt/scout/sdk@sha256:d721294557004228c91057292a61d108d9192aca0cd2623792b065e05c0babc7`
 
-Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.18.4 no soporta `CMakePresets.json`, dentro de scout se invoca siempre con `-S`/`-B` y el toolchain explícito. En `CMakeLists.txt`, los archivos `pm_shared/*.c` siguen compilándose como C (igual que `hldll.vcxproj` y `linux/Makefile.hldll`), y `dlls/vehicle.cpp` se añade solo en Linux para reflejar `linux/Makefile.hldll`. C++20 queda reservado para futuros targets de scripting en Etapa 1+ sin añadir targets vacíos ni elevar globalmente el estándar heredado.
+It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Because CMake 3.18.4 does not support `CMakePresets.json`, invoke it inside `scout` using explicit `-S`/`-B` and toolchain arguments. In `CMakeLists.txt`, `pm_shared/*.c` files continue compiling as C (matching `hldll.vcxproj` and `linux/Makefile.hldll`), and `dlls/vehicle.cpp` is added only on Linux to mirror `linux/Makefile.hldll`. C++20 is reserved for scripting targets in Stage 1+ without raising the legacy baseline standard globally.
 
-1. **Referencia Valve en Windows (PowerShell 5.1, rutas con espacios)**: `v142` y MFC no están disponibles en el host local; el baseline Win32 pasó con `v143`, `/MT`, MSVC 14.44 y Windows SDK `10.0.26100.0`. En Developer PowerShell:
+1. **Valve Reference on Windows (PowerShell 5.1, paths with spaces)**: `v142` and MFC are unavailable on the local host; the Win32 baseline passed with `v143`, `/MT`, MSVC 14.44, and Windows SDK `10.0.26100.0`. In Developer PowerShell:
 
    ```powershell
    $repo = "E:\Proyecto PavoTeam\halflife-angelscript"
@@ -35,9 +38,9 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    ```
 
-   Para un host que sí tenga `v142`, sustituir `v143` por `v142`. Confirmar `hldll` y `hl_cdll`, `Win32` y `MultiThreaded` en la salida. [Proyectos de Valve](https://github.com/ValveSoftware/halflife/tree/b1b5cf5892918535619b2937bb927e46cb097ba1/projects/vs2019)
+   On a host with `v142` installed, replace `v143` with `v142`. Confirm `hldll`, `hl_cdll`, `Win32`, and `MultiThreaded` in the output. [Valve projects](https://github.com/ValveSoftware/halflife/tree/b1b5cf5892918535619b2937bb927e46cb097ba1/projects/vs2019)
 
-2. **Referencia Valve en Linux scout**: en Windows no se debe extraer el tar en NTFS y luego hacer bind-mount para compilar la referencia, porque NTFS pierde symlinks (`linux/libSDL2.so`) y permisos ejecutables (`gendbg.sh`). Exportar el tar con `core.autocrlf=false` y extraerlo dentro del sistema de archivos Linux del contenedor con `tar -xf`:
+2. **Valve Reference on Linux `scout`**: On Windows, do not extract the tar onto NTFS and bind-mount it to build the reference, because NTFS drops symlinks (`linux/libSDL2.so`) and executable bits (`gendbg.sh`). Export the tar with `core.autocrlf=false` and extract it inside the container's Linux filesystem with `tar -xf`:
 
    ```powershell
    $repo = "E:\Proyecto PavoTeam\halflife-angelscript"
@@ -57,9 +60,9 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    ```
 
-   El build verificado normalizó CRLF únicamente en el helper efímero de post-build cuando el archive anterior lo arrastró; usar `make -C linux -j4 CREATE_OUTPUT_DIRS=1 hl hl_cdll` desde la raíz extraída. Registrar la plataforma Docker y el formato real de los ELF. [Makefile de Valve](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/linux/Makefile)
+   The verified build normalized CRLF only inside the ephemeral post-build helper when an earlier archive carried it; run `make -C linux -j4 CREATE_OUTPUT_DIRS=1 hl hl_cdll` from the extracted root. Record the Docker platform and actual ELF format. [Valve Makefile](https://github.com/ValveSoftware/halflife/blob/b1b5cf5892918535619b2937bb927e46cb097ba1/linux/Makefile)
 
-3. **Servidor CMake en Win32 (VS 2022, v143, `/MT`)**: en PowerShell 5.1 con rutas con espacios:
+3. **CMake Server on Win32 (VS 2022, `v143`, `/MT`)**: In PowerShell 5.1 with spaced paths:
 
    ```powershell
    $repo = "E:\Proyecto PavoTeam\halflife-angelscript"
@@ -69,7 +72,7 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    ```
 
-   O bien posicionado dentro del repositorio:
+   Or from inside the repository root:
 
    ```powershell
    Set-Location -LiteralPath "E:\Proyecto PavoTeam\halflife-angelscript"
@@ -79,9 +82,9 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    ```
 
-   Salida esperada: `build\win32-release\Release\hl.dll` (exporta `GiveFnptrsToDll @1` vía `dlls/hl.def` y conserva `.data READ WRITE`). [Runtime MSVC en CMake](https://cmake.org/cmake/help/latest/prop_tgt/MSVC_RUNTIME_LIBRARY.html)
+   Expected output: `build\win32-release\Release\hl.dll` (exports `GiveFnptrsToDll @1` via `dlls/hl.def` and preserves `.data READ WRITE`). [CMake MSVC runtime](https://cmake.org/cmake/help/latest/prop_tgt/MSVC_RUNTIME_LIBRARY.html)
 
-4. **Servidor CMake en Linux scout (CMake 3.18.4, Ninja, `-m32`)**: el toolchain `cmake/toolchain-linux-x86-scout.cmake` fija `gcc-5`, `g++-5` y `-m32` en `CMAKE_*_FLAGS_INIT` para detección, compilación y enlace. En Docker se puede hacer bind-mount en solo lectura de un árbol Linux cuyos symlinks ya sean correctos, o extraer un tar generado con `git -c core.autocrlf=false archive` dentro del contenedor. Ejemplo desde PowerShell 5.1 con mount read-only (ajustando `$srcDir` y `$buildDir`):
+4. **CMake Server on Linux `scout` (CMake 3.18.4, Ninja, `-m32`)**: `cmake/toolchain-linux-x86-scout.cmake` pins `gcc-5`, `g++-5`, and `-m32` in `CMAKE_*_FLAGS_INIT` for compiler checks, compiling, and linking. Under Docker, either bind-mount a read-only Linux tree with intact symlinks or extract a tar generated via `git -c core.autocrlf=false archive` inside the container. PowerShell 5.1 read-only mount example (adjust `$srcDir` and `$buildDir`):
 
    ```powershell
    $image = "registry.gitlab.steamos.cloud/steamrt/scout/sdk@sha256:d721294557004228c91057292a61d108d9192aca0cd2623792b065e05c0babc7"
@@ -96,20 +99,20 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    ```
 
-   Si se parte de un tar en Windows en vez de un árbol Linux con symlinks intactos, montar solo el tar en `/archive:ro` y extraerlo con `tar -xf /archive/hl1-src.tar -C /work/src` antes de ejecutar `cmake -S /work/src -B /build -G Ninja ...`. En Linux nativo (o CI `ubuntu-latest`), usar `--user "$(id -u):$(id -g)" -e HOME=/tmp` con los mismos argumentos de `cmake`. Salida esperada: `hl.so` (sin prefijo `lib`) y `hl.so_map.txt`.
+   When starting from a tar on Windows instead of a Linux tree with preserved symlinks, mount only the tar at `/archive:ro` and run `tar -xf /archive/hl1-src.tar -C /work/src` before invoking `cmake -S /work/src -B /build -G Ninja ...`. On native Linux (or CI `ubuntu-latest`), add `--user "$(id -u):$(id -g)" -e HOME=/tmp` with the same CMake flags. Expected outputs: `hl.so` (no `lib` prefix) and `hl.so_map.txt`.
 
-5. **Servidor CMake en Linux con CMake moderno (>= 3.21)**:
+5. **CMake Server on Linux with Modern CMake (>= 3.21)**:
 
    ```bash
    cmake --preset linux-x86-release
    cmake --build --preset linux-x86-release
    ```
 
-   Usa `cmake/toolchain-linux-x86.cmake` (`-m32` para detección, compilación y enlace, `gcc`/`g++` o `CC`/`CXX` del entorno). Para forzar `gcc-5`/`g++-5` con CMake moderno, añadir `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-x86-scout.cmake`.
+   Uses `cmake/toolchain-linux-x86.cmake` (`-m32` for checks, compiling, and linking with `gcc`/`g++` or `CC`/`CXX` from the environment). To force `gcc-5`/`g++-5` under modern CMake, pass `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-x86-scout.cmake`.
 
-6. **Base de análisis (`compile_commands.json`) y clangd**: `build/` está ignorado en `.gitignore` y el preset `analysis-ninja` usa `Ninja` con `CMAKE_EXPORT_COMPILE_COMMANDS=ON` para emitir las unidades reales del servidor (102 en Win32, 103 en Linux con `dlls/vehicle.cpp`). [Exportación de comandos en CMake](https://cmake.org/cmake/help/latest/variable/CMAKE_EXPORT_COMPILE_COMMANDS.html)
+6. **Compilation Database (`compile_commands.json`) and `clangd`**: `build/` is ignored by `.gitignore`, and preset `analysis-ninja` uses `Ninja` with `CMAKE_EXPORT_COMPILE_COMMANDS=ON` to emit the real server units (102 on Win32, 103 on Linux with `dlls/vehicle.cpp`). [CMake export compile commands](https://cmake.org/cmake/help/latest/variable/CMAKE_EXPORT_COMPILE_COMMANDS.html)
 
-   - Windows (en Developer PowerShell x86, para que `cl.exe` apunte a 32 bits):
+   - Windows (inside x86 Developer PowerShell so `cl.exe` targets 32-bit):
 
      ```powershell
      Set-Location -LiteralPath "E:\Proyecto PavoTeam\halflife-angelscript"
@@ -117,15 +120,15 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
      ```
 
-     El archivo queda en `build\analysis-ninja\compile_commands.json`. No hace falta enlazar para generar la base.
+     Output file: `build\analysis-ninja\compile_commands.json`. Linking is not required to generate the database.
 
-   - Linux moderno:
+   - Modern Linux:
 
      ```bash
      cmake --preset analysis-ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-linux-x86.cmake
      ```
 
-   - Linux scout (CMake 3.18.4, sin `--preset`):
+   - Linux `scout` (CMake 3.18.4, no `--preset`):
 
      ```bash
      cmake -S /src -B /build-analysis -G Ninja \
@@ -134,23 +137,23 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
        -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
      ```
 
-   - Lectura con `clangd` (sin versionar `.clangd` ni `compile_commands.json`):
+   - Checking with `clangd` (without tracking `.clangd` or `compile_commands.json`):
 
      ```powershell
      & clangd --compile-commands-dir="E:\Proyecto PavoTeam\halflife-angelscript\build\analysis-ninja" --check="E:\Proyecto PavoTeam\halflife-angelscript\dlls\zombie.cpp"
      ```
 
-     En editores LSP, pasar `--compile-commands-dir=<directorio-build>` en los argumentos de `clangd` (o crear un `.clangd` local ignorado por Git apuntando a `CompilationDatabase: build/analysis-ninja`). Comprobar que entradas como `dlls/zombie.cpp` y `pm_shared/pm_shared.c` contienen los `-I`/`/I`, macros y opciones reales del target `hl`.
+     In LSP editors, pass `--compile-commands-dir=<build-dir>` to `clangd` (or create a Git-ignored local `.clangd` pointing to `CompilationDatabase: build/analysis-ninja`). Confirm entries such as `dlls/zombie.cpp` and `pm_shared/pm_shared.c` carry the actual `-I`/`/I`, macros, and options of target `hl`.
 
-7. **Despliegue y arranque del mod**: preparar `<instalación>/half-life-angelscript` con `liblist.gam` y sus rutas de módulo verificadas, incluyendo la DLL/SO del servidor y el cliente de referencia donde corresponda. Usar contenido de una instalación legítima para el smoke. En Windows, arrancar HLDS con `"<ruta-hlds>\hlds.exe" -console -game half-life-angelscript +map crossfire` y Steam con `-game half-life-angelscript`, registrando rama, versión, PID y módulo mapeado.
+7. **Mod Deployment and Launch**: Prepare `<install>/half-life-angelscript` with `liblist.gam` and verified module paths, including the server DLL/SO and reference client where applicable. Use assets from a legitimate Half-Life installation for smoke testing. On Windows, launch HLDS with `"<hlds-path>\hlds.exe" -console -game half-life-angelscript +map crossfire` and Steam with `-game half-life-angelscript`, recording branch, version, PID, and mapped module.
 
-   En Linux, mantener `scout` (EGLIBC 2.15) únicamente para **compilar** y usar un runtime moderno separado para ejecutar HLDS app 90 (`buildid 15961496`):
+   On Linux, keep `scout` (EGLIBC 2.15) strictly for **building** and use a separate modern runtime to run HLDS app 90 (`buildid 15961496`):
 
-   - `scout` falló al cargar `engine_i486.so` por `undefined symbol: clock_gettime`.
-   - Ubuntu 24.04 (`glibc 2.39` i386) sobre bind-mount Windows falló en `_stat` sobre `half-life-angelscript/liblist.gam`.
-   - Imagen local verificada para runtime: `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32`), con `Ubuntu GLIBC 2.39-0ubuntu8.13`, `libc6:i386`, `libstdc++6:i386`, etc.
+   - `scout` failed to load `engine_i486.so` due to `undefined symbol: clock_gettime`.
+   - Ubuntu 24.04 (`glibc 2.39` i386) over a Windows bind-mount failed inside `_stat` on `half-life-angelscript/liblist.gam`.
+   - Verified local runtime image: `pavoteam/h0-build:ubuntu24.04-libc-i386` (`sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32`), providing `Ubuntu GLIBC 2.39-0ubuntu8.13`, `libc6:i386`, `libstdc++6:i386`, and related libraries.
 
-   Copiar la instalación HLDS app 90 (`buildid 15961496`) al subdirectorio `/native/hlds-linux` del volumen nativo Docker `hl-as-stage0-hlds-runtime` (el volumen se monta en `/native`, no en `/native/hlds-linux`), desplegar `hl.so` en `/native/hlds-linux/half-life-angelscript/dlls/hl.so` y ejecutar con `--network none`, `LD_LIBRARY_PATH` y los argumentos comprobados en `baseline/scripts/smoke_linux.ps1` y `smoke_linux.sh`:
+   Copy HLDS app 90 (`buildid 15961496`) into `/native/hlds-linux` inside the native Docker volume `hl-as-stage0-hlds-runtime` (mount the volume at `/native`, not `/native/hlds-linux`), deploy `hl.so` to `/native/hlds-linux/half-life-angelscript/dlls/hl.so`, and run with `--network none`, `LD_LIBRARY_PATH`, and the arguments validated in `baseline/scripts/smoke_linux.ps1` and `smoke_linux.sh`:
 
    ```powershell
    $runtimeImage = "sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32"
@@ -164,25 +167,36 @@ Incluye CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5` y EGLIBC 2.15. Como CMake 3.
      sh -eu -c 'host=/native/hlds-linux; mod="$host/half-life-angelscript"; module="$mod/dlls/hl.so"; cp /artifact/hl.so "$module"; sha256sum /artifact/hl.so "$module"; file "$host/hlds_linux" "$module"; export HOME=/smoke-home; cd "$host"; export LD_LIBRARY_PATH="$host:$host/linux32:$HOME/.steam/sdk32${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; ./hlds_linux -console -nobreakpad -insecure -nomaster -game half-life-angelscript -port 27190 +sv_lan 1 +log on +map crossfire +status'
    ```
 
-   Con el proceso activo dentro del contenedor, capturar el PID de `hlds_linux`, filtrar `/native/hlds-linux/half-life-angelscript/dlls/hl.so` en `/proc/<pid>/maps` (entorno del proceso en el contenedor) y comprobar la línea `Started map "crossfire"` en la salida del servidor.
+   While the process runs inside the container, capture the PID of `hlds_linux`, filter `/native/hlds-linux/half-life-angelscript/dlls/hl.so` in `/proc/<pid>/maps` (inside the container's process namespace), and confirm `Started map "crossfire"` in server output.
 
-8. **CI en GitHub Actions**: el workflow `.github/workflows/hl1-build.yml` se dispara en `push` y `pull_request` hacia `exp/angelscript-hl1`. El job `win32-cmake-release` usa `windows-2022` con `cmake --preset win32-release` y `cmake --build --preset win32-release`. El job `linux-x86-scout-release` corre en `ubuntu-latest` e invoca `docker run` sobre la imagen scout fijada por digest (para no ejecutar Actions Node 20 dentro de EGLIBC 2.15), con los mismos comandos `cmake -S /src -B /build -G Ninja ...`. Ambos jobs retienen `manifest.txt` (SHA efectivo), `tools.txt`, `build.log`, reportes de formato/dependencias, `hashes.sha256` y el binario generado incluso al fallar cuando exista. Si se prueba un binario de CI en HLDS, usar el ID de ejecución y cotejar el SHA-256 del artefacto descargado y el desplegado.
+8. **GitHub Actions CI**: `.github/workflows/hl1-build.yml` runs on `push` and `pull_request` to `exp/angelscript-hl1`. Job `win32-cmake-release` runs on `windows-2022` with `cmake --preset win32-release` and `cmake --build --preset win32-release`. Job `linux-x86-scout-release` runs on `ubuntu-latest` and invokes `docker run` against the digest-pinned `scout` image (so Actions Node 20 does not execute inside EGLIBC 2.15), using the same `cmake -S /src -B /build -G Ninja ...` commands. Both jobs retain `manifest.txt` (effective SHA), `tools.txt`, `build.log`, format/dependency reports, `hashes.sha256`, and the built binary even on failure when present. When testing a CI binary in HLDS, record the run ID and match the SHA-256 of the downloaded artifact against the deployed module.
 
-## Etapa 1. Motor de scripts y runners CTest
+## Stage 1. Scripting Engine and CTest Runners (In Progress)
 
-- `external/angelscript` usa `anjo76/angelscript@4857f0b48a3122967478417c1270ecef1f4fe590` y `external/asbind20` usa `HenryAWE/asbind20@345570625e978efc0fe1a6f1536f9450490708a4`. El core se construye estático una vez por perfil. Sus consumidores y addons usan headers, opciones y runtime coherentes. asbind20 pide C++20 y un paquete compatible de AngelScript. Resolver la integración a los targets del pin local. [CMake de asbind20](https://github.com/HenryAWE/asbind20/blob/345570625e978efc0fe1a6f1536f9450490708a4/CMakeLists.txt)
-- Hacer un build temprano de asbind20 en Win32 y Linux x86 para elegir los perfiles C++20. Mantener gcc-5/scout disponible para el baseline de Valve. En Linux comparar `readelf -V` y `ldd` entre candidato y entorno de HLDS. En Windows contrastar arquitectura, imports, CRT y convenciones con el perfil de carga.
-- Preparar los ejecutables `script_smoke` y `test_feature` con nombres finales documentados. Copiar `sdk/tests/test_feature/bin` del pin con sus scripts y nombres completos, incluido el fichero no ASCII. Dar a cada ejecución un directorio de trabajo escribible y aislado. El CMake upstream de `test_feature` fija su salida en `bin` y construye el core, por lo que la integración debe redirigir la salida y reutilizar el core ya configurado. [Runner oficial](https://github.com/anjo76/angelscript/blob/4857f0b48a3122967478417c1270ecef1f4fe590/sdk/tests/test_feature/projects/cmake/CMakeLists.txt)
-- Proponer presets de pruebas Release x86 para Windows y Linux y un preset `linux-x64-sanitizers` en Docker. Para el último, instrumentar core, addons y ejecutables con ASan y UBSan, activar detección de fugas y usar salida con error ante hallazgo. Marcar el caso upstream que falle y su entorno. Comando común `ctest --test-dir <directorio-build> -C Release --output-on-failure --no-tests=error`, con la configuración del preset sanitizado cuando corresponda.
+Stage 1 is currently in progress. Profiles and test runners below define the target Stage 1 build configuration; do not report any Stage 1 build or test as passed before independent verification evidence exists.
 
-## Etapas 2 y 3. Runtime y generación
+- **Official gitlinks and recursive checkout**: `external/angelscript` is pinned as a gitlink to [anjo76/angelscript@4857f0b48a3122967478417c1270ecef1f4fe590](https://github.com/anjo76/angelscript/commit/4857f0b48a3122967478417c1270ecef1f4fe590) (AngelScript 2.39.0) and `external/asbind20` is pinned as a gitlink to [HenryAWE/asbind20@345570625e978efc0fe1a6f1536f9450490708a4](https://github.com/HenryAWE/asbind20/commit/345570625e978efc0fe1a6f1536f9450490708a4). Use `git clone --recursive` or `git submodule update --init --recursive` when preparing any build or verifier checkout. Build the static AngelScript core once per profile; consumers and addons share consistent headers, flags, and runtime settings. `asbind20` requires C++20 and a compatible AngelScript package; resolve integration against the local pinned targets. [asbind20 CMakeLists.txt](https://github.com/HenryAWE/asbind20/blob/345570625e978efc0fe1a6f1536f9450490708a4/CMakeLists.txt)
+- **CMake/CTest requirement and default options**: Scripting profiles require **CMake/CTest 3.26+**. Stage 0 `scout` (`CMake 3.18.4`, `gcc-5`/`g++-5`) remains unchanged for the Valve baseline and Stage 0 server builds. Default build options are `HL_BUILD_SERVER=ON` and `HL_BUILD_SCRIPT_TESTS=OFF`.
+- **Stage 1 toolchains and profiles**:
 
-1. Enlazar runtime, core y addons a la DLL de servidor experimental de ambos x86. Mantener el build de referencia y la selección de scripting deshabilitado para comparar paridad. Examinar exports, arquitectura y dependencias de la DLL final antes de desplegar.
-2. Conservar el mismo procedimiento de arranque por plataforma. Añadir instalación de fixtures de dos mapas, scripts, plugins y configuración del runtime en el mod de pruebas. Los scripts/fixtures de aceptación quedan separados de la configuración distribuida. Registrar rutas y la forma definitiva de habilitar, deshabilitar y descargar scripting.
-3. Para el generador, usar las órdenes de compilación de las unidades reales y una versión de Clang registrada. Declarar dependencias de manifiesto y fuentes en el build. Escribir fuentes copiadas/instrumentadas, bases de script y metadatos solo en el directorio de build. El target piloto elige su fuente generada en lugar de compilar también la unidad original.
-4. Compilar el piloto con rutas de include y definiciones equivalentes a Valve. Asegurar que el test de enlace descubre símbolos duplicados y que el target de referencia sigue compilando el `zombie.cpp` original. Comparar la salida de dos generaciones limpias y una regeneración incremental.
+| Profile | Environment / Toolchain | Configuration | Purpose |
+| --- | --- | --- | --- |
+| `script-win32` | Windows, Visual Studio 2022, `v143`, `/MT` | `Release` | Win32 x86 scripting engine, native ABI, and `test_feature` |
+| `script-linux-x86` | Docker Ubuntu 24.04 amd64 with GCC 13 multilib (`-m32`), Ninja | `Release` | Linux x86 scripting engine, native ABI, and `test_feature` |
+| `script-linux-x64-sanitizers` | Separate Docker Linux x64 environment with ASan, LSan, and UBSan | `RelWithDebInfo` | Memory-safety and UB checks across core, addons, and test runners |
 
-## Etapa 4. Ensamblado y variantes
+- **Early x86 `asbind20` check**: Run an early `asbind20` build on Win32 (`v143 /MT`) and Linux x86 (Docker Ubuntu 24.04 amd64, GCC 13 multilib) to validate the C++20 profiles. Keep `gcc-5`/`scout` unchanged for Stage 0. On Linux, compare `readelf -V` and `ldd` between candidate artifacts and the HLDS runtime environment. On Windows, verify architecture, imports, CRT, and calling conventions against the load profile.
+- **CTest targets and `test_feature` fixtures**: Build and register `script_smoke`, `script_native_abi`, and `test_feature`. Copy `sdk/tests/test_feature/bin` from the AngelScript pin with its full fixture set and exact filenames (including the non-ASCII filename). Give every `test_feature` execution a fresh, writable `bin` working directory with all fixtures populated. Upstream `test_feature` CMake outputs into `bin` and builds its own core, so integration must redirect outputs and reuse the already configured static core. [Official runner](https://github.com/anjo76/angelscript/blob/4857f0b48a3122967478417c1270ecef1f4fe590/sdk/tests/test_feature/projects/cmake/CMakeLists.txt)
+- **Sanitizer profile and CTest command**: On `script-linux-x64-sanitizers` (`RelWithDebInfo`), instrument core, addons, and executables with ASan and UBSan, enable leak detection (LSan), and exit non-zero on any finding. Record any failing upstream case and its environment. Run suites with `ctest --output-on-failure --no-tests=error` (passing `--test-dir <build-dir>` and `-C Release` or `-C RelWithDebInfo` as required by the generator).
 
-- Preparar un paquete Game/Mod reproducible con archivos propios del proyecto, licencias, SHA, hashes, metadatos del perfil y pasos de instalación y retirada. Mantener assets stock suministrados por Steam fuera del artefacto.
-- Mantener los prototipos VPK, módulo por paquete, cliente, plantilla, JIT x64 y AOT x86 en builds o configuraciones distinguibles. Para cada prototipo promovido, fijar perfil, versión, entradas, comandos y diferencias con el candidato Game/Mod. Un prototipo JIT x64 usa un host x64 apto y AOT x86 genera artefactos para cada ABI x86 que se evalúe.
+## Stages 2 and 3. Runtime and Code Generation
+
+1. Link the runtime, core, and addons into the experimental server DLL/SO on both x86 targets. Keep the reference build and scripting-disabled option available for parity checks. Inspect exports, architecture, and dependencies of the final DLL/SO before deployment.
+2. Keep the same per-platform launch procedure. Add deployment of two-map fixtures, scripts, plugins, and runtime configuration inside the test mod. Keep acceptance scripts and fixtures separate from shipped configuration. Document paths and the final mechanism to enable, disable, and unload scripting.
+3. For the generator, consume the compilation commands of the real translation units with a recorded Clang version. Declare manifest and source dependencies in the build. Write copied/instrumented sources, script base classes, and metadata exclusively inside the build directory. The pilot target compiles the generated source instead of also compiling the original unit.
+4. Build the pilot with include paths and definitions equivalent to Valve's. Ensure link checks detect duplicate symbols and that the reference target keeps compiling the original `zombie.cpp`. Compare outputs across two clean generations and one incremental regeneration.
+
+## Stage 4. Packaging and Variants
+
+- Prepare a reproducible Game/Mod package with project-owned files, licenses, SHA, hashes, profile metadata, and install/rollback instructions. Keep stock assets provided by Steam outside the artifact.
+- Keep VPK, packaged-module, client, template, x64 JIT, and x86 AOT prototypes in distinguishable builds or configurations. For each promoted prototype, record profile, version, inputs, commands, and differences from the Game/Mod candidate. An x64 JIT prototype runs on a suitable x64 host; x86 AOT produces artifacts for each evaluated x86 ABI.

@@ -1,5 +1,6 @@
-# C++ y estilo
+# C++ and Style
 
-- Conserva el estilo de Valve en el código existente. Usa namespaces con nombre en código nuevo donde corresponda y limita clang-format a las líneas cambiadas.
-- Aplica `antislop-code` en modo DURING. Los comentarios deben conservar decisiones de ABI, propiedad, restricciones del host y razones que el código por sí solo no expresa.
-- Mantén separadas la configuración heredada y los targets nuevos. Usa C++20 en los futuros targets que lo necesiten y mantén operativos `projects/vs2019/` y los Makefiles de `linux/`.
+- Preserve Valve style in existing code. Use named namespaces in new code where appropriate and limit `clang-format` to changed lines.
+- Apply `antislop-code` in DURING mode. Do not add new source comments unless essential; keep any essential comment short and in English, covering only ABI decisions, ownership, host constraints, or non-obvious reasons the code cannot express on its own. Put longer explanations in English Markdown documentation.
+- Keep all project-owned `.md` files in English. Leave upstream `README.md` and its license unchanged.
+- Keep legacy configuration and new targets separate. Use C++20 for targets that require it, and keep `projects/vs2019/` and the `linux/` Makefiles working.

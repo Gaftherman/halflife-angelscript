@@ -1,5 +1,6 @@
-# Ramas y publicación
+# Branches and Publishing
 
-- Verifica remotos, SHA base y árbol antes de editar. Preserva `master`, las rutas de referencia y la historia compartida.
-- Los commits son descriptivos y sin coautores. Mantén los binarios y archivos de build fuera de Git.
-- El coordinador integra una revisión verificada. Publica solo dentro del alcance autorizado y registra tanto el SHA remoto como el resultado de CI correspondiente.
+- Verify remotes, base SHA, and working tree status before editing. Preserve `master`, reference paths, and shared history.
+- Use recursive checkout (`git clone --recursive` or `git submodule update --init --recursive`) so official gitlinks under `external/` match their pinned commits.
+- Keep commits descriptive and without co-authors. Keep binaries and build outputs out of Git.
+- The coordinator integrates a verified revision. Publish only within the authorized scope and record both the remote SHA and the corresponding CI result.

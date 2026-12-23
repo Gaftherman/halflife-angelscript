@@ -1,10 +1,12 @@
-# Instrucciones del repositorio
+# Repository Instructions
 
-La etapa activa y sus criterios de cierre están en [docs/PLAN.md](docs/PLAN.md). Consulta [docs/BUILD.md](docs/BUILD.md), [docs/TESTING.md](docs/TESTING.md) y [docs/HANDOFF.md](docs/HANDOFF.md) antes de modificar perfiles, pruebas o ramas.
+The active stage and its exit criteria are defined in [docs/PLAN.md](docs/PLAN.md). Consult [docs/BUILD.md](docs/BUILD.md), [docs/TESTING.md](docs/TESTING.md), and [docs/HANDOFF.md](docs/HANDOFF.md) before modifying build profiles, tests, or branches.
 
-Si existe `.codegraph/` en la raíz, consulta CodeGraph antes de buscar o leer código. Usa `codegraph_explore` o `codegraph explore` con los símbolos o la pregunta. Si el directorio no existe, usa las herramientas de lectura habituales sin crear un índice.
+All project-owned Markdown files must be written in English (`README.md` is upstream English and remains unchanged, including its license). Do not add new source comments unless essential; any essential comment must be short and in English. Longer explanations belong in English Markdown documentation.
 
-- [C++ y estilo de Valve](.agents/rules/cpp.md)
-- [AngelScript y ABI](.agents/rules/angelscript.md)
-- [Pruebas y CI](.agents/rules/testing-ci.md)
-- [Ramas y publicación](.agents/rules/git.md)
+If `.codegraph/` exists at the repository root, query CodeGraph before searching or reading source files. Use `codegraph_explore` or `codegraph explore` with the relevant symbols or question. If the directory does not exist, use standard file-reading tools without creating an index.
+
+- [C++ and Valve Style](.agents/rules/cpp.md)
+- [AngelScript and ABI](.agents/rules/angelscript.md)
+- [Testing and CI](.agents/rules/testing-ci.md)
+- [Branches and Publishing](.agents/rules/git.md)

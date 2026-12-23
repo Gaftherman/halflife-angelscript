@@ -1,5 +1,6 @@
-# Pruebas y CI
+# Testing and CI
 
-- El verificador trabaja en un checkout o snapshot y directorios de build propios, con el SHA, los comandos y los criterios del candidato. Entrega logs sin editar el código.
-- Coteja formatos, dependencias y hashes. Para acreditar la carga de un servidor, identifica la DLL o SO mapeada en el PID de HLDS y el mapa que arrancó.
-- Ejecuta los comandos documentados en CI y retén el SHA efectivo del checkout, logs y artefactos. Una suite CTest necesita casos ejecutados. Los smokes externos quedan vinculados al mismo SHA.
+- The independent verifier works in its own checkout or snapshot and build directories, using the candidate SHA, commands, and acceptance criteria. It delivers logs without editing code.
+- Never assert that tests passed before verification evidence exists for the candidate SHA and profile.
+- Check binary formats, dependencies, and hashes. To verify a server load, identify the DLL or SO mapped inside the HLDS PID and the map that booted.
+- Run documented commands in CI and retain the effective checkout SHA, logs, and artifacts. A CTest suite requires executed test cases (`ctest --output-on-failure --no-tests=error`). External smokes are tied to the same SHA.
