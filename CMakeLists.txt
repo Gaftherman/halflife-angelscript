@@ -3,12 +3,16 @@ cmake_minimum_required(VERSION 3.18)
 # C stays enabled because pm_shared/*.c are pure C units; C++20 is reserved for future targets.
 project(halflife_angelscript LANGUAGES C CXX)
 
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-  message(FATAL_ERROR
-    "Half-Life GoldSrc server requires a 32-bit target (got ${CMAKE_SIZEOF_VOID_P}-byte pointers). "
-    "Use Win32 on Windows or an x86 (-m32) toolchain on Linux."
-  )
-endif()
+option(HL_BUILD_SERVER "Build GoldSrc server target hl" ON)
+option(HL_BUILD_SCRIPT_TESTS "Build AngelScript engine, smoke tests, and official suite" OFF)
+
+if(HL_BUILD_SERVER)
+  if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR
+      "Half-Life GoldSrc server requires a 32-bit target (got ${CMAKE_SIZEOF_VOID_P}-byte pointers). "
+      "Use Win32 on Windows or an x86 (-m32) toolchain on Linux."
+    )
+  endif()
 
 set(HL_SHARED_SOURCES
   dlls/aflock.cpp
@@ -251,4 +255,13 @@ elseif(UNIX AND NOT APPLE)
   )
 else()
   message(FATAL_ERROR "Unsupported platform for GoldSrc server target hl.")
+endif()
+endif()
+
+if(HL_BUILD_SCRIPT_TESTS)
+  if(CMAKE_VERSION VERSION_LESS 3.26)
+    message(FATAL_ERROR "HL_BUILD_SCRIPT_TESTS requires CMake 3.26 or newer (got ${CMAKE_VERSION}).")
+  endif()
+  enable_testing()
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Stage1Scripting.cmake")
 endif()

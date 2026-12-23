@@ -38,6 +38,59 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
+    },
+    {
+      "name": "script-win32",
+      "displayName": "Stage 1 Win32 Release (VS 2022 v143 /MT)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "toolset": "v143",
+      "binaryDir": "${sourceDir}/build/script-win32",
+      "cacheVariables": {
+        "HL_BUILD_SERVER": "OFF",
+        "HL_BUILD_SCRIPT_TESTS": "ON",
+        "HL_SCRIPT_SANITIZERS": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "script-linux-x86",
+      "displayName": "Stage 1 Linux x86 Release (Ninja -m32)",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-linux-x86.cmake",
+      "binaryDir": "${sourceDir}/build/script-linux-x86",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "HL_BUILD_SERVER": "OFF",
+        "HL_BUILD_SCRIPT_TESTS": "ON",
+        "HL_SCRIPT_SANITIZERS": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "script-linux-x64-sanitizers",
+      "displayName": "Stage 1 Linux x64 Sanitizers (Ninja RelWithDebInfo ASan+UBSan+LSan)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/script-linux-x64-sanitizers",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "HL_BUILD_SERVER": "OFF",
+        "HL_BUILD_SCRIPT_TESTS": "ON",
+        "HL_SCRIPT_SANITIZERS": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
     }
   ],
   "buildPresets": [
@@ -53,6 +106,52 @@
     {
       "name": "analysis-ninja",
       "configurePreset": "analysis-ninja"
+    },
+    {
+      "name": "script-win32",
+      "configurePreset": "script-win32",
+      "configuration": "Release"
+    },
+    {
+      "name": "script-linux-x86",
+      "configurePreset": "script-linux-x86"
+    },
+    {
+      "name": "script-linux-x64-sanitizers",
+      "configurePreset": "script-linux-x64-sanitizers"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "script-win32",
+      "configurePreset": "script-win32",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "script-linux-x86",
+      "configurePreset": "script-linux-x86",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "script-linux-x64-sanitizers",
+      "configurePreset": "script-linux-x64-sanitizers",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     }
   ]
 }

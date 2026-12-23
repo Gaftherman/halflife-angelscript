@@ -1,0 +1,494 @@
+name: HL1 Stage 1 AngelScript
+
+on:
+  push:
+    branches:
+      - exp/angelscript-hl1
+  pull_request:
+    branches:
+      - exp/angelscript-hl1
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_ANGELSCRIPT_SHA: 4857f0b48a3122967478417c1270ecef1f4fe590
+  EXPECTED_ASBIND20_SHA: 345570625e978efc0fe1a6f1536f9450490708a4
+  STAGE1_DOCKER_BASE: ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+  STAGE1_DOCKER_TAG: hl1-stage1-linux:ci
+
+jobs:
+  script-win32-release:
+    name: Stage 1 Win32 Release (v143 /MT)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Prepare evidence directory and verify pins
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "hl1-stage1-win32-release"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          "OUT_DIR=$outDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $effectiveSha = (& git rev-parse HEAD).Trim()
+          $asSha = (& git -C external/angelscript rev-parse HEAD).Trim()
+          $asbindSha = (& git -C external/asbind20 rev-parse HEAD).Trim()
+
+          (& git ls-tree HEAD external/angelscript external/asbind20) | Out-File -FilePath (Join-Path $outDir "gitlinks.txt") -Encoding utf8
+          (& git submodule status --recursive) | Out-File -FilePath (Join-Path $outDir "submodules.txt") -Encoding utf8
+
+          $manifest = @(
+            "job=script-win32-release"
+            "event_name=$env:GITHUB_EVENT_NAME"
+            "ref=$env:GITHUB_REF"
+            "github_sha=$env:GITHUB_SHA"
+            "effective_head_sha=$effectiveSha"
+            "pr_head_sha=${{ github.event.pull_request.head.sha }}"
+            "angelscript_sha=$asSha"
+            "asbind20_sha=$asbindSha"
+            "expected_angelscript_sha=$env:EXPECTED_ANGELSCRIPT_SHA"
+            "expected_asbind20_sha=$env:EXPECTED_ASBIND20_SHA"
+            "preset=script-win32"
+            "configuration=Release"
+            "expected_tests=script_smoke,script_native_abi,test_feature"
+            "cmd_configure=cmake --preset script-win32"
+            "cmd_build=cmake --build --preset script-win32"
+            "cmd_ctest_list=ctest --test-dir build/script-win32 -C Release -N"
+            "cmd_ctest=ctest --test-dir build/script-win32 -C Release --output-on-failure --no-tests=error --verbose --output-log <out>/ctest-internal.log --output-junit <out>/ctest.xml"
+          )
+          $manifest | Out-File -FilePath (Join-Path $outDir "manifest.txt") -Encoding utf8
+
+          @(
+            "=== cmake --version ==="
+            (& cmake --version)
+            "=== ctest --version ==="
+            (& ctest --version)
+          ) | Out-File -FilePath (Join-Path $outDir "tools.txt") -Encoding utf8
+
+          if ($asSha -ne $env:EXPECTED_ANGELSCRIPT_SHA) {
+            throw "Unexpected external/angelscript SHA: $asSha"
+          }
+          if ($asbindSha -ne $env:EXPECTED_ASBIND20_SHA) {
+            throw "Unexpected external/asbind20 SHA: $asbindSha"
+          }
+
+      - name: Configure, build, and run CTest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $configureLog = Join-Path $env:OUT_DIR "configure.log"
+          $buildLog = Join-Path $env:OUT_DIR "build.log"
+          $ctestList = Join-Path $env:OUT_DIR "ctest-list.txt"
+          $ctestLog = Join-Path $env:OUT_DIR "ctest.log"
+          $ctestInternal = Join-Path $env:OUT_DIR "ctest-internal.log"
+          $ctestJunit = Join-Path $env:OUT_DIR "ctest.xml"
+
+          & cmake --preset script-win32 2>&1 | Tee-Object -FilePath $configureLog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & cmake --build --preset script-win32 2>&1 | Tee-Object -FilePath $buildLog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $listLines = & ctest --test-dir build/script-win32 -C Release -N 2>&1
+          $listLines | Tee-Object -FilePath $ctestList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($testName in @("script_smoke", "script_native_abi", "test_feature")) {
+            $pattern = "^\s*Test\s+#\d+:\s+$([regex]::Escape($testName))\s*$"
+            if (-not ($listLines | Where-Object { $_ -match $pattern })) {
+              throw "Expected CTest case missing: $testName"
+            }
+          }
+
+          & ctest --test-dir build/script-win32 -C Release --output-on-failure --no-tests=error --verbose --output-log $ctestInternal --output-junit $ctestJunit 2>&1 | Tee-Object -FilePath $ctestLog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect binaries, logs, hashes, and architecture
+        if: always()
+        shell: pwsh
+        run: |
+          $buildDir = Join-Path $env:GITHUB_WORKSPACE "build\script-win32"
+          $runsDir = Join-Path $buildDir "test_feature_runs"
+          $testingDir = Join-Path $buildDir "Testing\Temporary"
+
+          if (Test-Path -LiteralPath $runsDir) {
+            Copy-Item -LiteralPath $runsDir -Destination (Join-Path $env:OUT_DIR "test_feature_runs") -Recurse -Force
+          }
+          if (Test-Path -LiteralPath $testingDir) {
+            Copy-Item -LiteralPath $testingDir -Destination (Join-Path $env:OUT_DIR "ctest-temporary") -Recurse -Force
+          }
+
+          $binaries = @(
+            @{ Name = "script_smoke.exe"; Path = (Join-Path $buildDir "tests\scripting\Release\script_smoke.exe") }
+            @{ Name = "test_feature.exe"; Path = (Join-Path $buildDir "tests\test_feature\Release\test_feature.exe") }
+          )
+
+          $dumpbin = $null
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path -LiteralPath $vswhere) {
+            $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+            if ($vsPath) {
+              $vsPath = $vsPath.Trim()
+              $dumpbin = Get-ChildItem -LiteralPath (Join-Path $vsPath "VC\Tools\MSVC") -Filter "dumpbin.exe" -Recurse |
+                Where-Object { $_.FullName -match "\\Hostx64\\x64\\dumpbin\.exe$" } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+
+          $missing = @()
+          $hashes = @()
+          foreach ($bin in $binaries) {
+            if (-not (Test-Path -LiteralPath $bin.Path)) {
+              $missing += "$($bin.Name) not produced at $($bin.Path)"
+              continue
+            }
+            Copy-Item -LiteralPath $bin.Path -Destination (Join-Path $env:OUT_DIR $bin.Name) -Force
+            $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $bin.Path
+            $hashes += "$($hash.Hash)  $($bin.Name)"
+            if ($dumpbin) {
+              & $dumpbin /headers $bin.Path | Out-File -FilePath (Join-Path $env:OUT_DIR "$($bin.Name).dumpbin-headers.txt") -Encoding utf8
+              & $dumpbin /dependents $bin.Path | Out-File -FilePath (Join-Path $env:OUT_DIR "$($bin.Name).dumpbin-dependents.txt") -Encoding utf8
+            }
+          }
+
+          if ($hashes.Count -gt 0) {
+            $hashes | Out-File -FilePath (Join-Path $env:OUT_DIR "hashes.sha256") -Encoding utf8
+          }
+          if ($missing.Count -gt 0) {
+            $missing | Out-File -FilePath (Join-Path $env:OUT_DIR "binary-missing.txt") -Encoding utf8
+            exit 1
+          }
+
+      - name: Upload Win32 Stage 1 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: script-win32-release
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: warn
+
+  script-linux-x86-release:
+    name: Stage 1 Linux x86 Release (GCC 13 -m32)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build Stage 1 Docker image and verify pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/hl1-stage1-linux-x86-release"
+          BUILD_DIR="${RUNNER_TEMP}/hl1-stage1-linux-x86-build"
+          mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
+          echo "OUT_DIR=${OUT_DIR}" >> "${GITHUB_ENV}"
+          echo "BUILD_DIR=${BUILD_DIR}" >> "${GITHUB_ENV}"
+
+          git ls-tree HEAD external/angelscript external/asbind20 > "${OUT_DIR}/gitlinks.txt"
+          git submodule status --recursive > "${OUT_DIR}/submodules.txt"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_SHA="$(git -C external/angelscript rev-parse HEAD)"
+          ASBIND_SHA="$(git -C external/asbind20 rev-parse HEAD)"
+
+          docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t "${STAGE1_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+          IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${STAGE1_DOCKER_TAG}")"
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          job=script-linux-x86-release
+          event_name=${GITHUB_EVENT_NAME}
+          ref=${GITHUB_REF}
+          github_sha=${GITHUB_SHA}
+          effective_head_sha=${EFFECTIVE_SHA}
+          pr_head_sha=${{ github.event.pull_request.head.sha }}
+          angelscript_sha=${AS_SHA}
+          asbind20_sha=${ASBIND_SHA}
+          expected_angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
+          expected_asbind20_sha=${EXPECTED_ASBIND20_SHA}
+          docker_base=${STAGE1_DOCKER_BASE}
+          dockerfile=cmake/stage1-linux.Dockerfile
+          docker_image_id=${IMAGE_ID}
+          preset=script-linux-x86
+          toolchain=cmake/toolchain-linux-x86.cmake
+          expected_tests=script_smoke,script_native_abi,test_feature
+          cmd_docker_build=docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t ${STAGE1_DOCKER_TAG} cmake
+          cmd_configure=cmake --preset script-linux-x86 -B /build
+          cmd_build=cmake --build /build
+          cmd_ctest_list=ctest --test-dir /build -N
+          cmd_ctest=ctest --test-dir /build --output-on-failure --no-tests=error --verbose --output-log /out/ctest-internal.log --output-junit /out/ctest.xml
+          EOF
+
+          test "${AS_SHA}" = "${EXPECTED_ANGELSCRIPT_SHA}"
+          test "${ASBIND_SHA}" = "${EXPECTED_ASBIND20_SHA}"
+
+      - name: Configure, build, and run CTest in Docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --platform linux/amd64 \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${BUILD_DIR}:/build" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE1_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              {
+                echo "=== cmake --version ==="
+                cmake --version
+                echo "=== ctest --version ==="
+                ctest --version
+                echo "=== ninja --version ==="
+                ninja --version
+                echo "=== gcc-13 --version ==="
+                gcc-13 --version
+                echo "=== g++-13 --version ==="
+                g++-13 --version
+                echo "=== ldd --version ==="
+                ldd --version
+                echo "=== readelf --version ==="
+                readelf --version
+              } > /out/tools.txt
+
+              cd /src
+              cmake --preset script-linux-x86 -B /build 2>&1 | tee /out/configure.log
+              cmake --build /build 2>&1 | tee /out/build.log
+              ctest --test-dir /build -N > /out/ctest-list.txt
+              cat /out/ctest-list.txt
+              for t in script_smoke script_native_abi test_feature; do
+                grep -Eq "^[[:space:]]*Test[[:space:]]+#[0-9]+:[[:space:]]+${t}[[:space:]]*$" /out/ctest-list.txt
+              done
+              ctest --test-dir /build --output-on-failure --no-tests=error --verbose --output-log /out/ctest-internal.log --output-junit /out/ctest.xml 2>&1 | tee /out/ctest.log
+            '
+
+      - name: Collect binaries, logs, hashes, and architecture
+        if: always()
+        shell: bash
+        run: |
+          if [ -d "${BUILD_DIR}/test_feature_runs" ]; then
+            cp -a "${BUILD_DIR}/test_feature_runs" "${OUT_DIR}/test_feature_runs"
+          fi
+          if [ -d "${BUILD_DIR}/Testing/Temporary" ]; then
+            cp -a "${BUILD_DIR}/Testing/Temporary" "${OUT_DIR}/ctest-temporary"
+          fi
+
+          : > "${OUT_DIR}/hashes.sha256"
+          : > "${OUT_DIR}/file.txt"
+          MISSING=0
+          : > "${OUT_DIR}/binary-missing.txt"
+
+          for rel in "tests/scripting/script_smoke:script_smoke" "tests/test_feature/test_feature:test_feature"; do
+            src_rel="${rel%%:*}"
+            name="${rel##*:}"
+            src_path="${BUILD_DIR}/${src_rel}"
+            if [ ! -f "${src_path}" ]; then
+              echo "${name} not produced at ${src_path}" >> "${OUT_DIR}/binary-missing.txt"
+              MISSING=1
+              continue
+            fi
+            cp -f "${src_path}" "${OUT_DIR}/${name}"
+            (cd "${OUT_DIR}" && sha256sum "${name}" >> hashes.sha256)
+            file "${src_path}" >> "${OUT_DIR}/file.txt"
+            docker run --rm \
+              --platform linux/amd64 \
+              --user "$(id -u):$(id -g)" \
+              -v "${BUILD_DIR}:/build:ro" \
+              -v "${OUT_DIR}:/out" \
+              "${STAGE1_DOCKER_TAG}" \
+              bash -lc "
+                readelf -h -d -V /build/${src_rel} > /out/${name}.readelf.txt
+                nm -D /build/${src_rel} > /out/${name}.nm-D.txt
+                ldd /build/${src_rel} > /out/${name}.ldd.txt || true
+              "
+          done
+
+          if [ ! -s "${OUT_DIR}/binary-missing.txt" ]; then
+            rm -f "${OUT_DIR}/binary-missing.txt"
+          fi
+          if [ ! -s "${OUT_DIR}/hashes.sha256" ]; then
+            rm -f "${OUT_DIR}/hashes.sha256"
+          fi
+          if [ ! -s "${OUT_DIR}/file.txt" ]; then
+            rm -f "${OUT_DIR}/file.txt"
+          fi
+          if [ "${MISSING}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload Linux x86 Stage 1 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: script-linux-x86-release
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: warn
+
+  script-linux-x64-sanitizers:
+    name: Stage 1 Linux x64 Sanitizers (ASan+UBSan+LSan)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build Stage 1 Docker image and verify pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/hl1-stage1-linux-x64-sanitizers"
+          BUILD_DIR="${RUNNER_TEMP}/hl1-stage1-linux-x64-sanitizers-build"
+          mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
+          echo "OUT_DIR=${OUT_DIR}" >> "${GITHUB_ENV}"
+          echo "BUILD_DIR=${BUILD_DIR}" >> "${GITHUB_ENV}"
+
+          git ls-tree HEAD external/angelscript external/asbind20 > "${OUT_DIR}/gitlinks.txt"
+          git submodule status --recursive > "${OUT_DIR}/submodules.txt"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_SHA="$(git -C external/angelscript rev-parse HEAD)"
+          ASBIND_SHA="$(git -C external/asbind20 rev-parse HEAD)"
+
+          docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t "${STAGE1_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+          IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${STAGE1_DOCKER_TAG}")"
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          job=script-linux-x64-sanitizers
+          event_name=${GITHUB_EVENT_NAME}
+          ref=${GITHUB_REF}
+          github_sha=${GITHUB_SHA}
+          effective_head_sha=${EFFECTIVE_SHA}
+          pr_head_sha=${{ github.event.pull_request.head.sha }}
+          angelscript_sha=${AS_SHA}
+          asbind20_sha=${ASBIND_SHA}
+          expected_angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
+          expected_asbind20_sha=${EXPECTED_ASBIND20_SHA}
+          docker_base=${STAGE1_DOCKER_BASE}
+          dockerfile=cmake/stage1-linux.Dockerfile
+          docker_image_id=${IMAGE_ID}
+          preset=script-linux-x64-sanitizers
+          sanitizers=ASan,UBSan,LSan (halt_on_error, detect_leaks=1, no-sanitize-recover=all)
+          expected_tests=script_smoke,script_native_abi,test_feature
+          cmd_docker_build=docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t ${STAGE1_DOCKER_TAG} cmake
+          cmd_configure=cmake --preset script-linux-x64-sanitizers -B /build
+          cmd_build=cmake --build /build
+          cmd_ctest_list=ctest --test-dir /build -N
+          cmd_ctest=ctest --test-dir /build --output-on-failure --no-tests=error --verbose --output-log /out/ctest-internal.log --output-junit /out/ctest.xml
+          EOF
+
+          test "${AS_SHA}" = "${EXPECTED_ANGELSCRIPT_SHA}"
+          test "${ASBIND_SHA}" = "${EXPECTED_ASBIND20_SHA}"
+
+      - name: Configure, build, and run CTest with sanitizers in Docker
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --platform linux/amd64 \
+            --security-opt seccomp=unconfined \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${BUILD_DIR}:/build" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE1_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              {
+                echo "=== cmake --version ==="
+                cmake --version
+                echo "=== ctest --version ==="
+                ctest --version
+                echo "=== ninja --version ==="
+                ninja --version
+                echo "=== gcc-13 --version ==="
+                gcc-13 --version
+                echo "=== g++-13 --version ==="
+                g++-13 --version
+                echo "=== ldd --version ==="
+                ldd --version
+                echo "=== readelf --version ==="
+                readelf --version
+              } > /out/tools.txt
+
+              cd /src
+              cmake --preset script-linux-x64-sanitizers -B /build 2>&1 | tee /out/configure.log
+              cmake --build /build 2>&1 | tee /out/build.log
+              ctest --test-dir /build -N > /out/ctest-list.txt
+              cat /out/ctest-list.txt
+              for t in script_smoke script_native_abi test_feature; do
+                grep -Eq "^[[:space:]]*Test[[:space:]]+#[0-9]+:[[:space:]]+${t}[[:space:]]*$" /out/ctest-list.txt
+              done
+              ctest --test-dir /build --output-on-failure --no-tests=error --verbose --output-log /out/ctest-internal.log --output-junit /out/ctest.xml 2>&1 | tee /out/ctest.log
+            '
+
+      - name: Collect binaries, logs, hashes, and architecture
+        if: always()
+        shell: bash
+        run: |
+          if [ -d "${BUILD_DIR}/test_feature_runs" ]; then
+            cp -a "${BUILD_DIR}/test_feature_runs" "${OUT_DIR}/test_feature_runs"
+          fi
+          if [ -d "${BUILD_DIR}/Testing/Temporary" ]; then
+            cp -a "${BUILD_DIR}/Testing/Temporary" "${OUT_DIR}/ctest-temporary"
+          fi
+
+          : > "${OUT_DIR}/hashes.sha256"
+          : > "${OUT_DIR}/file.txt"
+          MISSING=0
+          : > "${OUT_DIR}/binary-missing.txt"
+
+          for rel in "tests/scripting/script_smoke:script_smoke" "tests/test_feature/test_feature:test_feature"; do
+            src_rel="${rel%%:*}"
+            name="${rel##*:}"
+            src_path="${BUILD_DIR}/${src_rel}"
+            if [ ! -f "${src_path}" ]; then
+              echo "${name} not produced at ${src_path}" >> "${OUT_DIR}/binary-missing.txt"
+              MISSING=1
+              continue
+            fi
+            cp -f "${src_path}" "${OUT_DIR}/${name}"
+            (cd "${OUT_DIR}" && sha256sum "${name}" >> hashes.sha256)
+            file "${src_path}" >> "${OUT_DIR}/file.txt"
+            docker run --rm \
+              --platform linux/amd64 \
+              --user "$(id -u):$(id -g)" \
+              -v "${BUILD_DIR}:/build:ro" \
+              -v "${OUT_DIR}:/out" \
+              "${STAGE1_DOCKER_TAG}" \
+              bash -lc "
+                readelf -h -d -V /build/${src_rel} > /out/${name}.readelf.txt
+                nm -D /build/${src_rel} > /out/${name}.nm-D.txt
+                ldd /build/${src_rel} > /out/${name}.ldd.txt || true
+              "
+          done
+
+          if [ ! -s "${OUT_DIR}/binary-missing.txt" ]; then
+            rm -f "${OUT_DIR}/binary-missing.txt"
+          fi
+          if [ ! -s "${OUT_DIR}/hashes.sha256" ]; then
+            rm -f "${OUT_DIR}/hashes.sha256"
+          fi
+          if [ ! -s "${OUT_DIR}/file.txt" ]; then
+            rm -f "${OUT_DIR}/file.txt"
+          fi
+          if [ "${MISSING}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload Linux x64 sanitizer Stage 1 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: script-linux-x64-sanitizers
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: warn
