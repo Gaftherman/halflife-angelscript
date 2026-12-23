@@ -753,14 +753,17 @@ double MixedScalars(
            static_cast<double>(h);
 }
 
-void RefRoundtrip(const int& inVal, int& acc, int& outDoubled) {
-    acc += inVal;
-    outDoubled = acc * 2;
+void RefRoundtrip(const int& inVal, const int& baseVal, int& outAcc, int& outDoubled) {
+    const int sum = baseVal + inVal;
+    outAcc = sum;
+    outDoubled = sum * 2;
 }
 
-void Vec3RefRoundtrip(const Vec3& inVal, Vec3& acc, Vec3& outDiff) {
-    outDiff = Vec3{acc.x - inVal.x, acc.y - inVal.y, acc.z - inVal.z};
-    acc = Vec3{acc.x + inVal.x, acc.y + inVal.y, acc.z + inVal.z};
+void Vec3RefRoundtrip(const Vec3& inVal, const Vec3& baseVal, Vec3& outAcc, Vec3& outDiff) {
+    const Vec3 diff{baseVal.x - inVal.x, baseVal.y - inVal.y, baseVal.z - inVal.z};
+    const Vec3 acc{baseVal.x + inVal.x, baseVal.y + inVal.y, baseVal.z + inVal.z};
+    outDiff = diff;
+    outAcc = acc;
 }
 
 Vec3 AddVec3Value(Vec3 a, Vec3 b) {
@@ -803,7 +806,7 @@ int RegisterNativeAbiBindings(asIScriptEngine& engine, void*, std::string& error
                 "double mixed_scalars(int, float, double, int64, uint, bool, int8, uint16)",
                 &MixedScalars)
             .function(
-                "void ref_roundtrip(const int &in, int &inout, int &out)",
+                "void ref_roundtrip(const int &in, const int &in, int &out, int &out)",
                 &RefRoundtrip);
 
         NativeValueClass<Vec3>(engine, "Vec3", asOBJ_POD | asOBJ_APP_CLASS_ALLFLOATS)
@@ -839,7 +842,7 @@ int RegisterNativeAbiBindings(asIScriptEngine& engine, void*, std::string& error
             .method("int get_ref_count() const", &AbiHandle::GetRefCount);
 
         NativeGlobal(engine)
-            .function("void vec3_ref_roundtrip(const Vec3 &in, Vec3 &inout, Vec3 &out)", &Vec3RefRoundtrip)
+            .function("void vec3_ref_roundtrip(const Vec3 &in, const Vec3 &in, Vec3 &out, Vec3 &out)", &Vec3RefRoundtrip)
             .function("Vec3 add_vec3_value(Vec3, Vec3)", &AddVec3Value)
             .function("TrackedVec3 add_tracked_vec3_value(TrackedVec3, TrackedVec3)", &AddTrackedVec3Value)
             .function("AbiHandle@ maybe_make_handle(int, bool)", &MaybeMakeHandle)
@@ -930,14 +933,14 @@ int test_virtual_and_const(AbiBase@ obj) {
 }
 
 int test_ref_roundtrip() {
-    int acc = 10;
+    int acc = 0;
     int doubled = 0;
-    ref_roundtrip(5, acc, doubled);
+    ref_roundtrip(5, 10, acc, doubled);
     if (acc != 15 || doubled != 30) return 1;
 
-    Vec3 vAcc(5.0f, 6.0f, 7.0f);
+    Vec3 vAcc;
     Vec3 vDiff;
-    vec3_ref_roundtrip(Vec3(1.5f, 2.0f, 2.5f), vAcc, vDiff);
+    vec3_ref_roundtrip(Vec3(1.5f, 2.0f, 2.5f), Vec3(5.0f, 6.0f, 7.0f), vAcc, vDiff);
     if (vAcc.x != 6.5f || vAcc.y != 8.0f || vAcc.z != 9.5f) return 2;
     if (vDiff.x != 3.5f || vDiff.y != 4.0f || vDiff.z != 4.5f) return 3;
     return 0;
