@@ -1,6 +1,7 @@
-FROM --platform=linux/amd64 ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+FROM ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
 
-RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
+RUN dpkg --add-architecture i386 && \
+    DEBIAN_FRONTEND=noninteractive apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \
       cmake \
@@ -10,6 +11,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && \
       gcc-13-multilib \
       g++-13-multilib \
       libc6-dev-i386 \
+      linux-libc-dev:i386 \
       libasan8 \
       libubsan1 \
       binutils \
