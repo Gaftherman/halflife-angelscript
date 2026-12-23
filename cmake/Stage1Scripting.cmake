@@ -7,24 +7,145 @@ if(HL_SCRIPT_SANITIZERS)
 endif()
 
 set(HL_AS_ROOT "${CMAKE_SOURCE_DIR}/external/angelscript")
-set(HL_AS_SDK_DIR "${HL_AS_ROOT}/sdk")
-set(HL_AS_CMAKE_DIR "${HL_AS_SDK_DIR}/angelscript/projects/cmake")
-set(HL_AS_ADDON_DIR "${HL_AS_SDK_DIR}/add_on")
-set(HL_AS_TEST_FEATURE_DIR "${HL_AS_SDK_DIR}/tests/test_feature")
-set(HL_AS_TEST_FEATURE_MANIFEST "${HL_AS_TEST_FEATURE_DIR}/projects/cmake/CMakeLists.txt")
+set(HL_AS_SRC_SDK_DIR "${HL_AS_ROOT}/sdk")
+set(HL_AS_PATCH_FILE "${CMAKE_SOURCE_DIR}/cmake/patches/angelscript-2.39.0-alignment.patch")
 set(HL_ASBIND20_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/external/asbind20/include")
 
 foreach(_hl_required_path IN ITEMS
-  "${HL_AS_SDK_DIR}/angelscript/include/angelscript.h"
-  "${HL_AS_CMAKE_DIR}/CMakeLists.txt"
-  "${HL_AS_TEST_FEATURE_MANIFEST}"
-  "${HL_AS_TEST_FEATURE_DIR}/bin/scripts"
+  "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h"
+  "${HL_AS_SRC_SDK_DIR}/angelscript/projects/cmake/CMakeLists.txt"
+  "${HL_AS_SRC_SDK_DIR}/tests/test_feature/projects/cmake/CMakeLists.txt"
+  "${HL_AS_SRC_SDK_DIR}/tests/test_feature/bin/scripts"
+  "${HL_AS_PATCH_FILE}"
   "${HL_ASBIND20_INCLUDE_DIR}/asbind20/asbind.hpp"
 )
   if(NOT EXISTS "${_hl_required_path}")
     message(FATAL_ERROR "Required Stage 1 dependency path missing: ${_hl_required_path}")
   endif()
 endforeach()
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${HL_AS_PATCH_FILE}"
+  "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h"
+  "${HL_AS_SRC_SDK_DIR}/angelscript/projects/cmake/CMakeLists.txt"
+  "${HL_AS_SRC_SDK_DIR}/tests/test_feature/projects/cmake/CMakeLists.txt"
+)
+
+file(READ "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h" _hl_as_header_text)
+if(NOT _hl_as_header_text MATCHES "#define ANGELSCRIPT_VERSION_STRING[ \t]+\"2\\.39\\.0\"")
+  message(FATAL_ERROR "Expected pinned AngelScript 2.39.0 in ${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h")
+endif()
+
+find_package(Git REQUIRED)
+
+file(SHA256 "${HL_AS_PATCH_FILE}" _hl_patch_sha)
+file(SHA256 "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h" _hl_as_header_sha)
+string(SUBSTRING "${_hl_patch_sha}" 0 16 _hl_patch_sha_short)
+string(SUBSTRING "${_hl_as_header_sha}" 0 16 _hl_header_sha_short)
+
+set(_hl_stage_parent "${CMAKE_BINARY_DIR}/external/as-staged")
+set(_hl_stage_root "${_hl_stage_parent}/${_hl_patch_sha_short}-${_hl_header_sha_short}")
+set(_hl_stage_tmp "${_hl_stage_root}.tmp")
+set(_hl_stage_marker "${_hl_stage_root}/.stage-complete")
+set(_hl_expected_marker "patch_sha256=${_hl_patch_sha}\nheader_sha256=${_hl_as_header_sha}\n")
+
+set(_hl_stage_ready FALSE)
+if(EXISTS "${_hl_stage_marker}")
+  file(READ "${_hl_stage_marker}" _hl_actual_marker)
+  if("${_hl_actual_marker}" STREQUAL "${_hl_expected_marker}"
+     AND EXISTS "${_hl_stage_root}/sdk/angelscript/include/angelscript.h"
+     AND EXISTS "${_hl_stage_root}/sdk/angelscript/projects/cmake/CMakeLists.txt"
+     AND EXISTS "${_hl_stage_root}/sdk/tests/test_feature/projects/cmake/CMakeLists.txt"
+     AND EXISTS "${_hl_stage_root}/sdk/tests/test_feature/bin/scripts")
+    set(_hl_stage_ready TRUE)
+  endif()
+endif()
+
+if(NOT _hl_stage_ready)
+  file(REMOVE_RECURSE "${_hl_stage_tmp}" "${_hl_stage_root}")
+  file(MAKE_DIRECTORY "${_hl_stage_tmp}")
+  file(COPY "${HL_AS_SRC_SDK_DIR}" DESTINATION "${_hl_stage_tmp}")
+
+  file(READ "${HL_AS_PATCH_FILE}" _hl_patch_raw)
+  string(REPLACE "\r\n" "\n" _hl_patch_lf "${_hl_patch_raw}")
+  set(_hl_stage_patch "${_hl_stage_tmp}/.applied.patch")
+  file(WRITE "${_hl_stage_patch}" "${_hl_patch_lf}")
+
+  set(_hl_patch_header_lines "")
+  string(REGEX MATCHALL "(^|\n)--- [^\n]+" _hl_patch_minus "${_hl_patch_lf}")
+  string(REGEX MATCHALL "(^|\n)\\+\\+\\+ [^\n]+" _hl_patch_plus "${_hl_patch_lf}")
+  list(APPEND _hl_patch_header_lines ${_hl_patch_minus} ${_hl_patch_plus})
+
+  set(_hl_touched_paths "")
+  foreach(_hl_line IN LISTS _hl_patch_header_lines)
+    string(REGEX REPLACE "^\n" "" _hl_line "${_hl_line}")
+    string(REGEX REPLACE "^(--- |\\+\\+\\+ )" "" _hl_rel_path "${_hl_line}")
+    string(REGEX REPLACE "\t.*$" "" _hl_rel_path "${_hl_rel_path}")
+    string(STRIP "${_hl_rel_path}" _hl_rel_path)
+    if(_hl_rel_path STREQUAL "/dev/null")
+      continue()
+    endif()
+    string(REGEX REPLACE "^(a/|b/)" "" _hl_rel_path "${_hl_rel_path}")
+    if(NOT _hl_rel_path MATCHES "^sdk/"
+       OR _hl_rel_path MATCHES "(^|/)\\.\\.($|/)"
+       OR _hl_rel_path MATCHES "\\\\"
+       OR _hl_rel_path MATCHES ":")
+      file(REMOVE_RECURSE "${_hl_stage_tmp}")
+      message(FATAL_ERROR "Unsafe or unexpected patch target path in ${HL_AS_PATCH_FILE}: ${_hl_rel_path}")
+    endif()
+    list(APPEND _hl_touched_paths "${_hl_rel_path}")
+  endforeach()
+
+  list(REMOVE_DUPLICATES _hl_touched_paths)
+  list(LENGTH _hl_touched_paths _hl_touched_count)
+  if(_hl_touched_count EQUAL 0)
+    file(REMOVE_RECURSE "${_hl_stage_tmp}")
+    message(FATAL_ERROR "No sdk/ file paths found in patch: ${HL_AS_PATCH_FILE}")
+  endif()
+
+  foreach(_hl_rel_path IN LISTS _hl_touched_paths)
+    set(_hl_touched_abs "${_hl_stage_tmp}/${_hl_rel_path}")
+    if(EXISTS "${_hl_touched_abs}" AND NOT IS_DIRECTORY "${_hl_touched_abs}")
+      file(READ "${_hl_touched_abs}" _hl_file_raw)
+      string(FIND "${_hl_file_raw}" "\r\n" _hl_crlf_pos)
+      if(NOT _hl_crlf_pos EQUAL -1)
+        string(REPLACE "\r\n" "\n" _hl_file_lf "${_hl_file_raw}")
+        file(WRITE "${_hl_touched_abs}" "${_hl_file_lf}")
+      endif()
+    endif()
+  endforeach()
+
+  foreach(_hl_apply_step IN ITEMS check apply)
+    if(_hl_apply_step STREQUAL "check")
+      set(_hl_apply_args --check --whitespace=nowarn "${_hl_stage_patch}")
+    else()
+      set(_hl_apply_args --whitespace=nowarn "${_hl_stage_patch}")
+    endif()
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}" -E env
+        "GIT_CEILING_DIRECTORIES=${_hl_stage_parent}"
+        "${GIT_EXECUTABLE}" -c core.autocrlf=false apply ${_hl_apply_args}
+      WORKING_DIRECTORY "${_hl_stage_tmp}"
+      RESULT_VARIABLE _hl_apply_rc
+      OUTPUT_VARIABLE _hl_apply_out
+      ERROR_VARIABLE _hl_apply_err
+    )
+    if(NOT "${_hl_apply_rc}" STREQUAL "0")
+      file(REMOVE_RECURSE "${_hl_stage_tmp}")
+      message(FATAL_ERROR "Patch ${_hl_apply_step} failed for ${HL_AS_PATCH_FILE} (exit ${_hl_apply_rc}):\n${_hl_apply_out}\n${_hl_apply_err}")
+    endif()
+  endforeach()
+
+  file(REMOVE "${_hl_stage_patch}")
+  file(WRITE "${_hl_stage_tmp}/.stage-complete" "${_hl_expected_marker}")
+  file(RENAME "${_hl_stage_tmp}" "${_hl_stage_root}")
+endif()
+
+set(HL_AS_SDK_DIR "${_hl_stage_root}/sdk")
+set(HL_AS_CMAKE_DIR "${HL_AS_SDK_DIR}/angelscript/projects/cmake")
+set(HL_AS_ADDON_DIR "${HL_AS_SDK_DIR}/add_on")
+set(HL_AS_TEST_FEATURE_DIR "${HL_AS_SDK_DIR}/tests/test_feature")
+set(HL_AS_TEST_FEATURE_MANIFEST "${HL_AS_TEST_FEATURE_DIR}/projects/cmake/CMakeLists.txt")
 
 macro(_hl_save_var _var _has_out _val_out)
   if(DEFINED ${_var})
@@ -60,7 +181,7 @@ endif()
 
 add_subdirectory(
   "${HL_AS_CMAKE_DIR}"
-  "${CMAKE_BINARY_DIR}/external/angelscript"
+  "${CMAKE_BINARY_DIR}/external/angelscript-${_hl_patch_sha_short}"
   EXCLUDE_FROM_ALL
 )
 

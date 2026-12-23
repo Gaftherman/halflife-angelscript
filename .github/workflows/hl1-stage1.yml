@@ -37,6 +37,9 @@ jobs:
           $effectiveSha = (& git rev-parse HEAD).Trim()
           $asSha = (& git -C external/angelscript rev-parse HEAD).Trim()
           $asbindSha = (& git -C external/asbind20 rev-parse HEAD).Trim()
+          $patchPath = "cmake/patches/angelscript-2.39.0-alignment.patch"
+          $patchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $patchPath).Hash.ToLowerInvariant()
+          "$patchSha  $patchPath" | Out-File -FilePath (Join-Path $outDir "patch.sha256") -Encoding utf8
 
           (& git ls-tree HEAD external/angelscript external/asbind20) | Out-File -FilePath (Join-Path $outDir "gitlinks.txt") -Encoding utf8
           (& git submodule status --recursive) | Out-File -FilePath (Join-Path $outDir "submodules.txt") -Encoding utf8
@@ -50,6 +53,8 @@ jobs:
             "pr_head_sha=${{ github.event.pull_request.head.sha }}"
             "angelscript_sha=$asSha"
             "asbind20_sha=$asbindSha"
+            "angelscript_patch=$patchPath"
+            "angelscript_patch_sha256=$patchSha"
             "expected_angelscript_sha=$env:EXPECTED_ANGELSCRIPT_SHA"
             "expected_asbind20_sha=$env:EXPECTED_ASBIND20_SHA"
             "preset=script-win32"
@@ -67,6 +72,8 @@ jobs:
             (& cmake --version)
             "=== ctest --version ==="
             (& ctest --version)
+            "=== git --version ==="
+            (& git --version)
           ) | Out-File -FilePath (Join-Path $outDir "tools.txt") -Encoding utf8
 
           if ($asSha -ne $env:EXPECTED_ANGELSCRIPT_SHA) {
@@ -197,6 +204,9 @@ jobs:
           EFFECTIVE_SHA="$(git rev-parse HEAD)"
           AS_SHA="$(git -C external/angelscript rev-parse HEAD)"
           ASBIND_SHA="$(git -C external/asbind20 rev-parse HEAD)"
+          PATCH_PATH="cmake/patches/angelscript-2.39.0-alignment.patch"
+          sha256sum "${PATCH_PATH}" > "${OUT_DIR}/patch.sha256"
+          PATCH_SHA="$(awk '{print $1}' "${OUT_DIR}/patch.sha256")"
 
           docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t "${STAGE1_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
           IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${STAGE1_DOCKER_TAG}")"
@@ -210,6 +220,8 @@ jobs:
           pr_head_sha=${{ github.event.pull_request.head.sha }}
           angelscript_sha=${AS_SHA}
           asbind20_sha=${ASBIND_SHA}
+          angelscript_patch=${PATCH_PATH}
+          angelscript_patch_sha256=${PATCH_SHA}
           expected_angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
           expected_asbind20_sha=${EXPECTED_ASBIND20_SHA}
           docker_base=${STAGE1_DOCKER_BASE}
@@ -257,6 +269,8 @@ jobs:
                 ldd --version
                 echo "=== readelf --version ==="
                 readelf --version
+                echo "=== git --version ==="
+                git --version
               } > /out/tools.txt
 
               cd /src
@@ -357,6 +371,9 @@ jobs:
           EFFECTIVE_SHA="$(git rev-parse HEAD)"
           AS_SHA="$(git -C external/angelscript rev-parse HEAD)"
           ASBIND_SHA="$(git -C external/asbind20 rev-parse HEAD)"
+          PATCH_PATH="cmake/patches/angelscript-2.39.0-alignment.patch"
+          sha256sum "${PATCH_PATH}" > "${OUT_DIR}/patch.sha256"
+          PATCH_SHA="$(awk '{print $1}' "${OUT_DIR}/patch.sha256")"
 
           docker build --platform linux/amd64 -f cmake/stage1-linux.Dockerfile -t "${STAGE1_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
           IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${STAGE1_DOCKER_TAG}")"
@@ -370,6 +387,8 @@ jobs:
           pr_head_sha=${{ github.event.pull_request.head.sha }}
           angelscript_sha=${AS_SHA}
           asbind20_sha=${ASBIND_SHA}
+          angelscript_patch=${PATCH_PATH}
+          angelscript_patch_sha256=${PATCH_SHA}
           expected_angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
           expected_asbind20_sha=${EXPECTED_ASBIND20_SHA}
           docker_base=${STAGE1_DOCKER_BASE}
@@ -418,6 +437,8 @@ jobs:
                 ldd --version
                 echo "=== readelf --version ==="
                 readelf --version
+                echo "=== git --version ==="
+                git --version
               } > /out/tools.txt
 
               cd /src

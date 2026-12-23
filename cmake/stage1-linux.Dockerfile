@@ -15,7 +15,8 @@ RUN dpkg --add-architecture i386 && \
       libasan8 \
       libubsan1 \
       binutils \
-      file && \
+      file \
+      git && \
     rm -rf /var/lib/apt/lists/*
 
 ENV CC=gcc-13 \

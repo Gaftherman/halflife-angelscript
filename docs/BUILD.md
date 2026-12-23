@@ -11,7 +11,7 @@ This document defines the build profiles, toolchains, and deployment commands fo
 
 ## Stage 0. Build and Launch Matrix (Finished, Unchanged)
 
-Stage 0 is finished, published, and verified at `f1e02f68323bd59f976cb51a6e48e593360fec1b` ([CI run 51220822757](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51220822757); evidence root: `E:/Proyecto PavoTeam/halflife-angelscript-stage0-evidence/publish/RELEASE.md`). The Stage 0 `scout` toolchain and build paths remain unchanged.
+Stage 0 is finished, published, and verified at `f1e02f68323bd59f976cb51a6e48e593360fec1b` ([CI run 51220822757](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51220822757); evidence root: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage0-evidence/publish/RELEASE.md`). The Stage 0 `scout` toolchain and build paths remain unchanged.
 
 | Path | Platform | Profile | Expected output |
 | --- | --- | --- | --- |
@@ -32,7 +32,7 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
 1. **Valve Reference on Windows (PowerShell 5.1, paths with spaces)**: `v142` and MFC are unavailable on the local host; the Win32 baseline passed with `v143`, `/MT`, MSVC 14.44, and Windows SDK `10.0.26100.0`. In Developer PowerShell:
 
    ```powershell
-   $repo = "E:\Proyecto PavoTeam\halflife-angelscript"
+   $repo = "E:\Proyecto Half-Life - Angelscript\halflife-angelscript"
    $sln = Join-Path $repo "projects\vs2019\projects.sln"
    & msbuild $sln /m /p:Configuration=Release /p:Platform=Win32 /p:PlatformToolset=v143 /p:RuntimeLibrary=MultiThreaded
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -43,7 +43,7 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
 2. **Valve Reference on Linux `scout`**: On Windows, do not extract the tar onto NTFS and bind-mount it to build the reference, because NTFS drops symlinks (`linux/libSDL2.so`) and executable bits (`gendbg.sh`). Export the tar with `core.autocrlf=false` and extract it inside the container's Linux filesystem with `tar -xf`:
 
    ```powershell
-   $repo = "E:\Proyecto PavoTeam\halflife-angelscript"
+   $repo = "E:\Proyecto Half-Life - Angelscript\halflife-angelscript"
    $sha = "b1b5cf5892918535619b2937bb927e46cb097ba1"
    $image = "registry.gitlab.steamos.cloud/steamrt/scout/sdk@sha256:d721294557004228c91057292a61d108d9192aca0cd2623792b065e05c0babc7"
    $tarDir = "E:\hl1-verify\archive"
@@ -65,7 +65,7 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
 3. **CMake Server on Win32 (VS 2022, `v143`, `/MT`)**: In PowerShell 5.1 with spaced paths:
 
    ```powershell
-   $repo = "E:\Proyecto PavoTeam\halflife-angelscript"
+   $repo = "E:\Proyecto Half-Life - Angelscript\halflife-angelscript"
    & cmake -S $repo --preset win32-release
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    & cmake --build (Join-Path $repo "build\win32-release") --config Release
@@ -75,7 +75,7 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
    Or from inside the repository root:
 
    ```powershell
-   Set-Location -LiteralPath "E:\Proyecto PavoTeam\halflife-angelscript"
+   Set-Location -LiteralPath "E:\Proyecto Half-Life - Angelscript\halflife-angelscript"
    & cmake --preset win32-release
    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    & cmake --build --preset win32-release
@@ -115,7 +115,7 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
    - Windows (inside x86 Developer PowerShell so `cl.exe` targets 32-bit):
 
      ```powershell
-     Set-Location -LiteralPath "E:\Proyecto PavoTeam\halflife-angelscript"
+     Set-Location -LiteralPath "E:\Proyecto Half-Life - Angelscript\halflife-angelscript"
      & cmake --preset analysis-ninja
      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
      ```
@@ -140,7 +140,7 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
    - Checking with `clangd` (without tracking `.clangd` or `compile_commands.json`):
 
      ```powershell
-     & clangd --compile-commands-dir="E:\Proyecto PavoTeam\halflife-angelscript\build\analysis-ninja" --check="E:\Proyecto PavoTeam\halflife-angelscript\dlls\zombie.cpp"
+     & clangd --compile-commands-dir="E:\Proyecto Half-Life - Angelscript\halflife-angelscript\build\analysis-ninja" --check="E:\Proyecto Half-Life - Angelscript\halflife-angelscript\dlls\zombie.cpp"
      ```
 
      In LSP editors, pass `--compile-commands-dir=<build-dir>` to `clangd` (or create a Git-ignored local `.clangd` pointing to `CompilationDatabase: build/analysis-ninja`). Confirm entries such as `dlls/zombie.cpp` and `pm_shared/pm_shared.c` carry the actual `-I`/`/I`, macros, and options of target `hl`.
@@ -157,8 +157,8 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
 
    ```powershell
    $runtimeImage = "sha256:2adee33a9343819ee6839f767ef16ff0cc0a4042a32197cab7b5518341226d32"
-   $soDir = "E:\Proyecto PavoTeam\halflife-angelscript-stage0-evidence\candidate\build\linux"
-   $smokeHome = "E:\Proyecto PavoTeam\halflife-angelscript-stage0-evidence\candidate\hosts\smoke-home"
+   $soDir = "E:\Proyecto Half-Life - Angelscript\halflife-angelscript-stage0-evidence\candidate\build\linux"
+   $smokeHome = "E:\Proyecto Half-Life - Angelscript\halflife-angelscript-stage0-evidence\candidate\hosts\smoke-home"
    & docker run --rm --init --network none `
      --mount "type=volume,source=hl-as-stage0-hlds-runtime,target=/native" `
      --mount "type=bind,source=$soDir,target=/artifact,readonly" `
@@ -175,19 +175,20 @@ It includes CMake 3.18.4, Ninja 1.8.2, `gcc-5`, `g++-5`, and EGLIBC 2.15. Becaus
 
 Stage 1 is currently in progress. Profiles and test runners below define the target Stage 1 build configuration; do not report any Stage 1 build or test as passed before independent verification evidence exists.
 
-- **Official gitlinks and recursive checkout**: `external/angelscript` is pinned as a gitlink to [anjo76/angelscript@4857f0b48a3122967478417c1270ecef1f4fe590](https://github.com/anjo76/angelscript/commit/4857f0b48a3122967478417c1270ecef1f4fe590) (AngelScript 2.39.0) and `external/asbind20` is pinned as a gitlink to [HenryAWE/asbind20@345570625e978efc0fe1a6f1536f9450490708a4](https://github.com/HenryAWE/asbind20/commit/345570625e978efc0fe1a6f1536f9450490708a4). Use `git clone --recursive` or `git submodule update --init --recursive` when preparing any build or verifier checkout. Build the static AngelScript core once per profile; consumers and addons share consistent headers, flags, and runtime settings. `asbind20` requires C++20 and a compatible AngelScript package; resolve integration against the local pinned targets. [asbind20 CMakeLists.txt](https://github.com/HenryAWE/asbind20/blob/345570625e978efc0fe1a6f1536f9450490708a4/CMakeLists.txt)
-- **CMake/CTest requirement and default options**: Scripting profiles require **CMake/CTest 3.26+**. Stage 0 `scout` (`CMake 3.18.4`, `gcc-5`/`g++-5`) remains unchanged for the Valve baseline and Stage 0 server builds. Default build options are `HL_BUILD_SERVER=ON` and `HL_BUILD_SCRIPT_TESTS=OFF`.
-- **Stage 1 toolchains and profiles**:
+- **Official gitlinks and recursive checkout**: `external/angelscript` is an already-committed gitlink to [anjo76/angelscript@4857f0b48a3122967478417c1270ecef1f4fe590](https://github.com/anjo76/angelscript/commit/4857f0b48a3122967478417c1270ecef1f4fe590) (AngelScript 2.39.0) and `external/asbind20` is an already-committed gitlink to [HenryAWE/asbind20@345570625e978efc0fe1a6f1536f9450490708a4](https://github.com/HenryAWE/asbind20/commit/345570625e978efc0fe1a6f1536f9450490708a4). Both pins remain immutable. Use `git clone --recursive` or `git submodule update --init --recursive` when preparing any build or verifier checkout. Build the static AngelScript core once per profile; consumers and addons share consistent headers, flags, and runtime settings. `asbind20` requires C++20 and a compatible AngelScript package; resolve integration against the local pinned targets. [asbind20 CMakeLists.txt](https://github.com/HenryAWE/asbind20/blob/345570625e978efc0fe1a6f1536f9450490708a4/CMakeLists.txt)
+- **Build-directory `sdk` staging and approved alignment patch**: For **all** Stage 1 profiles, `cmake/Stage1Scripting.cmake` copies `external/angelscript/sdk` into `<build-dir>/external/as-staged/<patch_sha16>-<header_sha16>/sdk` and applies the explicitly approved `cmake/patches/angelscript-2.39.0-alignment.patch` using `git -c core.autocrlf=false apply` (with `GIT_CEILING_DIRECTORIES` scoped to the staging parent). **Git is a required build prerequisite** (`find_package(Git REQUIRED)`) so CMake can check and apply the patch. The original `external/angelscript` source tree stays strictly read-only, and `.stage-complete` records patch identity (`patch_sha256` and `header_sha256`). AngelScript's packed bytecode and VM `DWORD`-aligned storage contain scalar and pointer representations (`asPWORD`); the patch uses `memcpy` at unsafe accesses without changing storage layout or calling conventions. This adapts the real UBSan misaligned `asPWORD` failures reproduced on unadapted x64 candidate `a8ed8e4d454e30a7c0dbf93a2bb83c747a9bb34e` (`as_scriptengine.cpp:4217` and `as_scriptfunction.cpp:1222`) while retaining strict sanitizer instrumentation and the complete upstream suite.
+- **CMake/CTest requirement and default options**: Scripting profiles require **CMake/CTest 3.26+** and **Git**. Stage 0 `scout` (`CMake 3.18.4`, `gcc-5`/`g++-5`) remains unchanged for the Valve baseline and Stage 0 server builds. Default build options are `HL_BUILD_SERVER=ON`, `HL_BUILD_SCRIPT_TESTS=OFF`, and `HL_SCRIPT_SANITIZERS=OFF`.
+- **Stage 1 toolchains and profiles**: Linux Stage 1 containers are built from `cmake/stage1-linux.Dockerfile` (`ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`), which enables `i386` and installs `cmake`, `ninja-build`, `gcc-13`, `g++-13`, `gcc-13-multilib`, `g++-13-multilib`, `libc6-dev-i386`, `linux-libc-dev:i386` (required i386 asm header dependency), `libasan8`, `libubsan1`, `binutils`, `file`, and `git`.
 
 | Profile | Environment / Toolchain | Configuration | Purpose |
 | --- | --- | --- | --- |
-| `script-win32` | Windows, Visual Studio 2022, `v143`, `/MT` | `Release` | Win32 x86 scripting engine, native ABI, and `test_feature` |
-| `script-linux-x86` | Docker Ubuntu 24.04 amd64 with GCC 13 multilib (`-m32`), Ninja | `Release` | Linux x86 scripting engine, native ABI, and `test_feature` |
-| `script-linux-x64-sanitizers` | Separate Docker Linux x64 environment with ASan, LSan, and UBSan | `RelWithDebInfo` | Memory-safety and UB checks across core, addons, and test runners |
+| `script-win32` | Windows, Visual Studio 2022, `v143`, `/MT`, Git | `Release` | Win32 x86 scripting engine, native ABI, and `test_feature` |
+| `script-linux-x86` | Docker Ubuntu 24.04 amd64 (`cmake/stage1-linux.Dockerfile`), GCC 13 multilib (`-m32`), `linux-libc-dev:i386`, Ninja, Git | `Release` | Linux x86 scripting engine, native ABI, and `test_feature` |
+| `script-linux-x64-sanitizers` | Separate Docker Linux x64 (`cmake/stage1-linux.Dockerfile`) with ASan, LSan, and UBSan, Ninja, Git | `RelWithDebInfo` | Memory-safety and UB checks across core, addons, and full upstream suite |
 
-- **Early x86 `asbind20` check**: Run an early `asbind20` build on Win32 (`v143 /MT`) and Linux x86 (Docker Ubuntu 24.04 amd64, GCC 13 multilib) to validate the C++20 profiles. Keep `gcc-5`/`scout` unchanged for Stage 0. On Linux, compare `readelf -V` and `ldd` between candidate artifacts and the HLDS runtime environment. On Windows, verify architecture, imports, CRT, and calling conventions against the load profile.
-- **CTest targets and `test_feature` fixtures**: Build and register `script_smoke`, `script_native_abi`, and `test_feature`. Copy `sdk/tests/test_feature/bin` from the AngelScript pin with its full fixture set and exact filenames (including the non-ASCII filename). Give every `test_feature` execution a fresh, writable `bin` working directory with all fixtures populated. Upstream `test_feature` CMake outputs into `bin` and builds its own core, so integration must redirect outputs and reuse the already configured static core. [Official runner](https://github.com/anjo76/angelscript/blob/4857f0b48a3122967478417c1270ecef1f4fe590/sdk/tests/test_feature/projects/cmake/CMakeLists.txt)
-- **Sanitizer profile and CTest command**: On `script-linux-x64-sanitizers` (`RelWithDebInfo`), instrument core, addons, and executables with ASan and UBSan, enable leak detection (LSan), and exit non-zero on any finding. Record any failing upstream case and its environment. Run suites with `ctest --output-on-failure --no-tests=error` (passing `--test-dir <build-dir>` and `-C Release` or `-C RelWithDebInfo` as required by the generator).
+- **Early x86 `asbind20` check**: Run an early `asbind20` build on Win32 (`v143 /MT`) and Linux x86 (Docker Ubuntu 24.04 amd64 from `cmake/stage1-linux.Dockerfile`, GCC 13 multilib, `linux-libc-dev:i386`) to validate the C++20 profiles. Keep `gcc-5`/`scout` unchanged for Stage 0. On Linux, compare `readelf -V` and `ldd` between candidate artifacts and the HLDS runtime environment. On Windows, verify architecture, imports, CRT, and calling conventions against the load profile.
+- **CTest targets, safe references, and `test_feature` fixtures**: Build and register `script_smoke`, `script_native_abi`, and `test_feature`. The candidate uses safe default AngelScript references, and `script_native_abi` test fixtures (`tests/scripting/ScriptSmoke.cpp`, commit `344c21801adbf27557c7bd3eb3374af06783e1df`) use separate `&in` and `&out` parameters. Copy `sdk/tests/test_feature/bin` from the staged AngelScript tree with its full fixture set and exact filenames (including the non-ASCII filename). Give every `test_feature` execution a fresh, writable `bin` working directory with all fixtures populated. Upstream `test_feature` CMake outputs into `bin` and builds its own core, so integration redirects outputs and reuses the already configured static core. [Official runner](https://github.com/anjo76/angelscript/blob/4857f0b48a3122967478417c1270ecef1f4fe590/sdk/tests/test_feature/projects/cmake/CMakeLists.txt)
+- **Sanitizer profile and CTest command**: On `script-linux-x64-sanitizers` (`RelWithDebInfo`, `HL_SCRIPT_SANITIZERS=ON`), instrument core, addons, and executables with `-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer`, enable leak detection (`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1`, `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`, `LSAN_OPTIONS=exitcode=1`), and exit non-zero on any finding. Record any failing upstream case and its environment. Run suites with `ctest --output-on-failure --no-tests=error` (passing `--test-dir <build-dir>` and `-C Release` or `-C RelWithDebInfo` as required by the generator).
 
 ## Stages 2 and 3. Runtime and Code Generation
 

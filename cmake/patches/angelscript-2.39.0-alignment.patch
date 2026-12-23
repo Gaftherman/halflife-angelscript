@@ -1,0 +1,2551 @@
+diff --git a/sdk/angelscript/source/as_bytecode.cpp b/sdk/angelscript/source/as_bytecode.cpp
+index 1be401a..3e6e69b 100644
+--- a/sdk/angelscript/source/as_bytecode.cpp
++++ b/sdk/angelscript/source/as_bytecode.cpp
+@@ -2007,7 +2007,7 @@ void asCByteCode::Output(asDWORD *array)
+ 			case asBCTYPE_wW_QW_ARG:
+ 			case asBCTYPE_rW_QW_ARG:
+ 				*(((asWORD*)ap)+1) = instr->wArg[0];
+-				*(asQWORD*)(ap+1) = *(asQWORD*)&instr->arg;
++				asStoreQWORD(ap+1, asLoadQWORD(&instr->arg));
+ 				break;
+ 			case asBCTYPE_W_ARG:
+ 			case asBCTYPE_rW_ARG:
+diff --git a/sdk/angelscript/source/as_callfunc.cpp b/sdk/angelscript/source/as_callfunc.cpp
+index 1648b51..18868ac 100644
+--- a/sdk/angelscript/source/as_callfunc.cpp
++++ b/sdk/angelscript/source/as_callfunc.cpp
+@@ -666,7 +666,7 @@ int CallSystemFunction(int id, asCContext *context)
+ 			popSize += AS_PTR_SIZE;
+ 
+ 			// Check for null pointer
+-			obj = (void*)*(asPWORD*)(args);
++			obj = (void*)asLoadPWORD(args);
+ 			if( obj == 0 )
+ 			{
+ 				context->SetInternalException(TXT_NULL_POINTER_ACCESS);
+@@ -720,7 +720,7 @@ int CallSystemFunction(int id, asCContext *context)
+ 			popSize += AS_PTR_SIZE;
+ 
+ 			// Check for null pointer
+-			tempPtr = (void*)*(asPWORD*)(args);
++			tempPtr = (void*)asLoadPWORD(args);
+ 			if( tempPtr == 0 )
+ 			{
+ 				context->SetInternalException(TXT_NULL_POINTER_ACCESS);
+@@ -759,7 +759,7 @@ int CallSystemFunction(int id, asCContext *context)
+ 	if( descr->DoesReturnOnStack() )
+ 	{
+ 		// Get the address of the location for the return value from the stack
+-		retPointer = (void*)*(asPWORD*)(args);
++		retPointer = (void*)asLoadPWORD(args);
+ 		popSize += AS_PTR_SIZE;
+ 		args += AS_PTR_SIZE;
+ 
+@@ -848,16 +848,16 @@ int CallSystemFunction(int id, asCContext *context)
+ 					*(asDWORD*)retPointer = (asDWORD)retQW[0];
+ 				}
+ 				else if (sysFunc->hostReturnSize == 2)
+-					*(asQWORD*)retPointer = retQW[0];
++					asStoreQWORD(retPointer, retQW[0]);
+ 				else if (sysFunc->hostReturnSize == 3)
+ 				{
+-					*(asQWORD*)retPointer = retQW[0];
++					asStoreQWORD(retPointer, retQW[0]);
+ 					*(((asDWORD*)retPointer) + 2) = (asDWORD)retQW[1];
+ 				}
+ 				else if( sysFunc->hostReturnSize == 4 )
+ 				{
+-					*(asQWORD*)retPointer = retQW[0];
+-					*(((asQWORD*)retPointer) + 1) = retQW[1];
++					asStoreQWORD(retPointer, retQW[0]);
++					asStoreQWORD(((asDWORD*)retPointer) + 2, retQW[1]);
+ 				}
+ 				else
+ 				{
+@@ -957,24 +957,24 @@ int CallSystemFunction(int id, asCContext *context)
+ 		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
+ 		for( asUINT n = 0; n < cleanCount; n++, clean++ )
+ 		{
+-			void **addr = (void**)&args[clean->off];
++			void *addr = asLoadPtr(&args[clean->off]);
+ 			if( clean->op == 0 )
+ 			{
+-				if( *addr != 0 )
++				if( addr != 0 )
+ 				{
+-					engine->CallObjectMethod(*addr, clean->ot->beh.release);
+-					*addr = 0;
++					engine->CallObjectMethod(addr, clean->ot->beh.release);
++					asStorePtr(&args[clean->off], 0);
+ 				}
+ 			}
+ 			else
+ 			{
+ 				asASSERT( clean->op == 1 || clean->op == 2 );
+-				asASSERT( *addr );
++				asASSERT( addr );
+ 
+ 				if( clean->op == 2 )
+-					engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
++					engine->CallObjectMethod(addr, clean->ot->beh.destruct);
+ 
+-				engine->CallFree(*addr);
++				engine->CallFree(addr);
+ 			}
+ 		}
+ 	}
+diff --git a/sdk/angelscript/source/as_callfunc_x64_gcc.cpp b/sdk/angelscript/source/as_callfunc_x64_gcc.cpp
+index 4b30811..98e5916 100644
+--- a/sdk/angelscript/source/as_callfunc_x64_gcc.cpp
++++ b/sdk/angelscript/source/as_callfunc_x64_gcc.cpp
+@@ -371,17 +371,17 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 				{
+ 					argsType[argIndex] = x64INTARG;
+ 					argsType[argIndex+1] = x64INTARG;
+-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
++					memcpy(paramBuffer + argIndex, asLoadPtr(stack_pointer), parmType.GetSizeInMemoryBytes());
+ 					argIndex += 2;
+ 				}
+ 				else
+ 				{
+ 					argsType[argIndex] = x64INTARG;
+-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
++					memcpy(paramBuffer + argIndex, asLoadPtr(stack_pointer), parmType.GetSizeInMemoryBytes());
+ 					argIndex++;
+ 				}
+ 				// Delete the original memory
+-				engine->CallFree(*(void**)stack_pointer);
++				engine->CallFree(asLoadPtr(stack_pointer));
+ 			}
+ 			else if( (parmType.GetTypeInfo()->flags & asOBJ_APP_CLASS_ALLFLOATS) ||
+ 			         (parmType.GetTypeInfo()->flags & asOBJ_APP_FLOAT) )
+@@ -391,17 +391,17 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 				{
+ 					argsType[argIndex] = x64FLOATARG;
+ 					argsType[argIndex+1] = x64FLOATARG;
+-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
++					memcpy(paramBuffer + argIndex, asLoadPtr(stack_pointer), parmType.GetSizeInMemoryBytes());
+ 					argIndex += 2;
+ 				}
+ 				else
+ 				{
+ 					argsType[argIndex] = x64FLOATARG;
+-					memcpy(paramBuffer + argIndex, *(asDWORD**)stack_pointer, parmType.GetSizeInMemoryBytes());
++					memcpy(paramBuffer + argIndex, asLoadPtr(stack_pointer), parmType.GetSizeInMemoryBytes());
+ 					argIndex++;
+ 				}
+ 				// Delete the original memory
+-				engine->CallFree(*(void**)stack_pointer);
++				engine->CallFree(asLoadPtr(stack_pointer));
+ 			}
+ 			stack_pointer += 2;
+ 		}
+diff --git a/sdk/angelscript/source/as_callfunc_x64_mingw.cpp b/sdk/angelscript/source/as_callfunc_x64_mingw.cpp
+index 98cc1c6..6e0f260 100644
+--- a/sdk/angelscript/source/as_callfunc_x64_mingw.cpp
++++ b/sdk/angelscript/source/as_callfunc_x64_mingw.cpp
+@@ -250,17 +250,17 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 			if( descr->parameterTypes[n].GetSizeInMemoryDWords() >= AS_LARGE_OBJ_MIN_SIZE ||
+ 				(descr->parameterTypes[n].GetTypeInfo()->flags & COMPLEX_MASK) )
+ 			{
+-				allArgBuffer[dpos++] = *(asQWORD*)&args[spos];
++				allArgBuffer[dpos++] = asLoadQWORD(&args[spos]);
+ 				spos += AS_PTR_SIZE;
+ 				paramSize++;
+ 			}
+ 			else
+ 			{
+ 				// Copy the object's memory to the buffer
+-				memcpy(&allArgBuffer[dpos], *(void**)(args+spos), descr->parameterTypes[n].GetSizeInMemoryBytes());
++				memcpy(&allArgBuffer[dpos], asLoadPtr(args+spos), descr->parameterTypes[n].GetSizeInMemoryBytes());
+ 
+ 				// Delete the original memory
+-				engine->CallFree(*(char**)(args+spos));
++				engine->CallFree(asLoadPtr(args+spos));
+ 				spos += AS_PTR_SIZE;
+ 				asUINT dwords = descr->parameterTypes[n].GetSizeInMemoryDWords();
+ 				asUINT qwords = (dwords >> 1) + (dwords & 1);
+@@ -271,7 +271,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 		else if( descr->parameterTypes[n].GetTokenType() == ttQuestion )
+ 		{
+ 			// Copy the reference and the type id
+-			allArgBuffer[dpos++] = *(asQWORD*)&args[spos];
++			allArgBuffer[dpos++] = asLoadQWORD(&args[spos]);
+ 			spos += 2;
+ 			allArgBuffer[dpos++] = args[spos++];
+ 			paramSize += 2;
+@@ -282,12 +282,12 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 			asUINT dwords = descr->parameterTypes[n].GetSizeOnStackDWords();
+ 			if( dwords > 1 )
+ 			{
+-				allArgBuffer[dpos] = *(asQWORD*)&args[spos];
++				allArgBuffer[dpos] = asLoadQWORD(&args[spos]);
+ 
+ 				// Double arguments are moved to a separate buffer in order to be placed in the XMM registers,
+ 				// though this is only done for first 4 arguments, the rest are placed on the stack
+ 				if( paramSize < 4 && descr->parameterTypes[n].IsDoubleType() )
+-					floatArgBuffer[dpos] = *(asQWORD*)&args[spos];
++					floatArgBuffer[dpos] = asLoadQWORD(&args[spos]);
+ 
+ 				dpos++;
+ 				spos += 2;
+diff --git a/sdk/angelscript/source/as_callfunc_x64_msvc.cpp b/sdk/angelscript/source/as_callfunc_x64_msvc.cpp
+index 8af5adc..7c4e902 100644
+--- a/sdk/angelscript/source/as_callfunc_x64_msvc.cpp
++++ b/sdk/angelscript/source/as_callfunc_x64_msvc.cpp
+@@ -121,17 +121,17 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 			if( dt.GetSizeInMemoryDWords() >= AS_LARGE_OBJ_MIN_SIZE ||
+ 				(dt.GetTypeInfo()->flags & COMPLEX_MASK) )
+ 			{
+-				allArgBuffer[dpos++] = *(asQWORD*)&args[spos];
++				allArgBuffer[dpos++] = asLoadQWORD(&args[spos]);
+ 				spos += AS_PTR_SIZE;
+ 				paramSize++;
+ 			}
+ 			else
+ 			{
+ 				// Copy the object's memory to the buffer
+-				memcpy(&allArgBuffer[dpos], *(void**)(args+spos), dt.GetSizeInMemoryBytes());
++				memcpy(&allArgBuffer[dpos], asLoadPtr(args+spos), dt.GetSizeInMemoryBytes());
+ 
+ 				// Delete the original memory
+-				engine->CallFree(*(char**)(args+spos));
++				engine->CallFree(asLoadPtr(args+spos));
+ 				spos += AS_PTR_SIZE;
+ 				asUINT dwords = dt.GetSizeInMemoryDWords();
+ 				asUINT qwords = (dwords >> 1) + (dwords & 1);
+@@ -142,7 +142,7 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 		else if( dt.GetTokenType() == ttQuestion )
+ 		{
+ 			// Copy the reference and the type id
+-			allArgBuffer[dpos++] = *(asQWORD*)&args[spos];
++			allArgBuffer[dpos++] = asLoadQWORD(&args[spos]);
+ 			spos += 2;
+ 			allArgBuffer[dpos++] = args[spos++];
+ 			paramSize += 2;
+@@ -153,12 +153,12 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 			asUINT dwords = dt.GetSizeOnStackDWords();
+ 			if( dwords > 1 )
+ 			{
+-				allArgBuffer[dpos] = *(asQWORD*)&args[spos];
++				allArgBuffer[dpos] = asLoadQWORD(&args[spos]);
+ 
+ 				// Double arguments are moved to a separate buffer in order to be placed in the XMM registers,
+ 				// though this is only done for first 4 arguments, the rest are placed on the stack
+ 				if( paramSize < 4 && dt.IsDoubleType() )
+-					floatArgBuffer[dpos] = *(asQWORD*)&args[spos];
++					floatArgBuffer[dpos] = asLoadQWORD(&args[spos]);
+ 
+ 				dpos++;
+ 				spos += 2;
+diff --git a/sdk/angelscript/source/as_config.h b/sdk/angelscript/source/as_config.h
+index 7aa722f..27b1b7f 100644
+--- a/sdk/angelscript/source/as_config.h
++++ b/sdk/angelscript/source/as_config.h
+@@ -1453,6 +1453,91 @@
+ 
+ #include "../include/angelscript.h"
+ #include "as_memory.h"
++#include <string.h>
++
++BEGIN_AS_NAMESPACE
++
++inline asPWORD asLoadPWORD(const void *ptr)
++{
++	asPWORD value;
++	memcpy(&value, ptr, sizeof(value));
++	return value;
++}
++
++inline void asStorePWORD(void *ptr, asPWORD value)
++{
++	memcpy(ptr, &value, sizeof(value));
++}
++
++inline asQWORD asLoadQWORD(const void *ptr)
++{
++	asQWORD value;
++	memcpy(&value, ptr, sizeof(value));
++	return value;
++}
++
++inline void asStoreQWORD(void *ptr, asQWORD value)
++{
++	memcpy(ptr, &value, sizeof(value));
++}
++
++inline asINT64 asLoadINT64(const void *ptr)
++{
++	asINT64 value;
++	memcpy(&value, ptr, sizeof(value));
++	return value;
++}
++
++inline void asStoreINT64(void *ptr, asINT64 value)
++{
++	memcpy(ptr, &value, sizeof(value));
++}
++
++inline double asLoadDouble(const void *ptr)
++{
++	double value;
++	memcpy(&value, ptr, sizeof(value));
++	return value;
++}
++
++inline void asStoreDouble(void *ptr, double value)
++{
++	memcpy(ptr, &value, sizeof(value));
++}
++
++inline void *asLoadPtr(const void *ptr)
++{
++	void *value;
++	memcpy(&value, ptr, sizeof(value));
++	return value;
++}
++
++inline void asStorePtr(void *ptr, void *value)
++{
++	memcpy(ptr, &value, sizeof(value));
++}
++
++inline asPWORD asBCloadPTR(const asDWORD *bc)
++{
++	return asLoadPWORD(bc + 1);
++}
++
++inline void asBCstorePTR(asDWORD *bc, asPWORD value)
++{
++	asStorePWORD(bc + 1, value);
++}
++
++inline asQWORD asBCloadQWORD(const asDWORD *bc)
++{
++	return asLoadQWORD(bc + 1);
++}
++
++inline void asBCstoreQWORD(asDWORD *bc, asQWORD value)
++{
++	asStoreQWORD(bc + 1, value);
++}
++
++END_AS_NAMESPACE
+ 
+ #ifdef AS_USE_NAMESPACE
+ using namespace AngelScript;
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 2f0f229..01efd23 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -429,7 +429,7 @@ int asCContext::PushFunction(asIScriptFunction *func, void *object)
+ 		m_status = asEXECUTION_UNINITIALIZED;
+ 		Prepare(realFunc);
+ 		if(object) 
+-			*(asPWORD*)&m_regs.stackFramePointer[0] = (asPWORD)object;
++			asStorePWORD(&m_regs.stackFramePointer[0], (asPWORD)object);
+ 		m_status = asEXECUTION_DESERIALIZATION;
+ 	}
+ 	else
+@@ -440,7 +440,7 @@ int asCContext::PushFunction(asIScriptFunction *func, void *object)
+ 			CallScriptFunction(realFunc);
+ 
+ 		if(object) 
+-			*(asPWORD*)&m_regs.stackFramePointer[0] = (asPWORD)object;
++			asStorePWORD(&m_regs.stackFramePointer[0], (asPWORD)object);
+ 	}
+ 
+ 	asASSERT(m_currentFunction->funcType != asFUNC_DELEGATE);
+@@ -724,11 +724,11 @@ int asCContext::Prepare(asIScriptFunction *func)
+ 		// Release the previous object, if it is a script object
+ 		if (m_initialFunction && m_initialFunction->objectType && (m_initialFunction->objectType->flags & asOBJ_SCRIPT_OBJECT))
+ 		{
+-			asCScriptObject* obj = *(asCScriptObject**)&m_regs.stackFramePointer[0];
++			asCScriptObject* obj = (asCScriptObject*)asLoadPtr(&m_regs.stackFramePointer[0]);
+ 			if (obj)
+ 				obj->Release();
+ 
+-			*(asPWORD*)&m_regs.stackFramePointer[0] = 0;
++			asStorePWORD(&m_regs.stackFramePointer[0], 0);
+ 		}
+ 
+ 		// Reset stack pointer
+@@ -817,7 +817,7 @@ int asCContext::Prepare(asIScriptFunction *func)
+ 		if( m_currentFunction->objectType )
+ 			ptr += AS_PTR_SIZE;
+ 
+-		*(void**)ptr = (void*)(m_regs.stackFramePointer + m_argumentsSize);
++		asStorePtr(ptr, (void*)(m_regs.stackFramePointer + m_argumentsSize));
+ 	}
+ 
+ 	return asSUCCESS;
+@@ -862,7 +862,7 @@ int asCContext::Unprepare()
+ 	// Release the object if it is a script object
+ 	if( m_initialFunction && m_initialFunction->objectType && (m_initialFunction->objectType->flags & asOBJ_SCRIPT_OBJECT) )
+ 	{
+-		asCScriptObject *obj = *(asCScriptObject**)&m_regs.stackFramePointer[0];
++		asCScriptObject *obj = (asCScriptObject*)asLoadPtr(&m_regs.stackFramePointer[0]);
+ 		if( obj )
+ 			obj->Release();
+ 	}
+@@ -974,7 +974,7 @@ void *asCContext::GetReturnAddress()
+ 			if( m_initialFunction->objectType )
+ 				offset += AS_PTR_SIZE;
+ 
+-			return *(void**)(&m_regs.stackFramePointer[offset]);
++			return asLoadPtr(&m_regs.stackFramePointer[offset]);
+ 		}
+ 
+ 		return m_regs.objectRegister;
+@@ -992,7 +992,7 @@ void *asCContext::GetReturnObject()
+ 	if( !dt->IsObject() && !dt->IsFuncdef() ) return 0;
+ 
+ 	if( dt->IsReference() )
+-		return *(void**)(asPWORD)m_regs.valueRegister;
++		return asLoadPtr((const void*)(asPWORD)m_regs.valueRegister);
+ 	else
+ 	{
+ 		if( m_initialFunction->DoesReturnOnStack() )
+@@ -1002,7 +1002,7 @@ void *asCContext::GetReturnObject()
+ 			if( m_initialFunction->objectType )
+ 				offset += AS_PTR_SIZE;
+ 
+-			return *(void**)(&m_regs.stackFramePointer[offset]);
++			return asLoadPtr(&m_regs.stackFramePointer[offset]);
+ 		}
+ 
+ 		return m_regs.objectRegister;
+@@ -1028,7 +1028,7 @@ void *asCContext::GetAddressOfReturnValue()
+ 				if( m_initialFunction->objectType )
+ 					offset += AS_PTR_SIZE;
+ 
+-				return *(void**)(&m_regs.stackFramePointer[offset]);
++				return asLoadPtr(&m_regs.stackFramePointer[offset]);
+ 			}
+ 
+ 			return *(void**)&m_regs.objectRegister;
+@@ -1051,9 +1051,9 @@ int asCContext::SetObject(void *obj)
+ 		return asERROR;
+ 	}
+ 
+-	asASSERT( *(asPWORD*)&m_regs.stackFramePointer[0] == 0 );
++	asASSERT( asLoadPWORD(&m_regs.stackFramePointer[0]) == 0 );
+ 
+-	*(asPWORD*)&m_regs.stackFramePointer[0] = (asPWORD)obj;
++	asStorePWORD(&m_regs.stackFramePointer[0], (asPWORD)obj);
+ 
+ 	// TODO: This should be optional by having a flag where the application can chose whether it should be done or not
+ 	//       The flag could be named something like takeOwnership and have default value of true
+@@ -1230,7 +1230,7 @@ int asCContext::SetArgQWord(asUINT arg, asQWORD value)
+ 		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Set the value
+-	*(asQWORD*)(&m_regs.stackFramePointer[offset]) = value;
++	asStoreQWORD(&m_regs.stackFramePointer[offset], value);
+ 
+ 	return 0;
+ }
+@@ -1316,7 +1316,7 @@ int asCContext::SetArgDouble(asUINT arg, double value)
+ 		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Set the value
+-	*(double*)(&m_regs.stackFramePointer[offset]) = value;
++	asStoreDouble(&m_regs.stackFramePointer[offset], value);
+ 
+ 	return 0;
+ }
+@@ -1353,7 +1353,7 @@ int asCContext::SetArgAddress(asUINT arg, void *value)
+ 		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Set the value
+-	*(asPWORD*)(&m_regs.stackFramePointer[offset]) = (asPWORD)value;
++	asStorePWORD(&m_regs.stackFramePointer[offset], (asPWORD)value);
+ 
+ 	return 0;
+ }
+@@ -1411,7 +1411,7 @@ int asCContext::SetArgObject(asUINT arg, void *obj)
+ 		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Set the value
+-	*(asPWORD*)(&m_regs.stackFramePointer[offset]) = (asPWORD)obj;
++	asStorePWORD(&m_regs.stackFramePointer[offset], (asPWORD)obj);
+ 
+ 	return 0;
+ }
+@@ -1448,7 +1448,7 @@ int asCContext::SetArgVarType(asUINT arg, void *ptr, int typeId)
+ 		offset += m_initialFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Set the typeId and pointer
+-	*(asPWORD*)(&m_regs.stackFramePointer[offset]) = (asPWORD)ptr;
++	asStorePWORD(&m_regs.stackFramePointer[offset], (asPWORD)ptr);
+ 	offset += AS_PTR_SIZE;
+ 	*(int*)(&m_regs.stackFramePointer[offset]) = typeId;
+ 
+@@ -1620,7 +1620,7 @@ asCScriptFunction *asCContext::GetRealFunc(asCScriptFunction * currentFunction,
+ 		// The currentFunction is a virtual method
+ 
+ 		// Determine the true function from the object
+-		asCScriptObject *obj = *(asCScriptObject**)_This;
++		asCScriptObject *obj = (asCScriptObject*)asLoadPtr(_This);
+ 
+ 		if( obj == 0 )
+ 		{
+@@ -1690,7 +1690,7 @@ void asCContext::SetProgramPointer()
+ 		asASSERT( m_regs.stackPointer - AS_PTR_SIZE >= m_stackBlocks[m_stackIndex] );
+ 		m_regs.stackPointer -= AS_PTR_SIZE;
+ 		m_regs.stackFramePointer -= AS_PTR_SIZE;
+-		*(asPWORD*)m_regs.stackPointer = asPWORD(m_currentFunction->objForDelegate);
++		asStorePWORD(m_regs.stackPointer, asPWORD(m_currentFunction->objForDelegate));
+ 
+ 		// Make the call to the delegated object method
+ 		m_currentFunction = m_currentFunction->funcForDelegate;
+@@ -2151,7 +2151,7 @@ void asCContext::PrepareScriptFunction()
+ 			continue;
+ 
+ 		if( var->onHeap && (var->type.IsObject() || var->type.IsFuncdef()) )
+-			*(asPWORD*)&m_regs.stackFramePointer[-var->stackOffset] = 0;
++			asStorePWORD(&m_regs.stackFramePointer[-var->stackOffset], 0);
+ 	}
+ 
+ 	// Initialize the stack pointer with the space needed for local variables
+@@ -2171,7 +2171,7 @@ void asCContext::PrepareScriptFunction()
+ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
+ {
+ 	// Resolve the interface method using the current script type
+-	asCScriptObject *obj = *(asCScriptObject**)(asPWORD*)m_regs.stackPointer;
++	asCScriptObject *obj = (asCScriptObject*)asLoadPtr(m_regs.stackPointer);
+ 	if( obj == 0 )
+ 	{
+ 		// Tell the exception handler to clean up the arguments to this method
+@@ -2353,7 +2353,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_PshGPtr):
+ 		// Replaces PGA + RDSPtr
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = *(asPWORD*)asBC_PTRARG(l_bc);
++		asStorePWORD(l_sp, asLoadPWORD((const void*)asBCloadPTR(l_bc)));
+ 		l_bc += 1 + AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -2374,16 +2374,16 @@ static const void *const dispatch_table[256] = {
+ 	// Push the address of a variable on the stack
+ 	INSTRUCTION(asBC_PSF):
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = asPWORD(l_fp - asBC_SWORDARG0(l_bc));
++		asStorePWORD(l_sp, asPWORD(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	// Swap the top 2 pointers on the stack
+ 	INSTRUCTION(asBC_SwapPtr):
+ 		{
+-			asPWORD p = *(asPWORD*)l_sp;
+-			*(asPWORD*)l_sp = *(asPWORD*)(l_sp+AS_PTR_SIZE);
+-			*(asPWORD*)(l_sp+AS_PTR_SIZE) = p;
++			asPWORD p = asLoadPWORD(l_sp);
++			asStorePWORD(l_sp, asLoadPWORD(l_sp+AS_PTR_SIZE));
++			asStorePWORD(l_sp+AS_PTR_SIZE, p);
+ 			l_bc++;
+ 		}
+ 		NEXT_INSTRUCTION();
+@@ -2413,14 +2413,14 @@ static const void *const dispatch_table[256] = {
+ 	// Push the dword value of a global variable on the stack
+ 	INSTRUCTION(asBC_PshG4):
+ 		--l_sp;
+-		*l_sp = *(asDWORD*)asBC_PTRARG(l_bc);
++		*l_sp = *(asDWORD*)asBCloadPTR(l_bc);
+ 		l_bc += 1 + AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+ 	// Load the address of a global variable in the register, then
+ 	// copy the value of the global variable into a local variable
+ 	INSTRUCTION(asBC_LdGRdR4):
+-		*(void**)&m_regs.valueRegister = (void*)asBC_PTRARG(l_bc);
++		*(void**)&m_regs.valueRegister = (void*)asBCloadPTR(l_bc);
+ 		*(l_fp - asBC_SWORDARG0(l_bc)) = **(asDWORD**)&m_regs.valueRegister;
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+@@ -2718,7 +2718,7 @@ static const void *const dispatch_table[256] = {
+ 
+ 	// Negate the double value in the variable
+ 	INSTRUCTION(asBC_NEGd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = -*(double*)(l_fp - asBC_SWORDARG0(l_bc));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), -asLoadDouble(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -2775,13 +2775,19 @@ static const void *const dispatch_table[256] = {
+ 
+ 	// Increment the double value pointed to by the register
+ 	INSTRUCTION(asBC_INCd):
+-		++(**(double**)&m_regs.valueRegister);
++		{
++			void *ptr = *(void**)&m_regs.valueRegister;
++			asStoreDouble(ptr, asLoadDouble(ptr) + 1.0);
++		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	// Decrement the double value pointed to by the register
+ 	INSTRUCTION(asBC_DECd):
+-		--(**(double**)&m_regs.valueRegister);
++		{
++			void *ptr = *(void**)&m_regs.valueRegister;
++			asStoreDouble(ptr, asLoadDouble(ptr) - 1.0);
++		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -2844,8 +2850,8 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_COPY):
+ 		{
+-			void *d = (void*)*(asPWORD*)l_sp; l_sp += AS_PTR_SIZE;
+-			void *s = (void*)*(asPWORD*)l_sp;
++			void *d = asLoadPtr(l_sp); l_sp += AS_PTR_SIZE;
++			void *s = asLoadPtr(l_sp);
+ 			if( s == 0 || d == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -2860,27 +2866,27 @@ static const void *const dispatch_table[256] = {
+ 			memcpy(d, s, asBC_WORDARG0(l_bc)*4);
+ 
+ 			// replace the pointer on the stack with the lvalue
+-			*(asPWORD**)l_sp = (asPWORD*)d;
++			asStorePtr(l_sp, d);
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_PshC8):
+ 		l_sp -= 2;
+-		*(asQWORD*)l_sp = asBC_QWORDARG(l_bc);
++		asStoreQWORD(l_sp, asBCloadQWORD(l_bc));
+ 		l_bc += 3;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_PshVPtr):
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++		asStorePWORD(l_sp, asLoadPWORD(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_RDSPtr):
+ 		{
+ 			// The pointer must not be null
+-			asPWORD a = *(asPWORD*)l_sp;
++			asPWORD a = asLoadPWORD(l_sp);
+ 			if( a == 0 )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+@@ -2891,7 +2897,7 @@ static const void *const dispatch_table[256] = {
+ 				return;
+ 			}
+ 			// Pop an address from the stack, read a pointer from that address and push it on the stack
+-			*(asPWORD*)l_sp = *(asPWORD*)a;
++			asStorePWORD(l_sp, asLoadPWORD((const void*)a));
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+@@ -2902,8 +2908,8 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// Do a comparison of the values, rather than a subtraction
+ 			// in order to get proper behaviour for infinity values.
+-			double dbl1 = *(double*)(l_fp - asBC_SWORDARG0(l_bc));
+-			double dbl2 = *(double*)(l_fp - asBC_SWORDARG1(l_bc));
++			double dbl1 = asLoadDouble(l_fp - asBC_SWORDARG0(l_bc));
++			double dbl2 = asLoadDouble(l_fp - asBC_SWORDARG1(l_bc));
+ 			if( dbl1 == dbl2 )     *(int*)&m_regs.valueRegister =  0;
+ 			else if( dbl1 < dbl2 ) *(int*)&m_regs.valueRegister = -1;
+ 			else                   *(int*)&m_regs.valueRegister =  1;
+@@ -2988,14 +2994,14 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_PopRPtr):
+-		*(asPWORD*)&m_regs.valueRegister = *(asPWORD*)l_sp;
++		*(asPWORD*)&m_regs.valueRegister = asLoadPWORD(l_sp);
+ 		l_sp += AS_PTR_SIZE;
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_PshRPtr):
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = *(asPWORD*)&m_regs.valueRegister;
++		asStorePWORD(l_sp, *(asPWORD*)&m_regs.valueRegister);
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3137,7 +3143,7 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_ALLOC):
+ 		{
+-			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++			asCObjectType *objType = (asCObjectType*)asBCloadPTR(l_bc);
+ 			int func = asBC_INTARG(l_bc+AS_PTR_SIZE);
+ 
+ 			if( objType->flags & asOBJ_SCRIPT_OBJECT )
+@@ -3157,12 +3163,12 @@ static const void *const dispatch_table[256] = {
+ 				// Call the constructor to initalize the memory
+ 				asCScriptFunction *f = m_engine->scriptFunctions[func];
+ 
+-				asDWORD **a = (asDWORD**)*(asPWORD*)(m_regs.stackPointer + f->GetSpaceNeededForArguments());
+-				if( a ) *a = mem;
++				void *a = asLoadPtr(m_regs.stackPointer + f->GetSpaceNeededForArguments());
++				if( a ) asStorePtr(a, mem);
+ 
+ 				// Push the object pointer on the stack
+ 				m_regs.stackPointer -= AS_PTR_SIZE;
+-				*(asPWORD*)m_regs.stackPointer = (asPWORD)mem;
++				asStorePWORD(m_regs.stackPointer, (asPWORD)mem);
+ 
+ 				m_regs.programPointer += 2+AS_PTR_SIZE;
+ 
+@@ -3186,7 +3192,7 @@ static const void *const dispatch_table[256] = {
+ 				{
+ 					// Push the object pointer on the stack (it will be popped by the function)
+ 					l_sp -= AS_PTR_SIZE;
+-					*(asPWORD*)l_sp = (asPWORD)mem;
++					asStorePWORD(l_sp, (asPWORD)mem);
+ 
+ 					// Need to move the values back to the context as the called functions
+ 					// may use the debug interface to inspect the registers
+@@ -3198,9 +3204,9 @@ static const void *const dispatch_table[256] = {
+ 				}
+ 
+ 				// Pop the variable address from the stack
+-				asDWORD **a = (asDWORD**)*(asPWORD*)l_sp;
++				void *a = asLoadPtr(l_sp);
+ 				l_sp += AS_PTR_SIZE;
+-				if( a ) *a = mem;
++				if( a ) asStorePtr(a, mem);
+ 
+ 				l_bc += 2+AS_PTR_SIZE;
+ 
+@@ -3224,7 +3230,7 @@ static const void *const dispatch_table[256] = {
+ 						m_regs.stackFramePointer = l_fp;
+ 
+ 						m_engine->CallFree(mem);
+-						if( a ) *a = 0;
++						if( a ) asStorePtr(a, 0);
+ 
+ 						return;
+ 					}
+@@ -3236,10 +3242,11 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_FREE):
+ 		{
+ 			// Get the variable that holds the object handle/reference
+-			asPWORD *a = (asPWORD*)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
+-			if( *a )
++			asDWORD *a = l_fp - asBC_SWORDARG0(l_bc);
++			asPWORD val = asLoadPWORD(a);
++			if( val )
+ 			{
+-				asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++				asCObjectType *objType = (asCObjectType*)asBCloadPTR(l_bc);
+ 				asSTypeBehaviour *beh = &objType->beh;
+ 
+ 				// Need to move the values back to the context as the called functions
+@@ -3252,20 +3259,20 @@ static const void *const dispatch_table[256] = {
+ 				{
+ 					asASSERT( (objType->flags & asOBJ_NOCOUNT) || beh->release );
+ 					if( beh->release )
+-						m_engine->CallObjectMethod((void*)(asPWORD)*a, beh->release);
++						m_engine->CallObjectMethod((void*)val, beh->release);
+ 				}
+ 				else
+ 				{
+ 					if( beh->destruct )
+-						m_engine->CallObjectMethod((void*)(asPWORD)*a, beh->destruct);
++						m_engine->CallObjectMethod((void*)val, beh->destruct);
+ 					else if( objType->flags & asOBJ_LIST_PATTERN )
+-						m_engine->DestroyList((asBYTE*)(asPWORD)*a, objType);
++						m_engine->DestroyList((asBYTE*)val, objType);
+ 
+-					m_engine->CallFree((void*)(asPWORD)*a);
++					m_engine->CallFree((void*)val);
+ 				}
+ 
+ 				// Clear the variable
+-				*a = 0;
++				asStorePWORD(a, 0);
+ 			}
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
+@@ -3274,17 +3281,17 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_LOADOBJ):
+ 		{
+ 			// Move the object pointer from the object variable into the object register
+-			void **a = (void**)(l_fp - asBC_SWORDARG0(l_bc));
++			asDWORD *a = l_fp - asBC_SWORDARG0(l_bc);
+ 			m_regs.objectType = 0;
+-			m_regs.objectRegister = *a;
+-			*a = 0;
++			m_regs.objectRegister = asLoadPtr(a);
++			asStorePtr(a, 0);
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_STOREOBJ):
+ 		// Move the object pointer from the object register to the object variable
+-		*(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asPWORD(m_regs.objectRegister);
++		asStorePWORD(l_fp - asBC_SWORDARG0(l_bc), asPWORD(m_regs.objectRegister));
+ 		m_regs.objectRegister = 0;
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+@@ -3292,28 +3299,28 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_GETOBJ):
+ 		{
+ 			// Read variable index from location on stack
+-			asPWORD *a = (asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
+-			asPWORD offset = *a;
++			asDWORD *a = l_sp + asBC_WORDARG0(l_bc);
++			asPWORD offset = asLoadPWORD(a);
+ 			// Move pointer from variable to the same location on the stack
+-			asPWORD *v = (asPWORD*)(l_fp - offset);
+-			*a = *v;
++			asDWORD *v = l_fp - offset;
++			asStorePWORD(a, asLoadPWORD(v));
+ 			// Clear variable
+-			*v = 0;
++			asStorePWORD(v, 0);
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_REFCPY):
+ 		{
+-			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++			asCObjectType *objType = (asCObjectType*)asBCloadPTR(l_bc);
+ 			asSTypeBehaviour *beh = &objType->beh;
+ 
+ 			// Pop address of destination pointer from the stack
+-			void **d = (void**)*(asPWORD*)l_sp;
++			void *d = asLoadPtr(l_sp);
+ 			l_sp += AS_PTR_SIZE;
+ 
+ 			// Read wanted pointer from the stack
+-			void *s = (void*)*(asPWORD*)l_sp;
++			void *s = asLoadPtr(l_sp);
+ 
+ 			// Need to move the values back to the context as the called functions
+ 			// may use the debug interface to inspect the registers
+@@ -3325,15 +3332,16 @@ static const void *const dispatch_table[256] = {
+ 			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
+ 			{
+ 				// Release previous object held by destination pointer
+-				if( *d != 0 && beh->release )
+-					m_engine->CallObjectMethod(*d, beh->release);
++				void *prev = asLoadPtr(d);
++				if( prev != 0 && beh->release )
++					m_engine->CallObjectMethod(prev, beh->release);
+ 				// Increase ref counter of wanted object
+ 				if( s != 0 && beh->addref )
+ 					m_engine->CallObjectMethod(s, beh->addref);
+ 			}
+ 
+ 			// Set the new object in the destination
+-			*d = s;
++			asStorePtr(d, s);
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+@@ -3342,7 +3350,7 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// Verify if the pointer on the stack is null
+ 			// This is used when validating a pointer that an operator will work on
+-			asPWORD a = *(asPWORD*)l_sp;
++			asPWORD a = asLoadPWORD(l_sp);
+ 			if( a == 0 )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+@@ -3359,10 +3367,10 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_GETOBJREF):
+ 		{
+ 			// Get the location on the stack where the reference will be placed
+-			asPWORD *a = (asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
++			asDWORD *a = l_sp + asBC_WORDARG0(l_bc);
+ 
+ 			// Replace the variable index with the object handle held in the variable
+-			*(asPWORD**)a = *(asPWORD**)(l_fp - *a);
++			asStorePtr(a, asLoadPtr(l_fp - asLoadPWORD(a)));
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+@@ -3370,10 +3378,10 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_GETREF):
+ 		{
+ 			// Get the location on the stack where the reference will be placed
+-			asPWORD *a = (asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
++			asDWORD *a = l_sp + asBC_WORDARG0(l_bc);
+ 
+ 			// Replace the variable index with the address of the variable
+-			*(asPWORD**)a = (asPWORD*)(l_fp - (int)*a);
++			asStorePtr(a, l_fp - (int)asLoadPWORD(a));
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+@@ -3381,7 +3389,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_PshNull):
+ 		// Push a null pointer on the stack
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = 0;
++		asStorePWORD(l_sp, 0);
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3390,14 +3398,14 @@ static const void *const dispatch_table[256] = {
+ 		//                         CallScriptFunction() can clear the null handles upon entry, just as is done for
+ 		//                         all other object variables
+ 		// Clear pointer variable
+-		*(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = 0;
++		asStorePWORD(l_fp - asBC_SWORDARG0(l_bc), 0);
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_OBJTYPE):
+ 		// Push the object type on the stack
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = asBC_PTRARG(l_bc);
++		asStorePWORD(l_sp, asBCloadPTR(l_bc));
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3414,14 +3422,14 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_SetV8):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asBC_QWORDARG(l_bc);
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asBCloadQWORD(l_bc));
+ 		l_bc += 3;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_ADDSi):
+ 		{
+ 			// The pointer must not be null
+-			asPWORD a = *(asPWORD*)l_sp;
++			asPWORD a = asLoadPWORD(l_sp);
+ 			if( a == 0 )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+@@ -3432,7 +3440,7 @@ static const void *const dispatch_table[256] = {
+ 				return;
+ 			}
+ 			// Add an offset to the pointer
+-			*(asPWORD*)l_sp = a + asBC_SWORDARG0(l_bc);
++			asStorePWORD(l_sp, a + asBC_SWORDARG0(l_bc));
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+@@ -3443,7 +3451,7 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_CpyVtoV8):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3453,12 +3461,12 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_CpyVtoR8):
+-		*(asQWORD*)&m_regs.valueRegister = *(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++		*(asQWORD*)&m_regs.valueRegister = asLoadQWORD(l_fp - asBC_SWORDARG0(l_bc));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_CpyVtoG4):
+-		*(asDWORD*)asBC_PTRARG(l_bc) = *(asDWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++		*(asDWORD*)asBCloadPTR(l_bc) = *(asDWORD*)(l_fp - asBC_SWORDARG0(l_bc));
+ 		l_bc += 1 + AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3468,12 +3476,12 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_CpyRtoV8):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = m_regs.valueRegister;
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), m_regs.valueRegister);
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_CpyGtoV4):
+-		*(asDWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asDWORD*)asBC_PTRARG(l_bc);
++		*(asDWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asDWORD*)asBCloadPTR(l_bc);
+ 		l_bc += 1 + AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3495,7 +3503,7 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_WRTV8):
+-		**(asQWORD**)&m_regs.valueRegister = *(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++		asStoreQWORD(*(void**)&m_regs.valueRegister, asLoadQWORD(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3527,12 +3535,12 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_RDR8):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = **(asQWORD**)&m_regs.valueRegister;
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(*(const void**)&m_regs.valueRegister));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_LDG):
+-		*(asPWORD*)&m_regs.valueRegister = asBC_PTRARG(l_bc);
++		*(asPWORD*)&m_regs.valueRegister = asBCloadPTR(l_bc);
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3543,7 +3551,7 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_PGA):
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = asBC_PTRARG(l_bc);
++		asStorePWORD(l_sp, asBCloadPTR(l_bc));
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3551,8 +3559,8 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// TODO: runtime optimize: This instruction should really just be an equals, and return true or false.
+ 			//                         The instruction is only used for is and !is tests anyway.
+-			asPWORD p1 = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
+-			asPWORD p2 = *(asPWORD*)(l_fp - asBC_SWORDARG1(l_bc));
++			asPWORD p1 = asLoadPWORD(l_fp - asBC_SWORDARG0(l_bc));
++			asPWORD p2 = asLoadPWORD(l_fp - asBC_SWORDARG1(l_bc));
+ 			if( p1 == p2 )     *(int*)&m_regs.valueRegister =  0;
+ 			else if( p1 < p2 ) *(int*)&m_regs.valueRegister = -1;
+ 			else               *(int*)&m_regs.valueRegister =  1;
+@@ -3562,7 +3570,7 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_VAR):
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = (asPWORD)asBC_SWORDARG0(l_bc);
++		asStorePWORD(l_sp, (asPWORD)asBC_SWORDARG0(l_bc));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3623,13 +3631,13 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_dTOi):
+-		*(l_fp - asBC_SWORDARG0(l_bc)) = int(*(double*)(l_fp - asBC_SWORDARG1(l_bc)));
++		*(l_fp - asBC_SWORDARG0(l_bc)) = int(asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_dTOu):
+ 		{
+-			double d = *(double*)(l_fp - asBC_SWORDARG1(l_bc));
++			double d = asLoadDouble(l_fp - asBC_SWORDARG1(l_bc));
+ 			if (d < 0)
+ 			{
+ 				// For consistency across compilers and target systems we must cast to int first, 
+@@ -3643,22 +3651,22 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_dTOf):
+-		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(double*)(l_fp - asBC_SWORDARG1(l_bc)));
++		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_iTOd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(int*)(l_fp - asBC_SWORDARG1(l_bc)));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), double(*(int*)(l_fp - asBC_SWORDARG1(l_bc))));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_uTOd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asUINT*)(l_fp - asBC_SWORDARG1(l_bc)));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), double(*(asUINT*)(l_fp - asBC_SWORDARG1(l_bc))));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_fTOd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(float*)(l_fp - asBC_SWORDARG1(l_bc)));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), double(*(float*)(l_fp - asBC_SWORDARG1(l_bc))));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3803,23 +3811,23 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_ADDd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = *(double*)(l_fp - asBC_SWORDARG1(l_bc)) + *(double*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)) + asLoadDouble(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_SUBd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = *(double*)(l_fp - asBC_SWORDARG1(l_bc)) - *(double*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)) - asLoadDouble(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_MULd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = *(double*)(l_fp - asBC_SWORDARG1(l_bc)) * *(double*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)) * asLoadDouble(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_DIVd):
+ 		{
+-			double divider = *(double*)(l_fp - asBC_SWORDARG2(l_bc));
++			double divider = asLoadDouble(l_fp - asBC_SWORDARG2(l_bc));
+ 			if( divider == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -3832,14 +3840,14 @@ static const void *const dispatch_table[256] = {
+ 				return;
+ 			}
+ 
+-			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = *(double*)(l_fp - asBC_SWORDARG1(l_bc)) / divider;
++			asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)) / divider);
+ 			l_bc += 2;
+ 		}
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_MODd):
+ 		{
+-			double divider = *(double*)(l_fp - asBC_SWORDARG2(l_bc));
++			double divider = asLoadDouble(l_fp - asBC_SWORDARG2(l_bc));
+ 			if( divider == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -3852,7 +3860,7 @@ static const void *const dispatch_table[256] = {
+ 				return;
+ 			}
+ 
+-			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = fmod(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), divider);
++			asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), fmod(asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)), divider));
+ 			l_bc += 2;
+ 		}
+ 		NEXT_INSTRUCTION();
+@@ -3891,7 +3899,7 @@ static const void *const dispatch_table[256] = {
+ 
+ 	//-----------------------------------
+ 	INSTRUCTION(asBC_SetG4):
+-		*(asDWORD*)asBC_PTRARG(l_bc) = asBC_DWORDARG(l_bc+AS_PTR_SIZE);
++		*(asDWORD*)asBCloadPTR(l_bc) = asBC_DWORDARG(l_bc+AS_PTR_SIZE);
+ 		l_bc += 2 + AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -3899,8 +3907,8 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// Verify if the pointer on the stack refers to a non-null value
+ 			// This is used to validate a reference to a handle
+-			asPWORD *a = (asPWORD*)*(asPWORD*)l_sp;
+-			if( *a == 0 )
++			void *a = asLoadPtr(l_sp);
++			if( asLoadPWORD(a) == 0 )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+ 				m_regs.stackPointer      = l_sp;
+@@ -3916,7 +3924,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_ChkNullV):
+ 		{
+ 			// Verify if variable (on the stack) is not null
+-			asDWORD *a = *(asDWORD**)(l_fp - asBC_SWORDARG0(l_bc));
++			asDWORD *a = (asDWORD*)asLoadPtr(l_fp - asBC_SWORDARG0(l_bc));
+ 			if( a == 0 )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+@@ -4011,12 +4019,13 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_Cast):
+ 		// Cast the handle at the top of the stack to the type in the argument
+ 		{
+-			asDWORD **a = (asDWORD**)*(asPWORD*)l_sp;
+-			if( a && *a )
++			void *a = asLoadPtr(l_sp);
++			void *aptr = a ? asLoadPtr(a) : 0;
++			if( aptr )
+ 			{
+ 				asDWORD typeId = asBC_DWORDARG(l_bc);
+ 
+-				asCScriptObject *obj = (asCScriptObject *)* a;
++				asCScriptObject *obj = (asCScriptObject *)aptr;
+ 				asCObjectType *objType = obj->objType;
+ 				asCObjectType *to = m_engine->GetObjectTypeFromTypeId(typeId);
+ 
+@@ -4043,27 +4052,27 @@ static const void *const dispatch_table[256] = {
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_i64TOi):
+-		*(l_fp - asBC_SWORDARG0(l_bc)) = int(*(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)));
++		*(l_fp - asBC_SWORDARG0(l_bc)) = int(asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_uTOi64):
+-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = asINT64(*(asUINT*)(l_fp - asBC_SWORDARG1(l_bc)));
++		asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asINT64(*(asUINT*)(l_fp - asBC_SWORDARG1(l_bc))));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_iTOi64):
+-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = asINT64(*(int*)(l_fp - asBC_SWORDARG1(l_bc)));
++		asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asINT64(*(int*)(l_fp - asBC_SWORDARG1(l_bc))));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_fTOi64):
+-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = asINT64(*(float*)(l_fp - asBC_SWORDARG1(l_bc)));
++		asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asINT64(*(float*)(l_fp - asBC_SWORDARG1(l_bc))));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_dTOi64):
+-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = asINT64(*(double*)(l_fp - asBC_SWORDARG0(l_bc)));
++		asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asINT64(asLoadDouble(l_fp - asBC_SWORDARG0(l_bc))));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -4074,31 +4083,31 @@ static const void *const dispatch_table[256] = {
+ 			{
+ 				// For consistency across compilers and target systems we must cast to int first, 
+ 				// because on some compilers the cast of a negative float value to uint result in 0
+-				*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asQWORD(asINT64(f));
++				asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asQWORD(asINT64(f)));
+ 			}
+ 			else
+-				*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asQWORD(f);
++				asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asQWORD(f));
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_dTOu64):
+ 		{
+-			double d = *(double*)(l_fp - asBC_SWORDARG0(l_bc));
++			double d = asLoadDouble(l_fp - asBC_SWORDARG0(l_bc));
+ 			if (d < 0)
+ 			{
+ 				// For consistency across compilers and target systems we must cast to int first, 
+ 				// because on some compilers the cast of a negative float value to uint result in 0
+-				*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asQWORD(asINT64(d));
++				asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asQWORD(asINT64(d)));
+ 			}
+ 			else
+-				*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = asQWORD(d);
++				asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asQWORD(d));
+ 		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_i64TOf):
+-		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)));
++		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -4106,20 +4115,20 @@ static const void *const dispatch_table[256] = {
+ #if defined(_MSC_VER) && _MSC_VER <= 1200 // MSVC6
+ 		{
+ 			// MSVC6 doesn't permit UINT64 to double
+-			asINT64 v = *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc));
++			asINT64 v = asLoadINT64(l_fp - asBC_SWORDARG1(l_bc));
+ 			if( v < 0 )
+ 				*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = 18446744073709551615.0f+float(v);
+ 			else
+ 				*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(v);
+ 		}
+ #else
+-		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(*(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)));
++		*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = float(asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)));
+ #endif
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_i64TOd):
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), double(asLoadINT64(l_fp - asBC_SWORDARG0(l_bc))));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -4127,56 +4136,62 @@ static const void *const dispatch_table[256] = {
+ #if defined(_MSC_VER) && _MSC_VER <= 1200 // MSVC6
+ 		{
+ 			// MSVC6 doesn't permit UINT64 to double
+-			asINT64 v = *(asINT64*)(l_fp - asBC_SWORDARG0(l_bc));
++			asINT64 v = asLoadINT64(l_fp - asBC_SWORDARG0(l_bc));
+ 			if( v < 0 )
+-				*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = 18446744073709551615.0+double(v);
++				asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), 18446744073709551615.0+double(v));
+ 			else
+-				*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(v);
++				asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), double(v));
+ 		}
+ #else
+-		*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = double(*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)));
++		asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), double(asLoadQWORD(l_fp - asBC_SWORDARG0(l_bc))));
+ #endif
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_NEGi64):
+-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = -*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc));
++		asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), -asLoadINT64(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_INCi64):
+-		++(**(asQWORD**)&m_regs.valueRegister);
++		{
++			void *ptr = *(void**)&m_regs.valueRegister;
++			asStoreQWORD(ptr, asLoadQWORD(ptr) + 1);
++		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_DECi64):
+-		--(**(asQWORD**)&m_regs.valueRegister);
++		{
++			void *ptr = *(void**)&m_regs.valueRegister;
++			asStoreQWORD(ptr, asLoadQWORD(ptr) - 1);
++		}
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BNOT64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = ~*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), ~asLoadQWORD(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_ADDi64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) + *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) + asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_SUBi64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) - *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) - asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_MULi64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) * *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) * asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_DIVi64):
+ 		{
+-			asINT64 divider = *(asINT64*)(l_fp - asBC_SWORDARG2(l_bc));
++			asINT64 divider = asLoadINT64(l_fp - asBC_SWORDARG2(l_bc));
+ 			if( divider == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4192,7 +4207,7 @@ static const void *const dispatch_table[256] = {
+ 			{
+ 				// Need to check if the value that is divided is 1<<63
+ 				// as dividing it with -1 will cause an overflow exception
+-				if( *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)) == (asINT64(1)<<63) )
++				if( asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)) == (asINT64(1)<<63) )
+ 				{
+ 					// Need to move the values back to the context
+ 					m_regs.programPointer    = l_bc;
+@@ -4205,14 +4220,14 @@ static const void *const dispatch_table[256] = {
+ 				}
+ 			}
+ 
+-			*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)) / divider;
++			asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)) / divider);
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_MODi64):
+ 		{
+-			asINT64 divider = *(asINT64*)(l_fp - asBC_SWORDARG2(l_bc));
++			asINT64 divider = asLoadINT64(l_fp - asBC_SWORDARG2(l_bc));
+ 			if( divider == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4228,7 +4243,7 @@ static const void *const dispatch_table[256] = {
+ 			{
+ 				// Need to check if the value that is divided is 1<<63
+ 				// as dividing it with -1 will cause an overflow exception
+-				if( *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)) == (asINT64(1)<<63) )
++				if( asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)) == (asINT64(1)<<63) )
+ 				{
+ 					// Need to move the values back to the context
+ 					m_regs.programPointer    = l_bc;
+@@ -4240,45 +4255,45 @@ static const void *const dispatch_table[256] = {
+ 					return;
+ 				}
+ 			}
+-			*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)) % divider;
++			asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)) % divider);
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BAND64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) & *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) & asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BOR64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) | *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) | asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BXOR64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) ^ *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) ^ asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BSLL64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) << *(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) << *(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BSRL64):
+-		*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) >> *(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) >> *(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_BSRA64):
+-		*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)) >> *(l_fp - asBC_SWORDARG2(l_bc));
++		asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)) >> *(l_fp - asBC_SWORDARG2(l_bc)));
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_CMPi64):
+ 		{
+-			asINT64 i1 = *(asINT64*)(l_fp - asBC_SWORDARG0(l_bc));
+-			asINT64 i2 = *(asINT64*)(l_fp - asBC_SWORDARG1(l_bc));
++			asINT64 i1 = asLoadINT64(l_fp - asBC_SWORDARG0(l_bc));
++			asINT64 i2 = asLoadINT64(l_fp - asBC_SWORDARG1(l_bc));
+ 			if( i1 == i2 )     *(int*)&m_regs.valueRegister =  0;
+ 			else if( i1 < i2 ) *(int*)&m_regs.valueRegister = -1;
+ 			else               *(int*)&m_regs.valueRegister =  1;
+@@ -4288,8 +4303,8 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_CMPu64):
+ 		{
+-			asQWORD d1 = *(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc));
+-			asQWORD d2 = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc));
++			asQWORD d1 = asLoadQWORD(l_fp - asBC_SWORDARG0(l_bc));
++			asQWORD d2 = asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc));
+ 			if( d1 == d2 )     *(int*)&m_regs.valueRegister =  0;
+ 			else if( d1 < d2 ) *(int*)&m_regs.valueRegister = -1;
+ 			else               *(int*)&m_regs.valueRegister =  1;
+@@ -4301,7 +4316,7 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// Verify if the pointer on the stack is null
+ 			// This is used for example when validating handles passed as function arguments
+-			asPWORD a = *(asPWORD*)(l_sp + asBC_WORDARG0(l_bc));
++			asPWORD a = asLoadPWORD(l_sp + asBC_WORDARG0(l_bc));
+ 			if( a == 0 )
+ 			{
+ 				m_regs.programPointer    = l_bc;
+@@ -4338,7 +4353,7 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			if( m_currentFunction->scriptData->jitFunction )
+ 			{
+-				asPWORD jitArg = asBC_PTRARG(l_bc);
++				asPWORD jitArg = asBCloadPTR(l_bc);
+ 
+ 				if( jitArg )
+ 				{
+@@ -4369,7 +4384,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_CallPtr):
+ 		{
+ 			// Get the function pointer from the local variable
+-			asCScriptFunction *func = *(asCScriptFunction**)(l_fp - asBC_SWORDARG1(l_bc));
++			asCScriptFunction *func = (asCScriptFunction*)asLoadPtr(l_fp - asBC_SWORDARG1(l_bc));
+ 
+ 			// Need to move the values back to the context
+ 			m_regs.programPointer    = l_bc;
+@@ -4401,7 +4416,7 @@ static const void *const dispatch_table[256] = {
+ 					// we don't don't need to worry about overflowing the allocated memory buffer
+ 					asASSERT(m_regs.stackPointer - AS_PTR_SIZE >= m_stackBlocks[m_stackIndex]);
+ 					m_regs.stackPointer -= AS_PTR_SIZE;
+-					*(asPWORD*)m_regs.stackPointer = asPWORD(func->objForDelegate);
++					asStorePWORD(m_regs.stackPointer, asPWORD(func->objForDelegate));
+ 
+ 					// Call the delegated method
+ 					if (func->funcForDelegate->funcType == asFUNC_SYSTEM)
+@@ -4463,14 +4478,14 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_FuncPtr):
+ 		// Push the function pointer on the stack. The pointer is in the argument
+ 		l_sp -= AS_PTR_SIZE;
+-		*(asPWORD*)l_sp = asBC_PTRARG(l_bc);
++		asStorePWORD(l_sp, asBCloadPTR(l_bc));
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_LoadThisR):
+ 		{
+ 			// PshVPtr 0
+-			asPWORD tmp = *(asPWORD*)l_fp;
++			asPWORD tmp = asLoadPWORD(l_fp);
+ 
+ 			// Make sure the pointer is not null
+ 			if( tmp == 0 )
+@@ -4497,7 +4512,7 @@ static const void *const dispatch_table[256] = {
+ 	// Push the qword value of a variable on the stack
+ 	INSTRUCTION(asBC_PshV8):
+ 		l_sp -= 2;
+-		*(asQWORD*)l_sp = *(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++		asStoreQWORD(l_sp, asLoadQWORD(l_fp - asBC_SWORDARG0(l_bc)));
+ 		l_bc++;
+ 		NEXT_INSTRUCTION();
+ 
+@@ -4541,7 +4556,7 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_DIVu64):
+ 		{
+-			asQWORD divider = *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++			asQWORD divider = asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc));
+ 			if( divider == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4553,14 +4568,14 @@ static const void *const dispatch_table[256] = {
+ 				SetInternalException(TXT_DIVIDE_BY_ZERO);
+ 				return;
+ 			}
+-			*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) / divider;
++			asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) / divider);
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+ 
+ 	INSTRUCTION(asBC_MODu64):
+ 		{
+-			asQWORD divider = *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc));
++			asQWORD divider = asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc));
+ 			if( divider == 0 )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4572,7 +4587,7 @@ static const void *const dispatch_table[256] = {
+ 				SetInternalException(TXT_DIVIDE_BY_ZERO);
+ 				return;
+ 			}
+-			*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = *(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)) % divider;
++			asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)) % divider);
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+@@ -4580,7 +4595,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_LoadRObjR):
+ 		{
+ 			// PshVPtr x
+-			asPWORD tmp = *(asPWORD*)(l_fp - asBC_SWORDARG0(l_bc));
++			asPWORD tmp = asLoadPWORD(l_fp - asBC_SWORDARG0(l_bc));
+ 
+ 			// Make sure the pointer is not null
+ 			if( tmp == 0 )
+@@ -4621,14 +4636,14 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_RefCpyV):
+ 		// Same as PSF v, REFCPY
+ 		{
+-			asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++			asCObjectType *objType = (asCObjectType*)asBCloadPTR(l_bc);
+ 			asSTypeBehaviour *beh = &objType->beh;
+ 
+ 			// Determine destination from argument
+-			void **d = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
++			asDWORD *d = l_fp - asBC_SWORDARG0(l_bc);
+ 
+ 			// Read wanted pointer from the stack
+-			void *s = (void*)*(asPWORD*)l_sp;
++			void *s = asLoadPtr(l_sp);
+ 
+ 			// Need to move the values back to the context as the called functions
+ 			// may use the debug interface to inspect the registers
+@@ -4640,15 +4655,16 @@ static const void *const dispatch_table[256] = {
+ 			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
+ 			{
+ 				// Release previous object held by destination pointer
+-				if( *d != 0 && beh->release )
+-					m_engine->CallObjectMethod(*d, beh->release);
++				void *prev = asLoadPtr(d);
++				if( prev != 0 && beh->release )
++					m_engine->CallObjectMethod(prev, beh->release);
+ 				// Increase ref counter of wanted object
+ 				if( s != 0 && beh->addref )
+ 					m_engine->CallObjectMethod(s, beh->addref);
+ 			}
+ 
+ 			// Set the new object in the destination
+-			*d = s;
++			asStorePtr(d, s);
+ 		}
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+@@ -4674,15 +4690,16 @@ static const void *const dispatch_table[256] = {
+ 			//                         to use a memory pool to avoid reallocating the memory all the time
+ 
+ 			asUINT size = asBC_DWORDARG(l_bc);
+-			asBYTE **var = (asBYTE**)(l_fp - asBC_SWORDARG0(l_bc));
++			asDWORD *var = l_fp - asBC_SWORDARG0(l_bc);
+ #ifndef WIP_16BYTE_ALIGN
+-			*var = asNEWARRAY(asBYTE, size);
++			asBYTE *mem = asNEWARRAY(asBYTE, size);
+ #else
+-			*var = asNEWARRAYALIGNED(asBYTE, size, MAX_TYPE_ALIGNMENT);
++			asBYTE *mem = asNEWARRAYALIGNED(asBYTE, size, MAX_TYPE_ALIGNMENT);
+ #endif
++			asStorePtr(var, mem);
+ 
+ 			// Clear the buffer for the pointers that will be placed in it
+-			memset(*var, 0, size);
++			memset(mem, 0, size);
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+@@ -4690,7 +4707,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_SetListSize):
+ 		{
+ 			// Set the size element in the buffer
+-			asBYTE *var = *(asBYTE**)(l_fp - asBC_SWORDARG0(l_bc));
++			asBYTE *var = (asBYTE*)asLoadPtr(l_fp - asBC_SWORDARG0(l_bc));
+ 			asUINT off  = asBC_DWORDARG(l_bc);
+ 			asUINT size = asBC_DWORDARG(l_bc+1);
+ 
+@@ -4705,13 +4722,13 @@ static const void *const dispatch_table[256] = {
+ 		{
+ 			// Push the pointer to the list element on the stack
+ 			// In essence it does the same as PSF, RDSPtr, ADDSi
+-			asBYTE *var = *(asBYTE**)(l_fp - asBC_SWORDARG0(l_bc));
++			asBYTE *var = (asBYTE*)asLoadPtr(l_fp - asBC_SWORDARG0(l_bc));
+ 			asUINT off = asBC_DWORDARG(l_bc);
+ 
+ 			asASSERT( var );
+ 
+ 			l_sp -= AS_PTR_SIZE;
+-			*(asPWORD*)l_sp = asPWORD(var+off);
++			asStorePWORD(l_sp, asPWORD(var+off));
+ 		}
+ 		l_bc += 2;
+ 		NEXT_INSTRUCTION();
+@@ -4719,7 +4736,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_SetListType):
+ 		{
+ 			// Set the type id in the buffer
+-			asBYTE *var = *(asBYTE**)(l_fp - asBC_SWORDARG0(l_bc));
++			asBYTE *var = (asBYTE*)asLoadPtr(l_fp - asBC_SWORDARG0(l_bc));
+ 			asUINT off  = asBC_DWORDARG(l_bc);
+ 			asUINT type = asBC_DWORDARG(l_bc+1);
+ 
+@@ -4791,8 +4808,8 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_POWd):
+ 		{
+-			double r = pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), *(double*)(l_fp - asBC_SWORDARG2(l_bc)));
+-			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
++			double r = pow(asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)), asLoadDouble(l_fp - asBC_SWORDARG2(l_bc)));
++			asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), r);
+ 			if( r == HUGE_VAL || isinf(r) )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4810,8 +4827,8 @@ static const void *const dispatch_table[256] = {
+ 
+ 	INSTRUCTION(asBC_POWdi):
+ 		{
+-			double r = pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), *(int*)(l_fp - asBC_SWORDARG2(l_bc)));
+-			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
++			double r = pow(asLoadDouble(l_fp - asBC_SWORDARG1(l_bc)), *(int*)(l_fp - asBC_SWORDARG2(l_bc)));
++			asStoreDouble(l_fp - asBC_SWORDARG0(l_bc), r);
+ 			if( r == HUGE_VAL || isinf(r) )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4830,7 +4847,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_POWi64):
+ 		{
+ 			bool isOverflow;
+-			*(asINT64*)(l_fp - asBC_SWORDARG0(l_bc)) = as_powi64(*(asINT64*)(l_fp - asBC_SWORDARG1(l_bc)), *(asINT64*)(l_fp - asBC_SWORDARG2(l_bc)), isOverflow);
++			asStoreINT64(l_fp - asBC_SWORDARG0(l_bc), as_powi64(asLoadINT64(l_fp - asBC_SWORDARG1(l_bc)), asLoadINT64(l_fp - asBC_SWORDARG2(l_bc)), isOverflow));
+ 			if( isOverflow )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4849,7 +4866,7 @@ static const void *const dispatch_table[256] = {
+ 	INSTRUCTION(asBC_POWu64):
+ 		{
+ 			bool isOverflow;
+-			*(asQWORD*)(l_fp - asBC_SWORDARG0(l_bc)) = as_powu64(*(asQWORD*)(l_fp - asBC_SWORDARG1(l_bc)), *(asQWORD*)(l_fp - asBC_SWORDARG2(l_bc)), isOverflow);
++			asStoreQWORD(l_fp - asBC_SWORDARG0(l_bc), as_powu64(asLoadQWORD(l_fp - asBC_SWORDARG1(l_bc)), asLoadQWORD(l_fp - asBC_SWORDARG2(l_bc)), isOverflow));
+ 			if( isOverflow )
+ 			{
+ 				// Need to move the values back to the context
+@@ -4886,7 +4903,7 @@ static const void *const dispatch_table[256] = {
+ 			m_regs.stackFramePointer = l_fp;
+ 
+ 			// Pop the thispointer from the stack
+-			void *obj = *(void**)l_sp;
++			void *obj = asLoadPtr(l_sp);
+ 			if (obj == 0)
+ 				SetInternalException(TXT_NULL_POINTER_ACCESS);
+ 			else
+@@ -5452,30 +5469,31 @@ void asCContext::CleanArgsOnStack()
+ 		if( (func->parameterTypes[n].IsObject() || func->parameterTypes[n].IsFuncdef()) && !func->parameterTypes[n].IsReference() )
+ 		{
+ 			// TODO: cleanup: This logic is repeated twice in CleanStackFrame too. Should create a common function to share the code
+-			if( *(asPWORD*)&m_regs.stackPointer[offset] )
++			void *ptr = asLoadPtr(&m_regs.stackPointer[offset]);
++			if( ptr )
+ 			{
+ 				// Call the object's destructor
+ 				asSTypeBehaviour *beh = func->parameterTypes[n].GetBehaviour();
+ 				if (func->parameterTypes[n].GetTypeInfo()->flags & asOBJ_FUNCDEF)
+ 				{
+-					(*(asCScriptFunction**)&m_regs.stackPointer[offset])->Release();
++					((asCScriptFunction*)ptr)->Release();
+ 				}
+ 				else if( func->parameterTypes[n].GetTypeInfo()->flags & asOBJ_REF )
+ 				{
+ 					asASSERT( (func->parameterTypes[n].GetTypeInfo()->flags & asOBJ_NOCOUNT) || beh->release );
+ 
+ 					if( beh->release )
+-						m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackPointer[offset], beh->release);
++						m_engine->CallObjectMethod(ptr, beh->release);
+ 				}
+ 				else
+ 				{
+ 					if( beh->destruct )
+-						m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackPointer[offset], beh->destruct);
++						m_engine->CallObjectMethod(ptr, beh->destruct);
+ 
+ 					// Free the memory
+-					m_engine->CallFree((void*)*(asPWORD*)&m_regs.stackPointer[offset]);
++					m_engine->CallFree(ptr);
+ 				}
+-				*(asPWORD*)&m_regs.stackPointer[offset] = 0;
++				asStorePWORD(&m_regs.stackPointer[offset], 0);
+ 			}
+ 		}
+ 
+@@ -5618,7 +5636,8 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 			if( m_currentFunction->scriptData->variables[n]->onHeap )
+ 			{
+ 				// Check if the pointer is initialized
+-				if( *(asPWORD*)&m_regs.stackFramePointer[-pos] )
++				void *ptr = asLoadPtr(&m_regs.stackFramePointer[-pos]);
++				if( ptr )
+ 				{
+ 					// Skip pointers with unknown types, as this is either a null pointer or just a reference that is not owned by function
+ 					if( m_currentFunction->scriptData->variables[n]->type.GetTypeInfo() && !m_currentFunction->scriptData->variables[n]->type.IsReference() )
+@@ -5626,28 +5645,28 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 						// Call the object's destructor
+ 						if( m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()->flags & asOBJ_FUNCDEF )
+ 						{
+-							(*(asCScriptFunction**)&m_regs.stackFramePointer[-pos])->Release();
++							((asCScriptFunction*)ptr)->Release();
+ 						}
+ 						else if (m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()->flags & asOBJ_REF)
+ 						{
+ 							asSTypeBehaviour* beh = &CastToObjectType(m_currentFunction->scriptData->variables[n]->type.GetTypeInfo())->beh;
+ 							asASSERT((m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()->flags & asOBJ_NOCOUNT) || beh->release);
+ 							if( beh->release )
+-								m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackFramePointer[-pos], beh->release);
++								m_engine->CallObjectMethod(ptr, beh->release);
+ 						}
+ 						else
+ 						{
+ 							asSTypeBehaviour* beh = &CastToObjectType(m_currentFunction->scriptData->variables[n]->type.GetTypeInfo())->beh;
+ 							if (beh->destruct)
+-								m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackFramePointer[-pos], beh->destruct);
++								m_engine->CallObjectMethod(ptr, beh->destruct);
+ 							else if (m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()->flags & asOBJ_LIST_PATTERN)
+-								m_engine->DestroyList((asBYTE*)*(asPWORD*)&m_regs.stackFramePointer[-pos], CastToObjectType(m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()));
++								m_engine->DestroyList((asBYTE*)ptr, CastToObjectType(m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()));
+ 
+ 							// Free the memory
+-							m_engine->CallFree((void*)*(asPWORD*)&m_regs.stackFramePointer[-pos]);
++							m_engine->CallFree(ptr);
+ 						}
+ 					}
+-					*(asPWORD*)&m_regs.stackFramePointer[-pos] = 0;
++					asStorePWORD(&m_regs.stackFramePointer[-pos], 0);
+ 				}
+ 			}
+ 			else
+@@ -5689,30 +5708,31 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 	{
+ 		if( (m_currentFunction->parameterTypes[n].IsObject() ||m_currentFunction->parameterTypes[n].IsFuncdef()) && !m_currentFunction->parameterTypes[n].IsReference() )
+ 		{
+-			if( *(asPWORD*)&m_regs.stackFramePointer[offset] )
++			void *ptr = asLoadPtr(&m_regs.stackFramePointer[offset]);
++			if( ptr )
+ 			{
+ 				// Call the object's destructor
+ 				asSTypeBehaviour *beh = m_currentFunction->parameterTypes[n].GetBehaviour();
+ 				if (m_currentFunction->parameterTypes[n].GetTypeInfo()->flags & asOBJ_FUNCDEF)
+ 				{
+-					(*(asCScriptFunction**)&m_regs.stackFramePointer[offset])->Release();
++					((asCScriptFunction*)ptr)->Release();
+ 				}
+ 				else if( m_currentFunction->parameterTypes[n].GetTypeInfo()->flags & asOBJ_REF )
+ 				{
+ 					asASSERT( (m_currentFunction->parameterTypes[n].GetTypeInfo()->flags & asOBJ_NOCOUNT) || beh->release );
+ 
+ 					if( beh->release )
+-						m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackFramePointer[offset], beh->release);
++						m_engine->CallObjectMethod(ptr, beh->release);
+ 				}
+ 				else
+ 				{
+ 					if( beh->destruct )
+-						m_engine->CallObjectMethod((void*)*(asPWORD*)&m_regs.stackFramePointer[offset], beh->destruct);
++						m_engine->CallObjectMethod(ptr, beh->destruct);
+ 
+ 					// Free the memory
+-					m_engine->CallFree((void*)*(asPWORD*)&m_regs.stackFramePointer[offset]);
++					m_engine->CallFree(ptr);
+ 				}
+-				*(asPWORD*)&m_regs.stackFramePointer[offset] = 0;
++				asStorePWORD(&m_regs.stackFramePointer[offset], 0);
+ 			}
+ 		}
+ 
+@@ -5889,7 +5909,7 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
+ 		popSize += AS_PTR_SIZE;
+ 
+ 		// Check for null pointer
+-		currentObject = (void*)*(asPWORD*)(args);
++		currentObject = (void*)asLoadPWORD(args);
+ 		if( currentObject == 0 )
+ 		{
+ 			SetInternalException(TXT_NULL_POINTER_ACCESS);
+@@ -5972,24 +5992,24 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
+ 		asSSystemFunctionInterface::SClean *clean = sysFunc->cleanArgs.AddressOf();
+ 		for( asUINT n = 0; n < cleanCount; n++, clean++ )
+ 		{
+-			void **addr = (void**)&args[clean->off];
++			void *addr = asLoadPtr(&args[clean->off]);
+ 			if( clean->op == 0 )
+ 			{
+-				if( *addr != 0 )
++				if( addr != 0 )
+ 				{
+-					m_engine->CallObjectMethod(*addr, clean->ot->beh.release);
+-					*addr = 0;
++					m_engine->CallObjectMethod(addr, clean->ot->beh.release);
++					asStorePtr(&args[clean->off], 0);
+ 				}
+ 			}
+ 			else
+ 			{
+ 				asASSERT( clean->op == 1 || clean->op == 2 );
+-				asASSERT( *addr );
++				asASSERT( addr );
+ 
+ 				if( clean->op == 2 )
+-					m_engine->CallObjectMethod(*addr, clean->ot->beh.destruct);
++					m_engine->CallObjectMethod(addr, clean->ot->beh.destruct);
+ 
+-				m_engine->CallFree(*addr);
++				m_engine->CallFree(addr);
+ 			}
+ 		}
+ 	}
+@@ -6172,7 +6192,7 @@ void *asCContext::GetAddressOfVar(asUINT varIndex, asUINT stackLevel, bool dontD
+ 
+ 		// If dontDereference is true then the application wants the address of the reference, rather than the value it refers to
+ 		if( onHeap && !dontDereference )
+-			return *(void**)(sf - func->scriptData->variables[varIndex]->stackOffset);
++			return asLoadPtr(sf - func->scriptData->variables[varIndex]->stackOffset);
+ 	}
+ 
+ 	return sf - func->scriptData->variables[varIndex]->stackOffset;
+@@ -6222,7 +6242,7 @@ void *asCContext::GetThisPointer(asUINT stackLevel)
+ 	if( sf == 0 || func == 0 || func->objectType == 0 )
+ 		return 0;
+ 
+-	void *thisPointer = (void*)*(asPWORD*)(sf);
++	void *thisPointer = (void*)asLoadPWORD(sf);
+ 	if( thisPointer == 0 )
+ 	{
+ 		return 0;
+@@ -6261,7 +6281,7 @@ int asCContext::DeserializeProgramPointer(int programPointer, asCScriptFunction
+ 		// The currentFunction is a virtual method
+ 
+ 		// Determine the true function from the object
+-		asCScriptObject *obj = *(asCScriptObject**)(asPWORD*)object;
++		asCScriptObject *obj = (asCScriptObject*)asLoadPtr(object);
+ 
+ 		if( obj == 0 )
+ 		{
+diff --git a/sdk/angelscript/source/as_generic.cpp b/sdk/angelscript/source/as_generic.cpp
+index 300dbdc..87cf7bc 100644
+--- a/sdk/angelscript/source/as_generic.cpp
++++ b/sdk/angelscript/source/as_generic.cpp
+@@ -189,7 +189,7 @@ asQWORD asCGeneric::GetArgQWord(asUINT arg)
+ 		offset += sysFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Get the value
+-	return *(asQWORD*)(&stackPointer[offset]);
++	return asLoadQWORD(&stackPointer[offset]);
+ }
+ 
+ // interface
+@@ -235,7 +235,7 @@ double asCGeneric::GetArgDouble(asUINT arg)
+ 		offset += sysFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Get the value
+-	return *(double*)(&stackPointer[offset]);
++	return asLoadDouble(&stackPointer[offset]);
+ }
+ 
+ // interface
+@@ -255,7 +255,7 @@ void *asCGeneric::GetArgAddress(asUINT arg)
+ 		offset += sysFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Get the value
+-	return (void*)*(asPWORD*)(&stackPointer[offset]);
++	return (void*)asLoadPWORD(&stackPointer[offset]);
+ }
+ 
+ // interface
+@@ -275,7 +275,7 @@ void *asCGeneric::GetArgObject(asUINT arg)
+ 		offset += sysFunction->parameterTypes[n].GetSizeOnStackDWords();
+ 
+ 	// Get the value
+-	return *(void**)(&stackPointer[offset]);
++	return asLoadPtr(&stackPointer[offset]);
+ }
+ 
+ // interface
+@@ -293,7 +293,7 @@ void *asCGeneric::GetAddressOfArg(asUINT arg)
+ 	if( !sysFunction->parameterTypes[arg].IsReference() && 
+ 		sysFunction->parameterTypes[arg].IsObject() && 
+ 		!sysFunction->parameterTypes[arg].IsObjectHandle() )
+-		return *(void**)&stackPointer[offset];
++		return asLoadPtr(&stackPointer[offset]);
+ 
+ 	// Get the address of the value
+ 	return &stackPointer[offset];
+@@ -477,7 +477,7 @@ int asCGeneric::SetReturnObject(void *obj)
+ 		// If function returns object by value the memory is already allocated.
+ 		// Here we should just initialize that memory by calling the copy constructor
+ 		// or the default constructor followed by the assignment operator
+-		void *mem = (void*)*(asPWORD*)&stackPointer[-AS_PTR_SIZE];
++		void *mem = (void*)asLoadPWORD(&stackPointer[-AS_PTR_SIZE]);
+ 		engine->ConstructScriptObjectCopy(mem, obj, CastToObjectType(dt->GetTypeInfo()));
+ 		return 0;
+ 	}
+@@ -515,7 +515,7 @@ void *asCGeneric::GetAddressOfReturnLocation()
+ 		{
+ 			// The memory is already preallocated on the stack,
+ 			// and the pointer to the location is found before the first arg
+-			return (void*)*(asPWORD*)&stackPointer[-AS_PTR_SIZE];
++			return (void*)asLoadPWORD(&stackPointer[-AS_PTR_SIZE]);
+ 		}
+ 
+ 		// Reference types store the handle in the objectReference
+@@ -627,7 +627,7 @@ asQWORD asCGenericVariadic::GetArgQWord(asUINT arg)
+ 
+ 	int offset = GetArgOffsetOnStack(arg);
+ 	// Get the value
+-	return *(asQWORD*)&stackPointer[offset];
++	return asLoadQWORD(&stackPointer[offset]);
+ }
+ 
+ float asCGenericVariadic::GetArgFloat(asUINT arg)
+@@ -657,7 +657,7 @@ double asCGenericVariadic::GetArgDouble(asUINT arg)
+ 
+ 	int offset = GetArgOffsetOnStack(arg);
+ 	// Get the value
+-	return *(double*)&stackPointer[offset];
++	return asLoadDouble(&stackPointer[offset]);
+ }
+ 
+ void* asCGenericVariadic::GetArgAddress(asUINT arg)
+@@ -669,7 +669,7 @@ void* asCGenericVariadic::GetArgAddress(asUINT arg)
+ 
+ 	int offset = GetArgOffsetOnStack(arg);
+ 	// Get the value
+-	return (void*)*(asPWORD*)&stackPointer[offset];
++	return (void*)asLoadPWORD(&stackPointer[offset]);
+ }
+ 
+ void* asCGenericVariadic::GetArgObject(asUINT arg)
+@@ -681,7 +681,7 @@ void* asCGenericVariadic::GetArgObject(asUINT arg)
+ 
+ 	int offset = GetArgOffsetOnStack(arg);
+ 	// Get the value
+-	return *(void**)(&stackPointer[offset]);
++	return asLoadPtr(&stackPointer[offset]);
+ }
+ 
+ void* asCGenericVariadic::GetAddressOfArg(asUINT arg)
+@@ -694,7 +694,7 @@ void* asCGenericVariadic::GetAddressOfArg(asUINT arg)
+ 	if (!dt->IsReference() &&
+ 		dt->IsObject() &&
+ 		!dt->IsObjectHandle())
+-		return *(void**)&stackPointer[offset];
++		return asLoadPtr(&stackPointer[offset]);
+ 
+ 	// Get the address of the value
+ 	return &stackPointer[offset];
+@@ -710,7 +710,7 @@ void* asCGenericVariadic::GetAddressOfReturnLocation()
+ 		{
+ 			// The memory is already preallocated on the stack,
+ 			// and the pointer to the location is found before the first arg
+-			return (void*)*(asPWORD*)&stackPointer[-(AS_PTR_SIZE + 1)];
++			return (void*)asLoadPWORD(&stackPointer[-(AS_PTR_SIZE + 1)]);
+ 		}
+ 
+ 		// Reference types store the handle in the objectReference
+@@ -753,7 +753,7 @@ int asCGenericVariadic::SetReturnObject(void* obj)
+ 		// If function returns object by value the memory is already allocated.
+ 		// Here we should just initialize that memory by calling the copy constructor
+ 		// or the default constructor followed by the assignment operator
+-		void* mem = (void*)*(asPWORD*)&stackPointer[-(AS_PTR_SIZE + 1)];
++		void* mem = (void*)asLoadPWORD(&stackPointer[-(AS_PTR_SIZE + 1)]);
+ 		engine->ConstructScriptObjectCopy(mem, obj, CastToObjectType(dt->GetTypeInfo()));
+ 		return 0;
+ 	}
+diff --git a/sdk/angelscript/source/as_module.cpp b/sdk/angelscript/source/as_module.cpp
+index 3fd900f..7924b09 100644
+--- a/sdk/angelscript/source/as_module.cpp
++++ b/sdk/angelscript/source/as_module.cpp
+@@ -1316,7 +1316,7 @@ int asCModule::AddScriptFunction(asCScriptFunction *func)
+ 			int c = *(asBYTE*)&bc[n];
+ 			if( c == asBC_FuncPtr )
+ 			{
+-				asCScriptFunction *f = reinterpret_cast<asCScriptFunction*>(asBC_PTRARG(&bc[n]));
++				asCScriptFunction *f = reinterpret_cast<asCScriptFunction*>(asBCloadPTR(&bc[n]));
+ 				// Anonymous functions start with $
+ 				// There are never two equal anonymous functions so it is not necessary to look for duplicates
+ 				if( f && f->name[0] == '$' )
+diff --git a/sdk/angelscript/source/as_restore.cpp b/sdk/angelscript/source/as_restore.cpp
+index a98d53c..77563e6 100644
+--- a/sdk/angelscript/source/as_restore.cpp
++++ b/sdk/angelscript/source/as_restore.cpp
+@@ -2672,7 +2672,7 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
+ 
+ 				// Read the argument
+ 				asQWORD qw = ReadEncodedUInt64();
+-				*(asQWORD*)bc = qw;
++				asStoreQWORD(bc, qw);
+ 				bc += 2;
+ 			}
+ 			break;
+@@ -2683,7 +2683,7 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
+ 
+ 				// Read the first argument
+ 				asQWORD qw = ReadEncodedUInt64();
+-				*(asQWORD*)bc = qw;
++				asStoreQWORD(bc, qw);
+ 				bc += 2;
+ 
+ 				// Read the second argument
+@@ -2702,7 +2702,7 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
+ 
+ 				// Read the second argument
+ 				asQWORD qw = ReadEncodedUInt64();
+-				*(asQWORD*)bc = qw;
++				asStoreQWORD(bc, qw);
+ 				bc += 2;
+ 
+ 				// Read the third argument
+@@ -2722,7 +2722,7 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
+ 
+ 				// Read the argument
+ 				asQWORD qw = ReadEncodedUInt64();
+-				*(asQWORD*)bc = qw;
++				asStoreQWORD(bc, qw);
+ 				bc += 2;
+ 			}
+ 			break;
+@@ -2949,8 +2949,8 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
+ 			c == asBC_OBJTYPE )
+ 		{
+ 			// Translate the index to the true object type
+-			asPWORD *ot = (asPWORD*)&bc[n+1];
+-			*(asCObjectType**)ot = CastToObjectType(FindType(int(*ot)));
++			asPWORD ot = asLoadPWORD(&bc[n+1]);
++			asStorePtr(&bc[n+1], CastToObjectType(FindType(int(ot))));
+ 		}
+ 		else if( c == asBC_TYPEID ||
+ 			     c == asBC_Cast )
+@@ -3041,14 +3041,14 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
+ 		else if( c == asBC_FuncPtr )
+ 		{
+ 			// Translate the index to the func pointer
+-			asPWORD *fid = (asPWORD*)&bc[n+1];
+-			*fid = (asPWORD)FindFunction(int(*fid));
++			asPWORD fid = asLoadPWORD(&bc[n+1]);
++			asStorePWORD(&bc[n+1], (asPWORD)FindFunction(int(fid)));
+ 		}
+ 		else if( c == asBC_ALLOC )
+ 		{
+ 			// Translate the index to the true object type
+-			asPWORD *arg = (asPWORD*)&bc[n+1];
+-			*(asCObjectType**)arg = CastToObjectType(FindType(int(*arg)));
++			asPWORD arg = asLoadPWORD(&bc[n+1]);
++			asStorePtr(&bc[n+1], CastToObjectType(FindType(int(arg))));
+ 
+ 			// The constructor function id must be translated, unless it is zero
+ 			int *fid = (int*)&bc[n+1+AS_PTR_SIZE];
+@@ -3101,11 +3101,11 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
+ 				 c == asBC_SetG4    )
+ 		{
+ 			// Translate the index to pointer
+-			asPWORD *index = (asPWORD*)&bc[n + 1];
+-			if ((*index & 1))
++			asPWORD index = asLoadPWORD(&bc[n + 1]);
++			if ((index & 1))
+ 			{
+-				if ((asUINT(*index)>>1) < usedGlobalProperties.GetLength())
+-					*(void**)index = usedGlobalProperties[asUINT(*index)>>1];
++				if ((asUINT(index)>>1) < usedGlobalProperties.GetLength())
++					asStorePtr(&bc[n + 1], usedGlobalProperties[asUINT(index)>>1]);
+ 				else
+ 				{
+ 					Error(TXT_INVALID_BYTECODE_d);
+@@ -3117,8 +3117,8 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
+ 				// Only PGA and PshGPtr can hold string constants
+ 				asASSERT(c == asBC_PGA || c == asBC_PshGPtr);
+ 
+-				if ((asUINT(*index)>>1) < usedStringConstants.GetLength())
+-					*(void**)index = usedStringConstants[asUINT(*index)>>1];
++				if ((asUINT(index)>>1) < usedStringConstants.GetLength())
++					asStorePtr(&bc[n + 1], usedStringConstants[asUINT(index)>>1]);
+ 				else
+ 				{
+ 					Error(TXT_INVALID_BYTECODE_d);
+@@ -3171,10 +3171,9 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
+ 		else if( c == asBC_FREE )
+ 		{
+ 			// Translate the index to the true object type
+-			asPWORD *pot = (asPWORD*)&bc[n+1];
+-			*(asCObjectType**)pot = CastToObjectType(FindType(int(*pot)));
+-
+-			asCObjectType *ot = *(asCObjectType**)pot;
++			asPWORD pot = asLoadPWORD(&bc[n+1]);
++			asCObjectType *ot = CastToObjectType(FindType(int(pot)));
++			asStorePtr(&bc[n+1], ot);
+ 			if( ot && (ot->flags & asOBJ_LIST_PATTERN) )
+ 			{
+ 				if( listAdjusters.GetLength() == 0 )
+@@ -5245,8 +5244,8 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 		if( c == asBC_ALLOC ) // W_PTR_DW_ARG
+ 		{
+ 			// Translate the object type
+-			asCObjectType *ot = *(asCObjectType**)(tmpBC+1);
+-			*(asPWORD*)(tmpBC+1) = FindTypeInfoIdx(ot);
++			asCObjectType *ot = (asCObjectType*)asLoadPtr(tmpBC+1);
++			asStorePWORD(tmpBC+1, FindTypeInfoIdx(ot));
+ 
+ 			// Translate the constructor func id, unless it is 0
+ 			if( *(int*)&tmpBC[1+AS_PTR_SIZE] != 0 )
+@@ -5260,12 +5259,12 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 				 c == asBC_OBJTYPE )  // PTR_ARG
+ 		{
+ 			// Translate object type pointers into indices
+-			*(asPWORD*)(tmpBC+1) = FindTypeInfoIdx(*(asCObjectType**)(tmpBC+1));
++			asStorePWORD(tmpBC+1, FindTypeInfoIdx((asCObjectType*)asLoadPtr(tmpBC+1)));
+ 		}
+ 		else if( c == asBC_JitEntry ) // PTR_ARG
+ 		{
+ 			// We don't store the JIT argument
+-			*(asPWORD*)(tmpBC+1) = 0;
++			asStorePWORD(tmpBC+1, 0);
+ 		}
+ 		else if( c == asBC_TYPEID || // DW_ARG
+ 			     c == asBC_Cast )    // DW_ARG
+@@ -5325,7 +5324,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 		else if( c == asBC_FuncPtr ) // PTR_ARG
+ 		{
+ 			// Translate the function pointer
+-			*(asPWORD*)(tmpBC+1) = FindFunctionIndex(*(asCScriptFunction**)(tmpBC+1));
++			asStorePWORD(tmpBC+1, FindFunctionIndex((asCScriptFunction*)asLoadPtr(tmpBC+1)));
+ 		}
+ 		else if( c == asBC_CALLBND ) // DW_ARG
+ 		{
+@@ -5350,12 +5349,12 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 				 c == asBC_SetG4    )  // PTR_DW_ARG
+ 		{
+ 			// Check if the address is a global property or a string constant
+-			void *ptr = *(void**)(tmpBC + 1);
++			void *ptr = asLoadPtr(tmpBC + 1);
+ 			if (engine->varAddressMap.MoveTo(0, ptr))
+ 			{
+ 				// Translate global variable pointers into indices
+ 				// Flag the first bit to signal global property
+-				*(asPWORD*)(tmpBC + 1) = (asPWORD(FindGlobalPropPtrIndex(*(void**)(tmpBC + 1))) << 1) + 1;
++				asStorePWORD(tmpBC + 1, (asPWORD(FindGlobalPropPtrIndex(ptr)) << 1) + 1);
+ 			}
+ 			else
+ 			{
+@@ -5364,7 +5363,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 
+ 				// Translate string constants into indices
+ 				// Leave the first bit clear to signal string constant
+-				*(asPWORD*)(tmpBC + 1) = asPWORD(FindStringConstantIndex(*(void**)(tmpBC + 1))) << 1;
++				asStorePWORD(tmpBC + 1, asPWORD(FindStringConstantIndex(ptr)) << 1);
+ 			}
+ 		}
+ 		else if( c == asBC_JMP    ||	// DW_ARG
+@@ -5411,8 +5410,8 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 		else if( c == asBC_FREE ) // wW_PTR_ARG
+ 		{
+ 			// Translate object type pointers into indices
+-			asCObjectType *ot = *(asCObjectType**)(tmpBC+1);
+-			*(asPWORD*)(tmpBC+1) = FindTypeInfoIdx(ot);
++			asCObjectType *ot = (asCObjectType*)asLoadPtr(tmpBC+1);
++			asStorePWORD(tmpBC+1, FindTypeInfoIdx(ot));
+ 
+ 			// Pop and destroy the list adjuster helper that was created with asBC_AllocMem
+ 			if( ot && (ot->flags & asOBJ_LIST_PATTERN) )
+@@ -5622,7 +5621,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 				WriteData(&b, 1);
+ 
+ 				// Write the argument
+-				asQWORD qw = *(asQWORD*)&tmpBC[1];
++				asQWORD qw = asLoadQWORD(&tmpBC[1]);
+ 				WriteEncodedInt64(qw);
+ 			}
+ 			break;
+@@ -5633,7 +5632,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 				WriteData(&b, 1);
+ 
+ 				// Write the argument
+-				asQWORD qw = *(asQWORD*)&tmpBC[1];
++				asQWORD qw = asLoadQWORD(&tmpBC[1]);
+ 				WriteEncodedInt64(qw);
+ 
+ 				// Write the second argument
+@@ -5652,7 +5651,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 				WriteEncodedInt64(w);
+ 
+ 				// Write the second argument
+-				asQWORD qw = *(asQWORD*)&tmpBC[1];
++				asQWORD qw = asLoadQWORD(&tmpBC[1]);
+ 				WriteEncodedInt64(qw);
+ 
+ 				// Write the third argument
+@@ -5672,7 +5671,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 				WriteEncodedInt64(w);
+ 
+ 				// Write the argument
+-				asQWORD qw = *(asQWORD*)&tmpBC[1];
++				asQWORD qw = asLoadQWORD(&tmpBC[1]);
+ 				WriteEncodedInt64(qw);
+ 			}
+ 			break;
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+index 14b0462..dec856f 100644
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -4209,12 +4209,12 @@ asCScriptFunction *asCScriptEngine::GenerateFactoryStubForTemplateObjectInstance
+ 	if( ep.includeJitInstructions )
+ 	{
+ 		*(asBYTE*)bc = asBC_JitEntry;
+-		*(asPWORD*)(bc+1) = 0;
++		asBCstorePTR(bc, 0);
+ 		bc += asBCTypeSize[asBCInfo[asBC_JitEntry].type];
+ 	}
+ 
+ 	*(asBYTE*)bc = asBC_OBJTYPE;
+-	*(asPWORD*)(bc+1) = (asPWORD)ot;
++	asBCstorePTR(bc, (asPWORD)ot);
+ 	bc += asBCTypeSize[asBCInfo[asBC_OBJTYPE].type];
+ 	if( templateType->flags & asOBJ_VALUE )
+ 	{
+@@ -7030,7 +7030,7 @@ void asCScriptEngine::DestroySubList(asBYTE *&buffer, asSListPatternNode *&node)
+ 							buffer += 4 - (asPWORD(buffer) & 0x3);
+ 
+ 						// Call the release behaviour
+-						void *ptr = *(void**)buffer;
++						void *ptr = asLoadPtr(buffer);
+ 						if( ptr )
+ 							ReleaseScriptObject(ptr, ti);
+ 						buffer += AS_PTR_SIZE*4;
+diff --git a/sdk/angelscript/source/as_scriptfunction.cpp b/sdk/angelscript/source/as_scriptfunction.cpp
+index 4b87f10..a9ff661 100644
+--- a/sdk/angelscript/source/as_scriptfunction.cpp
++++ b/sdk/angelscript/source/as_scriptfunction.cpp
+@@ -1209,7 +1209,7 @@ void asCScriptFunction::AddReferences()
+ 			case asBC_REFCPY:
+ 			case asBC_RefCpyV:
+ 				{
+-					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
++					asCObjectType *objType = (asCObjectType*)asBCloadPTR(&bc[n]);
+ 					asASSERT( objType );
+ 					if( objType )
+ 						objType->AddRefInternal();
+@@ -1219,7 +1219,7 @@ void asCScriptFunction::AddReferences()
+ 			// Object type and function
+ 			case asBC_ALLOC:
+ 				{
+-					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
++					asCObjectType *objType = (asCObjectType*)asBCloadPTR(&bc[n]);
+ 					asASSERT( objType );
+ 					if( objType )
+ 						objType->AddRefInternal();
+@@ -1241,7 +1241,7 @@ void asCScriptFunction::AddReferences()
+ 			case asBC_SetG4:
+ 				// Need to increase the reference for each global variable
+ 				{
+-					void *gvarPtr = (void*)asBC_PTRARG(&bc[n]);
++					void *gvarPtr = (void*)asBCloadPTR(&bc[n]);
+ 					if( !gvarPtr ) break;
+ 					asCGlobalProperty *prop = GetPropertyByGlobalVarPtr(gvarPtr);
+ 
+@@ -1260,7 +1260,7 @@ void asCScriptFunction::AddReferences()
+ 
+ 							// Get a new pointer (depending on the string factory implementation it may actually be the same)
+ 							gvarPtr = const_cast<void*>(engine->stringFactory->GetStringConstant(str.AddressOf(), length));
+-							asBC_PTRARG(&bc[n]) = (asPWORD)gvarPtr;
++							asBCstorePTR(&bc[n], (asPWORD)gvarPtr);
+ 						}
+ 						
+ 						// If we get an error from the string factory there is not
+@@ -1309,7 +1309,7 @@ void asCScriptFunction::AddReferences()
+ 			// Function pointers
+ 			case asBC_FuncPtr:
+ 				{
+-					asCScriptFunction *func = (asCScriptFunction*)asBC_PTRARG(&bc[n]);
++					asCScriptFunction *func = (asCScriptFunction*)asBCloadPTR(&bc[n]);
+ 					asASSERT( func );
+ 					if( func )
+ 						func->AddRefInternal();
+@@ -1369,7 +1369,7 @@ void asCScriptFunction::ReleaseReferences()
+ 			case asBC_REFCPY:
+ 			case asBC_RefCpyV:
+ 				{
+-					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
++					asCObjectType *objType = (asCObjectType*)asBCloadPTR(&bc[n]);
+ 					if( objType )
+ 						objType->ReleaseInternal();
+ 				}
+@@ -1378,7 +1378,7 @@ void asCScriptFunction::ReleaseReferences()
+ 			// Object type and function
+ 			case asBC_ALLOC:
+ 				{
+-					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
++					asCObjectType *objType = (asCObjectType*)asBCloadPTR(&bc[n]);
+ 					if( objType )
+ 						objType->ReleaseInternal();
+ 
+@@ -1409,7 +1409,7 @@ void asCScriptFunction::ReleaseReferences()
+ 			case asBC_SetG4:
+ 				// Need to increase the reference for each global variable
+ 				{
+-					void *gvarPtr = (void*)asBC_PTRARG(&bc[n]);
++					void *gvarPtr = (void*)asBCloadPTR(&bc[n]);
+ 					if( !gvarPtr ) break;
+ 					asCGlobalProperty *prop = GetPropertyByGlobalVarPtr(gvarPtr);
+ 
+@@ -1479,7 +1479,7 @@ void asCScriptFunction::ReleaseReferences()
+ 			// Function pointers
+ 			case asBC_FuncPtr:
+ 				{
+-					asCScriptFunction *func = (asCScriptFunction*)asBC_PTRARG(&bc[n]);
++					asCScriptFunction *func = (asCScriptFunction*)asBCloadPTR(&bc[n]);
+ 					if( func )
+ 						func->ReleaseInternal();
+ 				}
+diff --git a/sdk/angelscript/source/as_scriptobject.cpp b/sdk/angelscript/source/as_scriptobject.cpp
+index da365dd..23a1fad 100644
+--- a/sdk/angelscript/source/as_scriptobject.cpp
++++ b/sdk/angelscript/source/as_scriptobject.cpp
+@@ -361,11 +361,11 @@ asCScriptObject::asCScriptObject(asCObjectType *ot, bool doInitialize)
+ 			{
+ 				if( prop->type.IsReference() || prop->type.GetTypeInfo()->flags & asOBJ_REF )
+ 				{
+-					asPWORD *ptr = reinterpret_cast<asPWORD*>(reinterpret_cast<asBYTE*>(this) + prop->byteOffset);
++					asBYTE *ptr = reinterpret_cast<asBYTE*>(this) + prop->byteOffset;
+ 					if( prop->type.GetTypeInfo()->flags & asOBJ_SCRIPT_OBJECT )
+-						*ptr = (asPWORD)ScriptObjectFactory(prop->type.GetTypeInfo(), ot->engine);
++						asStorePWORD(ptr, (asPWORD)ScriptObjectFactory(prop->type.GetTypeInfo(), ot->engine));
+ 					else
+-						*ptr = (asPWORD)AllocateUninitializedObject(prop->type.GetTypeInfo(), ot->engine);
++						asStorePWORD(ptr, (asPWORD)AllocateUninitializedObject(prop->type.GetTypeInfo(), ot->engine));
+ 				}
+ 			}
+ 		}
+@@ -382,8 +382,8 @@ asCScriptObject::asCScriptObject(asCObjectType *ot, bool doInitialize)
+ 			{
+ 				if( prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF) )
+ 				{
+-					asPWORD *ptr = reinterpret_cast<asPWORD*>(reinterpret_cast<asBYTE*>(this) + prop->byteOffset);
+-					*ptr = (asPWORD)AllocateUninitializedObject(CastToObjectType(prop->type.GetTypeInfo()), engine);
++					asBYTE *ptr = reinterpret_cast<asBYTE*>(this) + prop->byteOffset;
++					asStorePWORD(ptr, (asPWORD)AllocateUninitializedObject(CastToObjectType(prop->type.GetTypeInfo()), engine));
+ 				}
+ 			}
+ 		}
+@@ -453,10 +453,11 @@ asCScriptObject::~asCScriptObject()
+ 				asCObjectType *propType = CastToObjectType(prop->type.GetTypeInfo());
+ 				if( prop->type.IsReference() || propType->flags & asOBJ_REF )
+ 				{
+-					void **ptr = (void**)(((char*)this) + prop->byteOffset);
+-					if( *ptr )
++					char *ptr = ((char*)this) + prop->byteOffset;
++					void *obj = asLoadPtr(ptr);
++					if( obj )
+ 					{
+-						FreeObject(*ptr, propType, engine);
++						FreeObject(obj, propType, engine);
+ 						*(asDWORD*)ptr = 0;
+ 					}
+ 				}
+@@ -475,11 +476,12 @@ asCScriptObject::~asCScriptObject()
+ 			else if( prop->type.IsFuncdef() )
+ 			{
+ 				// Release the function descriptor
+-				asCScriptFunction **ptr = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
+-				if (*ptr)
++				char *ptr = ((char*)this) + prop->byteOffset;
++				asCScriptFunction *func = (asCScriptFunction*)asLoadPtr(ptr);
++				if (func)
+ 				{
+-					(*ptr)->Release();
+-					*ptr = 0;
++					func->Release();
++					asStorePtr(ptr, 0);
+ 				}
+ 			}
+ 		}
+@@ -808,7 +810,7 @@ void *asCScriptObject::GetAddressOfProperty(asUINT prop)
+ 	asCDataType *dt = &objType->properties[prop]->type;
+ 	if( dt->IsObject() && !dt->IsObjectHandle() &&
+ 		(dt->IsReference() || dt->GetTypeInfo()->flags & asOBJ_REF) )
+-		return *(void**)(((char*)this) + objType->properties[prop]->byteOffset);
++		return asLoadPtr(((char*)this) + objType->properties[prop]->byteOffset);
+ 
+ 	return (void*)(((char*)this) + objType->properties[prop]->byteOffset);
+ }
+@@ -823,7 +825,7 @@ void asCScriptObject::EnumReferences(asIScriptEngine *engine)
+ 		if (prop->type.IsObject())
+ 		{
+ 			if (prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF))
+-				ptr = *(void**)(((char*)this) + prop->byteOffset);
++				ptr = asLoadPtr(((char*)this) + prop->byteOffset);
+ 			else
+ 				ptr = (void*)(((char*)this) + prop->byteOffset);
+ 
+@@ -835,7 +837,7 @@ void asCScriptObject::EnumReferences(asIScriptEngine *engine)
+ 			}
+ 		}
+ 		else if (prop->type.IsFuncdef())
+-			ptr = *(void**)(((char*)this) + prop->byteOffset);
++			ptr = asLoadPtr(((char*)this) + prop->byteOffset);
+ 
+ 		if (ptr)
+ 			((asCScriptEngine*)engine)->GCEnumCallback(ptr);
+@@ -852,13 +854,14 @@ void asCScriptObject::ReleaseAllHandles(asIScriptEngine *engine)
+ 		{
+ 			if (prop->type.IsObjectHandle())
+ 			{
+-				void **ptr = (void**)(((char*)this) + prop->byteOffset);
+-				if (*ptr)
++				char *ptr = ((char*)this) + prop->byteOffset;
++				void *obj = asLoadPtr(ptr);
++				if (obj)
+ 				{
+ 					asASSERT((prop->type.GetTypeInfo()->flags & asOBJ_NOCOUNT) || prop->type.GetBehaviour()->release);
+ 					if (prop->type.GetBehaviour()->release)
+-						((asCScriptEngine*)engine)->CallObjectMethod(*ptr, prop->type.GetBehaviour()->release);
+-					*ptr = 0;
++						((asCScriptEngine*)engine)->CallObjectMethod(obj, prop->type.GetBehaviour()->release);
++					asStorePtr(ptr, 0);
+ 				}
+ 			}
+ 			else if ((prop->type.GetTypeInfo()->flags & asOBJ_VALUE) && (prop->type.GetTypeInfo()->flags & asOBJ_GC))
+@@ -868,7 +871,7 @@ void asCScriptObject::ReleaseAllHandles(asIScriptEngine *engine)
+ 				// if the member is a value type.
+ 				void *ptr = 0;
+ 				if (prop->type.IsReference())
+-					ptr = *(void**)(((char*)this) + prop->byteOffset);
++					ptr = asLoadPtr(((char*)this) + prop->byteOffset);
+ 				else
+ 					ptr = (void*)(((char*)this) + prop->byteOffset);
+ 
+@@ -877,11 +880,12 @@ void asCScriptObject::ReleaseAllHandles(asIScriptEngine *engine)
+ 		}
+ 		else if (prop->type.IsFuncdef())
+ 		{
+-			asCScriptFunction **ptr = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
+-			if (*ptr)
++			char *ptr = ((char*)this) + prop->byteOffset;
++			asCScriptFunction *func = (asCScriptFunction*)asLoadPtr(ptr);
++			if (func)
+ 			{
+-				(*ptr)->Release();
+-				*ptr = 0;
++				func->Release();
++				asStorePtr(ptr, 0);
+ 			}
+ 		}
+ 	}
+@@ -929,27 +933,29 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				asCObjectProperty *prop = in_objType->properties[n];
+ 				if( prop->type.IsObject() )
+ 				{
+-					void **dst = (void**)(((char*)this) + prop->byteOffset);
+-					void **src = (void**)(const_cast<char*>((const char*)other) + prop->byteOffset);
++					char *dst = ((char*)this) + prop->byteOffset;
++					const char *src = ((const char*)other) + prop->byteOffset;
+ 					if( !prop->type.IsObjectHandle() )
+ 					{
+ 						if( prop->type.IsReference() || (prop->type.GetTypeInfo()->flags & asOBJ_REF) )
+-							CopyObject(*src, *dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++							CopyObject(asLoadPtr(src), asLoadPtr(dst), CastToObjectType(prop->type.GetTypeInfo()), engine);
+ 						else
+-							CopyObject(src, dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++							CopyObject(const_cast<char*>(src), dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+ 					}
+ 					else
+-						CopyHandle((asPWORD*)src, (asPWORD*)dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
++						CopyHandle((asPWORD*)const_cast<char*>(src), (asPWORD*)dst, CastToObjectType(prop->type.GetTypeInfo()), engine);
+ 				}
+ 				else if (prop->type.IsFuncdef())
+ 				{
+-					asCScriptFunction **dst = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
+-					asCScriptFunction **src = (asCScriptFunction**)(const_cast<char*>((const char*)other) + prop->byteOffset);
+-					if (*dst)
+-						(*dst)->Release();
+-					*dst = *const_cast<asCScriptFunction**>(src);
+-					if (*dst)
+-						(*dst)->AddRef();
++					char *dst = ((char*)this) + prop->byteOffset;
++					const char *src = ((const char*)other) + prop->byteOffset;
++					asCScriptFunction *dstFunc = (asCScriptFunction*)asLoadPtr(dst);
++					if (dstFunc)
++						dstFunc->Release();
++					asCScriptFunction *srcFunc = (asCScriptFunction*)asLoadPtr(src);
++					asStorePtr(dst, srcFunc);
++					if (srcFunc)
++						srcFunc->AddRef();
+ 				}
+ 				else
+ 				{
+@@ -1128,11 +1134,13 @@ void asCScriptObject::CopyHandle(asPWORD *src, asPWORD *dst, asCObjectType *in_o
+ 	// asOBJ_NOCOUNT doesn't have addref or release behaviours
+ 	asASSERT( (in_objType->flags & asOBJ_NOCOUNT) || (in_objType->beh.release && in_objType->beh.addref) );
+ 
+-	if( *dst && in_objType->beh.release )
+-		engine->CallObjectMethod(*(void**)dst, in_objType->beh.release);
+-	*dst = *src;
+-	if( *dst && in_objType->beh.addref )
+-		engine->CallObjectMethod(*(void**)dst, in_objType->beh.addref);
++	void *dstPtr = asLoadPtr(dst);
++	if( dstPtr && in_objType->beh.release )
++		engine->CallObjectMethod(dstPtr, in_objType->beh.release);
++	void *srcPtr = asLoadPtr(src);
++	asStorePtr(dst, srcPtr);
++	if( srcPtr && in_objType->beh.addref )
++		engine->CallObjectMethod(srcPtr, in_objType->beh.addref);
+ }
+ 
+ // TODO: weak: Should move to its own file

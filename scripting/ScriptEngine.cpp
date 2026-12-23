@@ -2,8 +2,8 @@
 
 #include <cstring>
 
-#include "external/angelscript/sdk/add_on/scriptarray/scriptarray.h"
-#include "external/angelscript/sdk/add_on/scriptstdstring/scriptstdstring.h"
+#include <scriptarray/scriptarray.h>
+#include <scriptstdstring/scriptstdstring.h>
 
 namespace hl::scripting {
 

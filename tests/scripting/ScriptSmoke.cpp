@@ -14,9 +14,9 @@
 
 #include <asbind20/asbind.hpp>
 
-#include "external/angelscript/sdk/add_on/scriptarray/scriptarray.h"
-#include "external/angelscript/sdk/add_on/scriptbuilder/scriptbuilder.h"
-#include "external/angelscript/sdk/add_on/scriptstdstring/scriptstdstring.h"
+#include <scriptarray/scriptarray.h>
+#include <scriptbuilder/scriptbuilder.h>
+#include <scriptstdstring/scriptstdstring.h>
 
 namespace {
 
