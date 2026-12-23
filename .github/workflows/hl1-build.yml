@@ -1,0 +1,193 @@
+name: HL1 Stage 0 Build
+
+on:
+  push:
+    branches:
+      - exp/angelscript-hl1
+  pull_request:
+    branches:
+      - exp/angelscript-hl1
+
+permissions:
+  contents: read
+
+env:
+  SCOUT_IMAGE: registry.gitlab.steamos.cloud/steamrt/scout/sdk@sha256:d721294557004228c91057292a61d108d9192aca0cd2623792b065e05c0babc7
+
+jobs:
+  win32-cmake-release:
+    name: Win32 CMake Release (v143 /MT)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare evidence directory
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "hl1-win32-release"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          "OUT_DIR=$outDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $effectiveSha = (& git rev-parse HEAD).Trim()
+          $manifest = @(
+            "job=win32-cmake-release"
+            "event_name=$env:GITHUB_EVENT_NAME"
+            "ref=$env:GITHUB_REF"
+            "github_sha=$env:GITHUB_SHA"
+            "effective_head_sha=$effectiveSha"
+            "pr_head_sha=${{ github.event.pull_request.head.sha }}"
+            "preset=win32-release"
+            "ctest_suite=none (Stage 0 has no CTest targets)"
+            "hlds_smoke=external (runner lacks HLDS/Steam assets; link verifier evidence by effective_head_sha)"
+          )
+          $manifest | Out-File -FilePath (Join-Path $outDir "manifest.txt") -Encoding utf8
+          (& cmake --version) | Out-File -FilePath (Join-Path $outDir "tools.txt") -Encoding utf8
+
+      - name: Configure and build Win32 server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $logPath = Join-Path $env:OUT_DIR "build.log"
+          & cmake --preset win32-release 2>&1 | Tee-Object -FilePath $logPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & cmake --build --preset win32-release 2>&1 | Tee-Object -FilePath $logPath -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect binary, format, and hashes
+        if: always()
+        shell: pwsh
+        run: |
+          $dllPath = Join-Path $env:GITHUB_WORKSPACE "build\win32-release\Release\hl.dll"
+          $pdbPath = Join-Path $env:GITHUB_WORKSPACE "build\win32-release\Release\hl.pdb"
+          if (-not (Test-Path -LiteralPath $dllPath)) {
+            "hl.dll not produced" | Out-File -FilePath (Join-Path $env:OUT_DIR "binary-missing.txt") -Encoding utf8
+            exit 1
+          }
+
+          Copy-Item -LiteralPath $dllPath -Destination $env:OUT_DIR -Force
+          if (Test-Path -LiteralPath $pdbPath) {
+            Copy-Item -LiteralPath $pdbPath -Destination $env:OUT_DIR -Force
+          }
+
+          $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $dllPath
+          "$($hash.Hash)  hl.dll" | Out-File -FilePath (Join-Path $env:OUT_DIR "hashes.sha256") -Encoding utf8
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path -LiteralPath $vswhere) {
+            $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+            if ($vsPath) {
+              $vsPath = $vsPath.Trim()
+              $dumpbin = Get-ChildItem -LiteralPath (Join-Path $vsPath "VC\Tools\MSVC") -Filter "dumpbin.exe" -Recurse |
+                Where-Object { $_.FullName -match "\\Hostx64\\x64\\dumpbin\.exe$" } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+              if ($dumpbin) {
+                & $dumpbin /headers $dllPath | Out-File -FilePath (Join-Path $env:OUT_DIR "dumpbin-headers.txt") -Encoding utf8
+                & $dumpbin /dependents $dllPath | Out-File -FilePath (Join-Path $env:OUT_DIR "dumpbin-dependents.txt") -Encoding utf8
+                & $dumpbin /exports $dllPath | Out-File -FilePath (Join-Path $env:OUT_DIR "dumpbin-exports.txt") -Encoding utf8
+              }
+            }
+          }
+
+      - name: Upload Win32 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: win32-cmake-release
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: warn
+
+  linux-x86-scout-release:
+    name: Linux x86 CMake Release (scout gcc-5)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare evidence directory
+        shell: bash
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/hl1-linux-x86-scout-release"
+          BUILD_DIR="${RUNNER_TEMP}/hl1-linux-x86-scout-build"
+          mkdir -p "${OUT_DIR}" "${BUILD_DIR}"
+          echo "OUT_DIR=${OUT_DIR}" >> "${GITHUB_ENV}"
+          echo "BUILD_DIR=${BUILD_DIR}" >> "${GITHUB_ENV}"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          job=linux-x86-scout-release
+          event_name=${GITHUB_EVENT_NAME}
+          ref=${GITHUB_REF}
+          github_sha=${GITHUB_SHA}
+          effective_head_sha=${EFFECTIVE_SHA}
+          pr_head_sha=${{ github.event.pull_request.head.sha }}
+          scout_image=${SCOUT_IMAGE}
+          toolchain=cmake/toolchain-linux-x86-scout.cmake
+          ctest_suite=none (Stage 0 has no CTest targets)
+          hlds_smoke=external (runner lacks HLDS/Steam assets; link verifier evidence by effective_head_sha)
+          EOF
+
+      # Invoke docker directly because scout's EGLIBC 2.15 cannot host Node 20 GitHub Actions.
+      - name: Configure and build Linux x86 server in scout
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${BUILD_DIR}:/build" \
+            -v "${OUT_DIR}:/out" \
+            "${SCOUT_IMAGE}" \
+            bash -lc '
+              set -euo pipefail
+              {
+                cmake --version
+                ninja --version
+                gcc-5 --version | head -n 1
+                g++-5 --version | head -n 1
+                ldd --version | head -n 1
+              } > /out/tools.txt
+              cmake -S /src -B /build -G Ninja \
+                -DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain-linux-x86-scout.cmake \
+                -DCMAKE_BUILD_TYPE=Release
+              cmake --build /build
+            ' 2>&1 | tee "${OUT_DIR}/build.log"
+
+      - name: Collect binary, format, and hashes
+        if: always()
+        shell: bash
+        run: |
+          if [ ! -f "${BUILD_DIR}/hl.so" ]; then
+            echo "hl.so not produced" > "${OUT_DIR}/binary-missing.txt"
+            exit 1
+          fi
+
+          cp -f "${BUILD_DIR}/hl.so" "${OUT_DIR}/hl.so"
+          if [ -f "${BUILD_DIR}/hl.so_map.txt" ]; then
+            cp -f "${BUILD_DIR}/hl.so_map.txt" "${OUT_DIR}/hl.so_map.txt"
+          fi
+
+          (cd "${OUT_DIR}" && sha256sum hl.so > hashes.sha256)
+          file "${BUILD_DIR}/hl.so" > "${OUT_DIR}/file.txt"
+
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "${BUILD_DIR}:/build:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${SCOUT_IMAGE}" \
+            bash -lc '
+              readelf -h -d -V /build/hl.so > /out/readelf.txt
+              nm -D /build/hl.so > /out/nm-D.txt
+              ldd /build/hl.so > /out/ldd.txt || true
+            '
+
+      - name: Upload Linux x86 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86-scout-release
+          path: ${{ env.OUT_DIR }}
+          if-no-files-found: warn

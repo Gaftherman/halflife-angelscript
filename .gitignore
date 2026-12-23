@@ -1,0 +1,11 @@
+/build/
+/out/
+/ci-artifacts/
+/CMakeUserPresets.json
+/compile_commands.json
+/.clangd
+/linux/release/
+/linux/debug/
+/projects/vs2019/Release/
+/projects/vs2019/Debug/
+/projects/vs2019/.vs/

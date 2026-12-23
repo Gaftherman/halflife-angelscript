@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "win32-release",
+      "displayName": "Win32 Release (VS 2022 v143 /MT)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "toolset": "v143",
+      "binaryDir": "${sourceDir}/build/win32-release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "linux-x86-release",
+      "displayName": "Linux x86 Release (Ninja -m32)",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-linux-x86.cmake",
+      "binaryDir": "${sourceDir}/build/linux-x86-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "analysis-ninja",
+      "displayName": "Analysis Ninja (compile_commands.json)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/analysis-ninja",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win32-release",
+      "configurePreset": "win32-release",
+      "configuration": "Release"
+    },
+    {
+      "name": "linux-x86-release",
+      "configurePreset": "linux-x86-release"
+    },
+    {
+      "name": "analysis-ninja",
+      "configurePreset": "analysis-ninja"
+    }
+  ]
+}
