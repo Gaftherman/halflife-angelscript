@@ -146,9 +146,9 @@ jobs:
               {
                 cmake --version
                 ninja --version
-                gcc-5 --version | head -n 1
-                g++-5 --version | head -n 1
-                ldd --version | head -n 1
+                gcc-5 --version
+                g++-5 --version
+                ldd --version
               } > /out/tools.txt
               cmake -S /src -B /build -G Ninja \
                 -DCMAKE_TOOLCHAIN_FILE=/src/cmake/toolchain-linux-x86-scout.cmake \
