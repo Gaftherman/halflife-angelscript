@@ -65,7 +65,7 @@ public:
                                                   asITypeInfo* overrideType, asIScriptFunction* factory,
                                                   EntityHandle handle);
 
-    asIScriptObject* FindOverrideReceiverByEdict(int edictIndex, std::uint64_t moduleId,
+    asIScriptObject* FindOverrideReceiverByEdict(EntityHandle handle, std::uint64_t moduleId,
                                                  asITypeInfo* overrideType) const noexcept;
 
     bool ApplyKeyValue(ScriptRuntime& runtime, EntityHandle handle, const std::string& key, const std::string& value,

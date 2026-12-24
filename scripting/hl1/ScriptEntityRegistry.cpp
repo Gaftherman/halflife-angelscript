@@ -244,23 +244,22 @@ asIScriptObject* ScriptEntityRegistry::CreateEntityInstance(ScriptRuntime& runti
     rec.scriptObj = created;
     rec.isOverrideReceiver = false;
     m_instances.push_back(rec);
-    RecordEdictIndex(handle.edictIndex, m_instances.size() - 1);
     created->AddRef();
     runtime.GetModuleManager().FlushPendingUnloads();
     return created;
 }
 
-asIScriptObject* ScriptEntityRegistry::FindOverrideReceiverByEdict(int edictIndex, std::uint64_t moduleId,
+asIScriptObject* ScriptEntityRegistry::FindOverrideReceiverByEdict(EntityHandle handle, std::uint64_t moduleId,
                                                                    asITypeInfo* overrideType) const noexcept {
-    if (edictIndex < 0 || static_cast<std::size_t>(edictIndex) >= m_edictToInstance.size()) {
+    if (handle.edictIndex < 0 || static_cast<std::size_t>(handle.edictIndex) >= m_edictToInstance.size()) {
         return nullptr;
     }
-    const std::size_t idx = m_edictToInstance[static_cast<std::size_t>(edictIndex)];
+    const std::size_t idx = m_edictToInstance[static_cast<std::size_t>(handle.edictIndex)];
     if (idx == kInvalidInstanceIdx || idx >= m_instances.size()) {
         return nullptr;
     }
     const ScriptEntityInstance& rec = m_instances[idx];
-    if (rec.isOverrideReceiver && rec.moduleId == moduleId && rec.typeInfo == overrideType &&
+    if (rec.isOverrideReceiver && rec.moduleId == moduleId && rec.typeInfo == overrideType && rec.handle == handle &&
         rec.scriptObj != nullptr) {
         rec.scriptObj->AddRef();
         return rec.scriptObj;
@@ -275,7 +274,7 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
         return nullptr;
     }
 
-    if (asIScriptObject* cached = FindOverrideReceiverByEdict(handle.edictIndex, moduleId, overrideType)) {
+    if (asIScriptObject* cached = FindOverrideReceiverByEdict(handle, moduleId, overrideType)) {
         return cached;
     }
 
@@ -439,6 +438,9 @@ bool ScriptEntityRegistry::ReleaseInstanceByHandle(EntityHandle handle) noexcept
             ++it;
         }
     }
+    if (!doomed.empty()) {
+        RebuildEdictIndex();
+    }
     for (ScriptEntityInstance& rec : doomed) {
         ReleaseRecord(rec);
     }
@@ -593,9 +595,10 @@ void ScriptEntityRegistry::RebuildEdictIndex() noexcept {
         const ScriptEntityInstance& rec = m_instances[i];
         if (rec.isOverrideReceiver && rec.handle.edictIndex >= 0) {
             const auto ei = static_cast<std::size_t>(rec.handle.edictIndex);
-            if (ei < m_edictToInstance.size()) {
-                m_edictToInstance[ei] = i;
+            if (ei >= m_edictToInstance.size()) {
+                m_edictToInstance.resize(ei + 1, kInvalidInstanceIdx);
             }
+            m_edictToInstance[ei] = i;
         }
     }
 }

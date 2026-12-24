@@ -209,7 +209,7 @@ const int HULL_LARGE = 2;
 const int HULL_HEAD = 3;
 
 const int DAMAGE_NO = 0;
-const int DAMAGE_YES = 2;
+const int DAMAGE_YES = 1;
 const int DAMAGE_AIM = 2;
 
 const int DEAD_NO = 0;
