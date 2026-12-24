@@ -190,9 +190,9 @@ Stage 1 is finished, published, and verified at `e447e3c3f2ceedd66188df91fc97b68
 - **CTest targets, safe references, and `test_feature` fixtures**: Build and register `script_smoke`, `script_native_abi`, and `test_feature`. The candidate uses safe default AngelScript references, and `script_native_abi` test fixtures (`tests/scripting/ScriptSmoke.cpp`, commit `344c21801adbf27557c7bd3eb3374af06783e1df`) use separate `&in` and `&out` parameters. Copy `sdk/tests/test_feature/bin` from the staged AngelScript tree with its full fixture set and exact filenames (including the non-ASCII filename). Give every `test_feature` execution a fresh, writable `bin` working directory with all fixtures populated. Upstream `test_feature` CMake outputs into `bin` and builds its own core, so integration redirects outputs and reuses the already configured static core. [Official runner](https://github.com/anjo76/angelscript/blob/4857f0b48a3122967478417c1270ecef1f4fe590/sdk/tests/test_feature/projects/cmake/CMakeLists.txt)
 - **Sanitizer profile and CTest command**: On `script-linux-x64-sanitizers` (`RelWithDebInfo`, `HL_SCRIPT_SANITIZERS=ON`), instrument core, addons, and executables with `-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer`, enable leak detection (`ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1`, `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`, `LSAN_OPTIONS=exitcode=1`), and exit non-zero on any finding. Record any failing upstream case and its environment. Run suites with `ctest --output-on-failure --no-tests=error` (passing `--test-dir <build-dir>` and `-C Release` or `-C RelWithDebInfo` as required by the generator).
 
-## Stage 2. GoldSrc Runtime Builds and Deployment (Candidate Verified — Pending Publish & CI)
+## Stage 2. GoldSrc Runtime Builds and Deployment (Finished)
 
-Stage 2 keeps root CMake defaults on the stock path: `HL_BUILD_SERVER=ON`, `HL_ENABLE_SCRIPTING=OFF`, `HL_BUILD_SCRIPT_TESTS=OFF`, `HL_BUILD_RUNTIME_TESTS=OFF`, and runtime cvar `hl_as_enable="0"`. Scripting integration is wired via `cmake/Stage2Runtime.cmake` and a C++20 `hl_script_bridge` static library linked `PRIVATE` to `hl_script_runtime`, keeping Valve `dlls/*.cpp` on their original C++ standard while compiling `#ifdef HL_ENABLE_SCRIPTING` hooks and exporting `GetNewDLLFunctions` only when `HL_ENABLE_SCRIPTING=ON`.
+Stage 2 is finished, published, and verified at `a011f0faf0504cd81b0a990296f956b1597afe58` ([Stage 2 CI `51421643554`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643554); evidence root: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md`). It keeps root CMake defaults on the stock path: `HL_BUILD_SERVER=ON`, `HL_ENABLE_SCRIPTING=OFF`, `HL_BUILD_SCRIPT_TESTS=OFF`, `HL_BUILD_RUNTIME_TESTS=OFF`, and runtime cvar `hl_as_enable="0"`. Scripting integration is wired via `cmake/Stage2Runtime.cmake` and a C++20 `hl_script_bridge` static library linked `PRIVATE` to `hl_script_runtime`, keeping Valve `dlls/*.cpp` on their original C++ standard while compiling `#ifdef HL_ENABLE_SCRIPTING` hooks and exporting `GetNewDLLFunctions` only when `HL_ENABLE_SCRIPTING=ON`.
 
 | Preset | Environment / Toolchain | Configuration | Key Output / Tests |
 | --- | --- | --- | --- |
@@ -209,10 +209,28 @@ Stage 2 keeps root CMake defaults on the stock path: `HL_BUILD_SERVER=ON`, `HL_E
   - Linux x64 sanitizers: `cmake --preset runtime-linux-x64-sanitizers -B <build-dir>`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
 - **GitHub Actions CI:** `.github/workflows/hl1-stage2.yml` runs `server-script-win32-release`, `server-script-linux-x86-release`, and `runtime-linux-x64-sanitizers` (`--security-opt seccomp=unconfined`) on pushes and pull requests to `exp/angelscript-hl1`, verifying exports, manifests, patch SHA-256, CTest counts, and binary hashes.
 
-## Stage 3. Code Generation
+## Stage 3. Code Generation and Pilot Dispatch (Candidate Verified — Pending Publish & CI)
 
-1. For the generator, consume the compilation commands of the real translation units with a recorded Clang version. Declare manifest and source dependencies in the build. Write copied/instrumented sources, script base classes, and metadata exclusively inside the build directory. The pilot target compiles the generated source instead of also compiling the original unit.
-2. Build the pilot with include paths and definitions equivalent to Valve's. Ensure link checks detect duplicate symbols and that the reference target keeps compiling the original `zombie.cpp`. Compare outputs across two clean generations and one incremental regeneration.
+Stage 3 adds `cmake/Stage3Codegen.cmake`, `codegen/pilot_manifest.json`, `tools/hl_codegen.py`, `tools/requirements-stage3.txt`, and `cmake/stage3-linux.Dockerfile`. Default CMake options remain stock/opt-in: `HL_ENABLE_STAGE3_CODEGEN=OFF`, `HL_ENABLE_STAGE3_TEST_COMMANDS=OFF`, and `HL_BUILD_CODEGEN_TESTS=OFF`.
+
+- **Pinned Clang 18 toolchains:**
+  - Windows: project-local `.venv-stage3/` (`Python 3.14.10`, `libclang==18.1.1`, `libclang.dll` SHA-256 `b13ec96d9a036d6c6c36dd09e00415ead7acc7fcfd40e721bf33ea86b3490f9d`). Pass `-DHL_STAGE3_PYTHON=<path>` when configuring from an external checkout.
+  - Linux Docker image: `cmake/stage3-linux.Dockerfile` (`hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18`, `sha256:09aceaaeaabd706be342886abf8c89288e705471341ff4f11d2fa2d5d43b8e0b`, `Ubuntu clang version 18.1.3 (1ubuntu1)`, `libclang-18.so.18` SHA-256 `d7c54213dbeb95deb5bfee76cf3e32e425cbaf8ccbd2900345414fb57476458b`, `gcc-13 13.3.0`, `Python 3.12.3`).
+- **Analysis compilation database:** `cmake/Stage3Codegen.cmake` writes `<build>/generated/analysis_compile_commands.json` (write-if-changed) referencing the **original** `dlls/zombie.cpp` even when target `hl` swaps in `<build>/generated/dlls/zombie.cpp`.
+- **Generated outputs (build tree only, never committed):** `generated/dlls/zombie.cpp`, `generated/cpp/stage3_dispatch_gen.{h,cpp}`, `generated/scripts/hl_generated_base.as`, `generated/metadata.json`, and `generated/stage3_codegen.d`. When deploying to HLDS, copy `hl_generated_base.as` alongside `plugins.cfg` into `<mod>/scripts/`. No absolute build paths are baked into `hl.dll` or `hl.so`.
+
+| Preset | Environment / Toolchain | Configuration | Key Output / Tests |
+| --- | --- | --- | --- |
+| `server-stage3-win32` | Windows, VS 2022 `v143` `/MT`, `libclang==18.1.1` | `Release` | `hl.dll` PE32 x86 (`509` exports, single generated `zombie.cpp` in `hl.vcxproj`); `-DHL_BUILD_CODEGEN_TESTS=ON` runs `stage3_codegen_tests` + `stage3_dispatch_tests` |
+| `server-stage3-linux-x86` | Docker `hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18`, GCC 13 `-m32`, `clang-18` `18.1.3` | `Release` | `hl.so` ELF32 i386 (1 `CZombie::TakeDamage` symbol, max `GLIBC_2.38`); `-DHL_BUILD_CODEGEN_TESTS=ON` runs `stage3_codegen_tests` + `stage3_dispatch_tests` |
+| `stage3-linux-x64-sanitizers` | Docker `hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18` (`--security-opt seccomp=unconfined`), ASan + LSan + UBSan | `RelWithDebInfo` | `6/6` CTest (`script_smoke`, `script_native_abi`, `test_feature`, `script_runtime_tests`, `stage3_codegen_tests`, `stage3_dispatch_tests`), `0` sanitizer findings |
+
+- **Server commands:** `as_dispatch_status` is always registered when `HL_ENABLE_SCRIPTING=ON`. Acceptance commands `as_stage3_test_zombie` and `as_stage3_gameplay_damage` are registered only when `HL_ENABLE_STAGE3_TEST_COMMANDS=ON` (default `OFF` builds omit both).
+- **Build and CTest commands:**
+  - Win32: `cmake --preset server-stage3-win32 -B <build-dir> -DHL_BUILD_CODEGEN_TESTS=ON -DHL_ENABLE_STAGE3_TEST_COMMANDS=ON -DHL_STAGE3_PYTHON=<python>`, `cmake --build <build-dir> --config Release --parallel`, `ctest --test-dir <build-dir> -C Release --output-on-failure --no-tests=error`.
+  - Linux x86: `cmake --preset server-stage3-linux-x86 -B <build-dir> -DHL_BUILD_CODEGEN_TESTS=ON -DHL_ENABLE_STAGE3_TEST_COMMANDS=ON`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
+  - Linux x64 sanitizers: `cmake --preset stage3-linux-x64-sanitizers -B <build-dir>`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
+- **GitHub Actions CI:** `.github/workflows/hl1-stage3.yml` runs `server-stage3-win32-release`, `server-stage3-linux-x86-release`, and `stage3-linux-x64-sanitizers`, verifying pinned submodules, patch SHA-256, `pilot_manifest.json` SHA-256, single `CZombie::TakeDamage` symbol on Linux, exports/architecture, CTest pass counts, and binary hashes.
 
 ## Stage 4. Packaging and Variants
 

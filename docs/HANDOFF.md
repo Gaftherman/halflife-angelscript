@@ -16,7 +16,9 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 0 evidence root | `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage0-evidence/publish/RELEASE.md` |
 | Stage 1 published SHA | `e447e3c3f2ceedd66188df91fc97b689a3d76386` ([Stage 0 CI `51289200826`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289200826), [Stage 1 CI `51289201074`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289201074)) |
 | Stage 1 evidence root | `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/publish/RELEASE.md` |
-| Stage 2 candidate SHA (`pass2`) | `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6` (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/pass2/STATUS.md`) |
+| Stage 2 published SHA | `a011f0faf0504cd81b0a990296f956b1597afe58` ([Stage 0 CI `51421643416`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643416), [Stage 1 CI `51421643373`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643373), [Stage 2 CI `51421643554`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643554)) |
+| Stage 2 evidence root | `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md` |
+| Stage 3 candidate SHA (`pass1`) | `29ac61d46db03d8a8e70521cc9f04c6d02bdf865` (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/pass1/STATUS.md`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
 
@@ -53,9 +55,9 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | --- | --- | --- |
 | 0 | **Finished, published, and verified** | Published at `f1e02f68323bd59f976cb51a6e48e593360fec1b`; CI success [run 51220822757](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51220822757); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage0-evidence/publish/RELEASE.md`. |
 | 1 | **Finished, published, and verified** | Published at `e447e3c3f2ceedd66188df91fc97b689a3d76386`; CI success [Stage 0 `51289200826`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289200826), [Stage 1 `51289201074`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51289201074); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage1-evidence/publish/RELEASE.md`. |
-| 2 | **Candidate verified (`16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6`), pending publish & CI** | Neon High review (`NO BLOCKERS`) + independent `pass2` passed all 3 Stage 2 profiles (`4/4` strict x64 sanitizers, `0` findings), Win32 & Linux x86 HLDS `2A–2D` (20 transitions each), and Stage 0/1 regressions. Final publish verification and push CI tracked at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md`. |
-| 3 | Not started | Stage 2 publication and CI accepted. |
-| 4 | Not started | Runtime and generated dispatch validated on real hosts. |
+| 2 | **Finished, published, and verified** | Published at `a011f0faf0504cd81b0a990296f956b1597afe58`; CI success [Stage 0 `51421643416`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643416), [Stage 1 `51421643373`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643373), [Stage 2 `51421643554`](https://github.com/Gaftherman/halflife-angelscript/actions/runs/51421643554); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md`. |
+| 3 | **Candidate verified (`29ac61d46db03d8a8e70521cc9f04c6d02bdf865`), pending publish & CI** | Neon High pass 2 (`NO BLOCKERS`) + independent `pass1` passed all Stage 0–3 profiles (`6/6` strict x64 sanitizers, `0` findings), Win32 & Linux x86 HLDS `3A–3D` (bit-exact `env_explosion` damage correlation and 20 transitions each), and default-OFF command gating. Final publish verification and 4-workflow push CI tracked at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/publish/RELEASE.md`. |
+| 4 | Not started | Stage 3 publication and CI accepted. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
 
@@ -114,6 +116,27 @@ The results and hashes below belong exclusively to build commit `16746d9ccaa75ee
 - **Prior Stage 2 review notes (retained for traceability):**
   - Independent `pass1` (`bdaf128afa2ece124556a1a4d3d6e24e6ba9b70c`) caught the CMake text-mode CRLF detection bug in `cmake/Stage1Scripting.cmake` when Windows clones use `core.autocrlf=true`; fixed in `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6` via `HEX` detection and `git show HEAD:<path>`.
   - Initial Neon High review (`neon-stage2-review-v2.ndjson`) identified 6 items (`ServerDeactivate` ordering in `dlls/client.cpp`, `LoadingScope` across rollback, `FNullEnt` in `FindEntityByClassname`, `SyncBudgetFromHost` across entry points, `EnterShutdownMode` for residual GC destructors, and cross-module command collision rejection), all resolved and re-verified `VERDICT: NO BLOCKERS` (`neon-stage2-review-v3.ndjson`).
+
+## Stage 3 Verified Candidate (`29ac61d46db03d8a8e70521cc9f04c6d02bdf865`)
+
+The results and hashes below belong exclusively to build commit `29ac61d46db03d8a8e70521cc9f04c6d02bdf865` (reviewed `VERDICT: NO BLOCKERS` by Neon High pass 2 after resolving all 4 pass 1 blockers and 4 non-blocking notes). Final publish verification and 4-workflow push CI are tracked at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/publish/RELEASE.md`.
+
+- **Pinned Clang 18 toolchains & manifest:**
+  - Windows: `.venv-stage3/` (`Python 3.14.10`, `libclang==18.1.1`, `libclang.dll` SHA-256 `b13ec96d9a036d6c6c36dd09e00415ead7acc7fcfd40e721bf33ea86b3490f9d`).
+  - Linux Docker image: `hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18` (`sha256:09aceaaeaabd706be342886abf8c89288e705471341ff4f11d2fa2d5d43b8e0b`, `Ubuntu clang version 18.1.3 (1ubuntu1)`, `libclang-18.so.18` SHA-256 `d7c54213dbeb95deb5bfee76cf3e32e425cbaf8ccbd2900345414fb57476458b`).
+  - `codegen/pilot_manifest.json` SHA-256: `1b6d29bccb1e4789a662e3a3ec1d6fb8347fd20f34fe4793e943e808fcdb57d6` (`win32_msvc`: `X86ThisCall`, `linux_gcc_x86`: `C`, single engine hook `CZombie::TakeDamage`).
+- **Independent `pass1` verification (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/pass1/STATUS.md`, `VERDICT: PASS`):**
+  - Identity: detached `29ac61d46db03d8a8e70521cc9f04c6d02bdf865`, clean tree pre & post, submodules pinned (`external/angelscript` `4857f0b4...`, `external/asbind20` `34557062...`), patch SHA-256 `0349a90ff398f7b6a16f5754ddd5cbe9f7a807d89ab50fa20cc67e45ca2bb00e`.
+  - Stage 0 regressions: Win32 (`489` exports, no `GetNewDLLFunctions`, `39a0c50e...`) & Linux `scout` `gcc-5` (`501` symbols, no `GetNewDLLFunctions`, `e481cefd...`).
+  - Stage 1 regressions: `script-win32` `3/3` (`7.59s`) & `script-linux-x86` `3/3` (`3.96s`).
+  - Stage 2 regressions: `server-script-win32` `1/1` (`0.21s`, `a7e6cfbc...`) & `server-script-linux-x86` `1/1` (`3.10s`, `599cba42...`).
+  - Stage 3 Win32 (`server-stage3-win32`): `2/2` CTest (`61.19s`), PE32 x86, `509` exports, single generated `zombie.cpp` in `hl.vcxproj`, test `hl.dll` `7503b3709e93cf10049a677b685427e1984550adcc30b76bb0e44b6fde835f29`, default-OFF `hl.dll` `3a68ba5b9390901f29d520a793975af1c1905e46cd5ca7bdd7ab3e907ea7b2ba` (omits test commands).
+  - Stage 3 Linux x86 (`server-stage3-linux-x86`): `2/2` CTest (`96.40s`), ELF32 `Intel 80386`, 1 `CZombie::TakeDamage(` symbol (`00171ae0`), max `GLIBC_2.38`, test `hl.so` `c98bfd8459838a18b1d2748769c498db0569eb2881040e33a0e4e6e29768bd29`, default-OFF omits test commands.
+  - Stage 3 Linux x64 strict sanitizers (`stage3-linux-x64-sanitizers`): `6/6` CTest (`149.85s`), **0** ASan/LSan/UBSan findings.
+  - Live HLDS `3A–3D`: Win32 (port `27335`, loaded `hl.dll` SHA matched, `env_explosion` `hp_before=100.00 -> hp_after=66.80 delta=33.20 events_delta=1 override_delta=1 original_delta=1`, `map_epoch=22`, `frame_max_us=52`, `inv_max_us=32`, `gc_cur=0`, `remaining_refs=0`) and Docker Linux x86 (port `27336`, `/proc/<pid>/maps` `hl.so` SHA matched, exact same damage delta and dispatch counters, `map_epoch=22`, `frame_max_us=2`, `inv_max_us=35`, `gc_cur=0`, `remaining_refs=0`).
+  - Save/Restore note: Valve save format preserved; `DispatchRestore` invalidates script instances on the effective redirected edict before `Restore`/`Spawn`/`Precache` and keeps class-level override active. Headless `hl.exe` singleplayer probe exited cleanly (`exitcode=0`, `sav_count=0`, no `qconsole.log`; interactive Steam GUI required for `.sav`).
+- **Neon High review resolution:**
+  - Pass 1 (`review/neon-review.txt`) flagged 4 concrete blockers (unchecked `EntityFactory` param/return types, reentrant teardown UAF in `ScriptEntityRegistry`, unguarded fallback `origFn` reentry after `pop_back` in `ScriptDispatchRegistry`, missing invocation tracking/dedup/flush in `CreateInstance`) plus 4 minor notes (`.gitignore` `__pycache__`/`*.pyc`, `ENT` null guard in `script_bridge.cpp`, `CommitStaging` ownership guard, write-if-changed `analysis_compile_commands.json`). All resolved with targeted tests and confirmed `VERDICT: NO BLOCKERS` in pass 2 (`review/neon-review-pass2.txt`).
 
 ## Candidate Record Template
 
