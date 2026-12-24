@@ -14,6 +14,7 @@ ScriptRuntime::~ScriptRuntime() noexcept {
 
 bool ScriptRuntime::AttachHost(IGoldSrcHost& host) {
     m_host = &host;
+    m_globalVars.Attach(this);
     return true;
 }
 
@@ -31,6 +32,7 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
         return true;
     }
 
+    m_globalVars.Attach(this);
     ScriptEngineConfig cfg;
     cfg.messageSink = EngineMessageSink;
     cfg.messageUserData = this;
@@ -65,6 +67,13 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     }
 
     m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit);
+    if (!m_modules.LoadBaseModule(outError)) {
+        m_host->LogError("[hl_as] Failed to load __hl_base: " + outError);
+        m_pool.DetachCallbacks();
+        m_pool.DrainAndRelease();
+        m_lastRemainingRefs = m_engine.Shutdown();
+        return false;
+    }
     m_initialized = true;
     m_pluginsLoaded = false;
 
@@ -82,6 +91,7 @@ int ScriptRuntime::Shutdown() noexcept {
         m_entities.ClearAll();
         m_dispatch.ClearAll();
         m_modules.UnloadAll();
+        m_modules.UnloadBaseModule();
         m_hooks.ClearAll();
         if (m_engine.IsValid()) {
             m_lastGcObjects = m_pool.RunBoundedGC(4);
@@ -399,16 +409,19 @@ bool ScriptRuntime::UnregisterScriptCommand(const std::string& name) {
     return m_hooks.UnregisterCommand(moduleId, isLoading, name);
 }
 
-bool ScriptRuntime::RegisterZombieTakeDamage(asIScriptFunction* func) {
-    const std::uint64_t moduleId = m_pool.GetCurrentModuleId();
-    const bool isLoading = m_pool.IsCurrentModuleLoading();
-    return m_dispatch.RegisterZombieTakeDamage(moduleId, isLoading, func);
-}
-
-bool ScriptRuntime::UnregisterZombieTakeDamage() {
-    const std::uint64_t moduleId = m_pool.GetCurrentModuleId();
-    const bool isLoading = m_pool.IsCurrentModuleLoading();
-    return m_dispatch.UnregisterZombieTakeDamage(moduleId, isLoading);
+int ScriptRuntime::CallBaseTakeDamage(
+    int edictIndex,
+    BaseClassId baseClass,
+    int inflictorIndex,
+    int attackerIndex,
+    float damage,
+    int bitsDamageType) {
+    if (m_host == nullptr) {
+        return 0;
+    }
+    const int rc = m_host->CallBaseTakeDamage(edictIndex, baseClass, inflictorIndex, attackerIndex, damage, bitsDamageType);
+    m_dispatch.MarkOriginalCompletedIfActive(edictIndex, rc);
+    return rc;
 }
 
 int ScriptRuntime::DispatchZombieTakeDamage(
@@ -429,9 +442,7 @@ int ScriptRuntime::DispatchZombieTakeDamage(
     const EntityHandle infHandle = inflictorIndex >= 0 ? MakeEntityHandle(inflictorIndex) : EntityHandle::Invalid();
     const EntityHandle atkHandle = attackerIndex >= 0 ? MakeEntityHandle(attackerIndex) : EntityHandle::Invalid();
     return m_dispatch.DispatchZombieTakeDamage(
-        m_pool,
-        m_modules,
-        *m_host,
+        *this,
         edictIndex,
         selfHandle,
         infHandle,
@@ -444,22 +455,28 @@ int ScriptRuntime::DispatchZombieTakeDamage(
         attackerPtr);
 }
 
-bool ScriptRuntime::RegisterEntityFactory(const std::string& name, EntityFactoryKind kind, asIScriptFunction* func) {
-    const std::uint64_t moduleId = m_pool.GetCurrentModuleId();
-    const bool isLoading = m_pool.IsCurrentModuleLoading();
-    return m_entities.RegisterFactory(moduleId, isLoading, name, kind, func);
-}
-
-asIScriptObject* ScriptRuntime::CreateEntityInstance(const std::string& name, EntityFactoryKind kind, EntityHandle handle) {
+asIScriptObject* ScriptRuntime::CreateEntityInstance(const std::string& classname, EntityHandle handle) {
     if (!m_initialized) {
         return nullptr;
     }
     SyncBudgetFromHost();
-    return m_entities.CreateInstance(*this, name, kind, handle);
+    return m_entities.CreateEntityInstance(*this, classname, handle);
+}
+
+bool ScriptRuntime::ApplyEntityKeyValue(EntityHandle handle, const std::string& key, const std::string& value, std::string& outError) {
+    if (!m_initialized) {
+        outError = "AngelScript runtime is not initialized";
+        return false;
+    }
+    return m_entities.ApplyKeyValue(*this, handle, key, value, outError);
 }
 
 bool ScriptRuntime::ReleaseEntityInstance(EntityHandle handle) noexcept {
     return m_entities.ReleaseInstanceByHandle(handle);
+}
+
+ScriptGlobalVars* ScriptRuntime::GetGlobalVars() noexcept {
+    return &m_globalVars;
 }
 
 EntityHandle ScriptRuntime::MakeEntityHandle(int edictIndex) const noexcept {
@@ -473,7 +490,7 @@ EntityHandle ScriptRuntime::MakeEntityHandle(int edictIndex) const noexcept {
     h.edictIndex = static_cast<std::int32_t>(edictIndex);
     h.serialNumber = static_cast<std::int32_t>(m_host->GetEdictSerial(edictIndex));
     h.slotGeneration = GetSlotGeneration(edictIndex);
-    h.mapEpoch = m_mapEpoch;
+    h.SetMapEpoch(m_mapEpoch);
     return h;
 }
 
@@ -484,7 +501,7 @@ int ScriptRuntime::ResolveEntityHandle(const EntityHandle& handle) const noexcep
     if (handle.edictIndex >= m_host->GetMaxEntities()) {
         return -1;
     }
-    if (handle.mapEpoch != m_mapEpoch) {
+    if (handle.GetMapEpoch() != m_mapEpoch) {
         return -1;
     }
     if (handle.slotGeneration != GetSlotGeneration(handle.edictIndex)) {
@@ -549,7 +566,7 @@ std::string ScriptRuntime::FormatStatus() const {
 
 std::string ScriptRuntime::FormatDispatchStatus() const {
     return m_dispatch.FormatStatus() +
-        " factories=" + std::to_string(m_entities.GetFactoryCount()) +
+        " classes=" + std::to_string(m_entities.GetClassCount()) +
         " instances=" + std::to_string(m_entities.GetInstanceCount());
 }
 

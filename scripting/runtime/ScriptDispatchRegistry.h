@@ -1,8 +1,8 @@
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <angelscript.h>
@@ -13,7 +13,9 @@ namespace hl::scripting {
 
 class IGoldSrcHost;
 class ScriptContextPool;
+class ScriptEntVars;
 class ScriptModuleManager;
+class ScriptRuntime;
 
 using ZombieTakeDamageOrigFn = int (*)(void* self, void* inflictor, void* attacker, float damage, int bitsDamageType);
 
@@ -35,6 +37,27 @@ struct DispatchStats {
     std::uint64_t timeouts = 0;
 };
 
+struct DispatchOverrideEntry {
+    std::uint64_t moduleId = 0;
+    std::string targetHookId;
+    std::string name;
+    int priority = 0;
+    bool enabled = true;
+    asITypeInfo* overrideType = nullptr;
+    asIScriptFunction* factory = nullptr;
+    asIScriptFunction* method = nullptr;
+    std::uint64_t order = 0;
+    bool removed = false;
+};
+
+struct PendingDispatchOverride {
+    std::uint64_t moduleId = 0;
+    std::uint64_t replaceModuleId = 0;
+    std::vector<DispatchOverrideEntry> entries;
+
+    void Clear() noexcept;
+};
+
 struct DispatchFrameState {
     int edictIndex = -1;
     std::uint64_t invocationId = 0;
@@ -49,48 +72,11 @@ struct DispatchFrameState {
     EntityHandle attackerHandle;
     float damage = 0.0f;
     int bitsDamageType = 0;
-};
-
-class TakeDamageContext {
-public:
-    TakeDamageContext(DispatchFrameState* frame, DispatchStats* stats) noexcept;
-
-    void AddRef() noexcept;
-    void Release() noexcept;
-    void Expire() noexcept;
-
-    bool IsExpired() const noexcept;
-    bool HasCalledOriginal() const noexcept;
-    int CallOriginal(float damage, int bitsDamageType);
-
-    EntityHandle GetSelf() const noexcept;
-    EntityHandle GetInflictor() const noexcept;
-    EntityHandle GetAttacker() const noexcept;
-    float GetDamage() const noexcept;
-    int GetBitsDamageType() const noexcept;
-
-private:
-    ~TakeDamageContext() = default;
-
-    std::atomic<int> m_refCount{1};
-    DispatchFrameState* m_frame = nullptr;
-    DispatchStats* m_stats = nullptr;
-    std::uint64_t m_invocationId = 0;
-    bool m_expired = false;
-};
-
-struct DispatchOverrideEntry {
-    std::uint64_t moduleId = 0;
-    asIScriptFunction* func = nullptr;
-    bool removed = false;
-};
-
-struct PendingDispatchOverride {
-    std::uint64_t moduleId = 0;
-    std::uint64_t replaceModuleId = 0;
-    std::vector<DispatchOverrideEntry> entries;
-
-    void Clear() noexcept;
+    ScriptRuntime* runtime = nullptr;
+    ScriptEntVars* inflictorObj = nullptr;
+    ScriptEntVars* attackerObj = nullptr;
+    std::vector<DispatchOverrideEntry> chain;
+    std::size_t nextChainIndex = 0;
 };
 
 class ScriptDispatchRegistry {
@@ -101,15 +87,27 @@ public:
     void AbortStaging(std::uint64_t moduleId) noexcept;
     void CommitStaging(std::uint64_t stagingModuleId, std::uint64_t replaceModuleId = 0);
 
-    bool RegisterZombieTakeDamage(std::uint64_t moduleId, bool isLoading, asIScriptFunction* func);
-    bool UnregisterZombieTakeDamage(std::uint64_t moduleId, bool isLoading);
+    bool RegisterClassOverride(
+        std::uint64_t moduleId,
+        bool isLoading,
+        const std::string& targetHookId,
+        const std::string& name,
+        int priority,
+        asITypeInfo* overrideType,
+        asIScriptFunction* factory,
+        asIScriptFunction* method,
+        std::string& outError);
+
+    bool Exists(const std::string& name) const noexcept;
+    bool SetEnabled(const std::string& name, bool enabled) noexcept;
+    bool Unregister(const std::string& name) noexcept;
+    bool HasOverride(const std::string& targetHookId = "CZombie::TakeDamage") const noexcept;
+
     void RemoveModule(std::uint64_t moduleId) noexcept;
     void ClearAll() noexcept;
 
     int DispatchZombieTakeDamage(
-        ScriptContextPool& pool,
-        ScriptModuleManager& modules,
-        IGoldSrcHost& host,
+        ScriptRuntime& runtime,
         int edictIndex,
         EntityHandle selfHandle,
         EntityHandle inflictorHandle,
@@ -121,7 +119,15 @@ public:
         void* inflictorPtr,
         void* attackerPtr);
 
-    bool HasActiveOverride() const noexcept;
+    int InvokeOriginalOrNext(
+        const EntityHandle& selfHandle,
+        ScriptEntVars* inflictor,
+        ScriptEntVars* attacker,
+        float damage,
+        int bitsDamageType);
+
+    void MarkOriginalCompletedIfActive(int edictIndex, int result) noexcept;
+
     std::size_t GetDispatchDepth() const noexcept;
     const DispatchStats& GetStats() const noexcept;
     void ResetStats() noexcept;
@@ -129,14 +135,21 @@ public:
 
 private:
     PendingDispatchOverride* FindStaging(std::uint64_t moduleId) noexcept;
+    void RebuildNameIndex() noexcept;
     void Compact() noexcept;
     DispatchFrameState* FindActiveFrame(int edictIndex) noexcept;
+    static void RetainEntry(DispatchOverrideEntry& e) noexcept;
+    static void ReleaseEntry(DispatchOverrideEntry& e) noexcept;
+    int InvokeChainStep(DispatchFrameState& frame, std::size_t stepIdx, ScriptEntVars* inflictor, ScriptEntVars* attacker, float damage, int bitsDamageType);
+    int InvokeRawOriginal(DispatchFrameState& frame, float damage, int bitsDamageType);
 
     std::vector<DispatchOverrideEntry> m_overrides;
+    std::unordered_map<std::string, std::size_t> m_nameIndex;
     std::vector<PendingDispatchOverride> m_staging;
     std::vector<DispatchFrameState*> m_activeFrames;
     DispatchStats m_stats;
     std::uint64_t m_nextInvocationId = 1;
+    std::uint64_t m_nextOrder = 1;
 };
 
 }

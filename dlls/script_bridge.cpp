@@ -13,6 +13,9 @@
 
 #include "scripting/runtime/IGoldSrcHost.h"
 #include "scripting/runtime/ScriptRuntime.h"
+#ifdef HL_ENABLE_STAGE3_CODEGEN
+#include "stage5_fields_gen.h"
+#endif
 
 namespace {
 
@@ -321,6 +324,388 @@ public:
         const int mode = static_cast<int>(g_cvarAsJitMode.value);
         return mode < 0 ? 0 : (mode > 2 ? 2 : mode);
     }
+
+    float GetEntVarsFloat(int index, hl::scripting::EntVarsFieldId field) const noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return 0.0f;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return 0.0f;
+        const entvars_t& v = ent->v;
+        switch (field) {
+        case F::Health: return v.health;
+        case F::MaxHealth: return v.max_health;
+        case F::ArmorValue: return v.armorvalue;
+        case F::ArmorType: return v.armortype;
+        case F::TakeDamage: return v.takedamage;
+        case F::Frags: return v.frags;
+        case F::Dmg: return v.dmg;
+        case F::DmgTake: return v.dmg_take;
+        case F::DmgSave: return v.dmg_save;
+        case F::DmgTime: return v.dmgtime;
+        case F::Speed: return v.speed;
+        case F::MaxSpeed: return v.maxspeed;
+        case F::Gravity: return v.gravity;
+        case F::Friction: return v.friction;
+        case F::NextThink: return v.nextthink;
+        case F::LTime: return v.ltime;
+        case F::Frame: return v.frame;
+        case F::FrameRate: return v.framerate;
+        case F::AnimTime: return v.animtime;
+        case F::Scale: return v.scale;
+        case F::RenderAmt: return v.renderamt;
+        case F::AirFinished: return v.air_finished;
+        case F::PainFinished: return v.pain_finished;
+        case F::RadsuitFinished: return v.radsuit_finished;
+        case F::Fov: return v.fov;
+        case F::FallVelocity: return v.flFallVelocity;
+        case F::FUser1: return v.fuser1;
+        case F::FUser2: return v.fuser2;
+        case F::FUser3: return v.fuser3;
+        case F::FUser4: return v.fuser4;
+        default: return 0.0f;
+        }
+    }
+
+    bool SetEntVarsFloat(int index, hl::scripting::EntVarsFieldId field, float value) noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return false;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return false;
+        entvars_t& v = ent->v;
+        switch (field) {
+        case F::Health: v.health = value; return true;
+        case F::MaxHealth: v.max_health = value; return true;
+        case F::ArmorValue: v.armorvalue = value; return true;
+        case F::ArmorType: v.armortype = value; return true;
+        case F::TakeDamage: v.takedamage = value; return true;
+        case F::Frags: v.frags = value; return true;
+        case F::Dmg: v.dmg = value; return true;
+        case F::DmgTake: v.dmg_take = value; return true;
+        case F::DmgSave: v.dmg_save = value; return true;
+        case F::DmgTime: v.dmgtime = value; return true;
+        case F::Speed: v.speed = value; return true;
+        case F::MaxSpeed: v.maxspeed = value; return true;
+        case F::Gravity: v.gravity = value; return true;
+        case F::Friction: v.friction = value; return true;
+        case F::NextThink: v.nextthink = value; return true;
+        case F::LTime: v.ltime = value; return true;
+        case F::Frame: v.frame = value; return true;
+        case F::FrameRate: v.framerate = value; return true;
+        case F::AnimTime: v.animtime = value; return true;
+        case F::Scale: v.scale = value; return true;
+        case F::RenderAmt: v.renderamt = value; return true;
+        case F::AirFinished: v.air_finished = value; return true;
+        case F::PainFinished: v.pain_finished = value; return true;
+        case F::RadsuitFinished: v.radsuit_finished = value; return true;
+        case F::Fov: v.fov = value; return true;
+        case F::FallVelocity: v.flFallVelocity = value; return true;
+        case F::FUser1: v.fuser1 = value; return true;
+        case F::FUser2: v.fuser2 = value; return true;
+        case F::FUser3: v.fuser3 = value; return true;
+        case F::FUser4: v.fuser4 = value; return true;
+        default: return false;
+        }
+    }
+
+    int GetEntVarsInt(int index, hl::scripting::EntVarsFieldId field) const noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return 0;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return 0;
+        const entvars_t& v = ent->v;
+        switch (field) {
+        case F::DeadFlag: return v.deadflag;
+        case F::Effects: return v.effects;
+        case F::Skin: return v.skin;
+        case F::Body: return v.body;
+        case F::Sequence: return v.sequence;
+        case F::GaitSequence: return v.gaitsequence;
+        case F::Solid: return v.solid;
+        case F::MoveType: return v.movetype;
+        case F::Flags: return v.flags;
+        case F::SpawnFlags: return v.spawnflags;
+        case F::WaterLevel: return v.waterlevel;
+        case F::WaterType: return v.watertype;
+        case F::RenderMode: return v.rendermode;
+        case F::RenderFx: return v.renderfx;
+        case F::ModelIndex: return v.modelindex;
+        case F::ViewModel: return v.viewmodel;
+        case F::WeaponModel: return v.weaponmodel;
+        case F::Weapons: return v.weapons;
+        case F::Button: return v.button;
+        case F::OldButtons: return v.oldbuttons;
+        case F::Impulse: return v.impulse;
+        case F::ColorMap: return v.colormap;
+        case F::Team: return v.team;
+        case F::LightLevel: return v.light_level;
+        case F::FixAngle: return v.fixangle;
+        case F::PlayerClass: return v.playerclass;
+        case F::WeaponAnim: return v.weaponanim;
+        case F::PushMsec: return v.pushmsec;
+        case F::BInDuck: return v.bInDuck;
+        case F::GroupInfo: return v.groupinfo;
+        case F::IUser1: return v.iuser1;
+        case F::IUser2: return v.iuser2;
+        case F::IUser3: return v.iuser3;
+        case F::IUser4: return v.iuser4;
+        default: return 0;
+        }
+    }
+
+    bool SetEntVarsInt(int index, hl::scripting::EntVarsFieldId field, int value) noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return false;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return false;
+        entvars_t& v = ent->v;
+        switch (field) {
+        case F::DeadFlag: v.deadflag = value; return true;
+        case F::Effects: v.effects = value; return true;
+        case F::Skin: v.skin = value; return true;
+        case F::Body: v.body = value; return true;
+        case F::Sequence: v.sequence = value; return true;
+        case F::GaitSequence: v.gaitsequence = value; return true;
+        case F::Solid: v.solid = value; return true;
+        case F::MoveType: v.movetype = value; return true;
+        case F::Flags: v.flags = value; return true;
+        case F::SpawnFlags: v.spawnflags = value; return true;
+        case F::WaterLevel: v.waterlevel = value; return true;
+        case F::WaterType: v.watertype = value; return true;
+        case F::RenderMode: v.rendermode = value; return true;
+        case F::RenderFx: v.renderfx = value; return true;
+        case F::ModelIndex: v.modelindex = value; return true;
+        case F::ViewModel: v.viewmodel = value; return true;
+        case F::WeaponModel: v.weaponmodel = value; return true;
+        case F::Weapons: v.weapons = value; return true;
+        case F::Button: v.button = value; return true;
+        case F::OldButtons: v.oldbuttons = value; return true;
+        case F::Impulse: v.impulse = value; return true;
+        case F::ColorMap: v.colormap = value; return true;
+        case F::Team: v.team = value; return true;
+        case F::LightLevel: v.light_level = value; return true;
+        case F::FixAngle: v.fixangle = value; return true;
+        case F::PlayerClass: v.playerclass = value; return true;
+        case F::WeaponAnim: v.weaponanim = value; return true;
+        case F::PushMsec: v.pushmsec = value; return true;
+        case F::BInDuck: v.bInDuck = value; return true;
+        case F::GroupInfo: v.groupinfo = value; return true;
+        case F::IUser1: v.iuser1 = value; return true;
+        case F::IUser2: v.iuser2 = value; return true;
+        case F::IUser3: v.iuser3 = value; return true;
+        case F::IUser4: v.iuser4 = value; return true;
+        default: return false;
+        }
+    }
+
+    std::string GetEntVarsString(int index, hl::scripting::EntVarsFieldId field) const override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return "";
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return "";
+        const entvars_t& v = ent->v;
+        string_t st = 0;
+        switch (field) {
+        case F::Classname: st = v.classname; break;
+        case F::Globalname: st = v.globalname; break;
+        case F::Targetname: st = v.targetname; break;
+        case F::Target: st = v.target; break;
+        case F::Netname: st = v.netname; break;
+        case F::Message: st = v.message; break;
+        case F::Model: st = v.model; break;
+        case F::Noise: st = v.noise; break;
+        case F::Noise1: st = v.noise1; break;
+        case F::Noise2: st = v.noise2; break;
+        case F::Noise3: st = v.noise3; break;
+        default: return "";
+        }
+        return st != 0 ? std::string(STRING(st)) : std::string();
+    }
+
+    bool SetEntVarsString(int index, hl::scripting::EntVarsFieldId field, const std::string& value) override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index) || g_engfuncs.pfnAllocString == nullptr) return false;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return false;
+        const string_t st = g_engfuncs.pfnAllocString(value.c_str());
+        entvars_t& v = ent->v;
+        switch (field) {
+        case F::Classname: v.classname = st; return true;
+        case F::Globalname: v.globalname = st; return true;
+        case F::Targetname: v.targetname = st; return true;
+        case F::Target: v.target = st; return true;
+        case F::Netname: v.netname = st; return true;
+        case F::Message: v.message = st; return true;
+        case F::Model: v.model = st; return true;
+        case F::Noise: v.noise = st; return true;
+        case F::Noise1: v.noise1 = st; return true;
+        case F::Noise2: v.noise2 = st; return true;
+        case F::Noise3: v.noise3 = st; return true;
+        default: return false;
+        }
+    }
+
+    hl::scripting::Vec3Value GetEntVarsVec(int index, hl::scripting::EntVarsFieldId field) const noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        hl::scripting::Vec3Value out{};
+        if (!IsEdictSlotLive(index)) return out;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return out;
+        const entvars_t& v = ent->v;
+        const vec3_t* src = nullptr;
+        switch (field) {
+        case F::Origin: src = &v.origin; break;
+        case F::OldOrigin: src = &v.oldorigin; break;
+        case F::Velocity: src = &v.velocity; break;
+        case F::BaseVelocity: src = &v.basevelocity; break;
+        case F::MoveDir: src = &v.movedir; break;
+        case F::Angles: src = &v.angles; break;
+        case F::AVelocity: src = &v.avelocity; break;
+        case F::PunchAngle: src = &v.punchangle; break;
+        case F::VAngle: src = &v.v_angle; break;
+        case F::AbsMin: src = &v.absmin; break;
+        case F::AbsMax: src = &v.absmax; break;
+        case F::Mins: src = &v.mins; break;
+        case F::Maxs: src = &v.maxs; break;
+        case F::Size: src = &v.size; break;
+        case F::ViewOfs: src = &v.view_ofs; break;
+        case F::RenderColor: src = &v.rendercolor; break;
+        case F::VUser1: src = &v.vuser1; break;
+        case F::VUser2: src = &v.vuser2; break;
+        case F::VUser3: src = &v.vuser3; break;
+        case F::VUser4: src = &v.vuser4; break;
+        default: return out;
+        }
+        out.x = src->x;
+        out.y = src->y;
+        out.z = src->z;
+        return out;
+    }
+
+    bool SetEntVarsVec(int index, hl::scripting::EntVarsFieldId field, const hl::scripting::Vec3Value& value) noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return false;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return false;
+        entvars_t& v = ent->v;
+        vec3_t* dst = nullptr;
+        switch (field) {
+        case F::Origin: dst = &v.origin; break;
+        case F::OldOrigin: dst = &v.oldorigin; break;
+        case F::Velocity: dst = &v.velocity; break;
+        case F::BaseVelocity: dst = &v.basevelocity; break;
+        case F::MoveDir: dst = &v.movedir; break;
+        case F::Angles: dst = &v.angles; break;
+        case F::AVelocity: dst = &v.avelocity; break;
+        case F::PunchAngle: dst = &v.punchangle; break;
+        case F::VAngle: dst = &v.v_angle; break;
+        case F::AbsMin: dst = &v.absmin; break;
+        case F::AbsMax: dst = &v.absmax; break;
+        case F::Mins: dst = &v.mins; break;
+        case F::Maxs: dst = &v.maxs; break;
+        case F::Size: dst = &v.size; break;
+        case F::ViewOfs: dst = &v.view_ofs; break;
+        case F::RenderColor: dst = &v.rendercolor; break;
+        case F::VUser1: dst = &v.vuser1; break;
+        case F::VUser2: dst = &v.vuser2; break;
+        case F::VUser3: dst = &v.vuser3; break;
+        case F::VUser4: dst = &v.vuser4; break;
+        default: return false;
+        }
+        dst->x = value.x;
+        dst->y = value.y;
+        dst->z = value.z;
+        return true;
+    }
+
+    int GetEntVarsEdict(int index, hl::scripting::EntVarsFieldId field) const noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index) || g_engfuncs.pfnIndexOfEdict == nullptr) return -1;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return -1;
+        const entvars_t& v = ent->v;
+        edict_t* target = nullptr;
+        switch (field) {
+        case F::Owner: target = v.owner; break;
+        case F::Enemy: target = v.enemy; break;
+        case F::AimEnt: target = v.aiment; break;
+        case F::GroundEntity: target = v.groundentity; break;
+        case F::Chain: target = v.chain; break;
+        case F::DmgInflictor: target = v.dmg_inflictor; break;
+        case F::EUser1: target = v.euser1; break;
+        case F::EUser2: target = v.euser2; break;
+        case F::EUser3: target = v.euser3; break;
+        case F::EUser4: target = v.euser4; break;
+        default: return -1;
+        }
+        return (target != nullptr && !target->free) ? g_engfuncs.pfnIndexOfEdict(target) : -1;
+    }
+
+    bool SetEntVarsEdict(int index, hl::scripting::EntVarsFieldId field, int targetIndex) noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index)) return false;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) return false;
+        edict_t* target = nullptr;
+        if (targetIndex >= 0 && IsEdictSlotLive(targetIndex)) {
+            target = g_engfuncs.pfnPEntityOfEntIndex(targetIndex);
+        }
+        entvars_t& v = ent->v;
+        switch (field) {
+        case F::Owner: v.owner = target; return true;
+        case F::Enemy: v.enemy = target; return true;
+        case F::AimEnt: v.aiment = target; return true;
+        case F::GroundEntity: v.groundentity = target; return true;
+        case F::Chain: v.chain = target; return true;
+        case F::DmgInflictor: v.dmg_inflictor = target; return true;
+        case F::EUser1: v.euser1 = target; return true;
+        case F::EUser2: v.euser2 = target; return true;
+        case F::EUser3: v.euser3 = target; return true;
+        case F::EUser4: v.euser4 = target; return true;
+        default: return false;
+        }
+    }
+
+    float GetGlobalFrametime() const noexcept override { return gpGlobals != nullptr ? gpGlobals->frametime : 0.0f; }
+    int GetGlobalMaxClients() const noexcept override { return gpGlobals != nullptr ? gpGlobals->maxClients : 0; }
+    float GetGlobalDeathmatch() const noexcept override { return gpGlobals != nullptr ? gpGlobals->deathmatch : 0.0f; }
+    float GetGlobalCoop() const noexcept override { return gpGlobals != nullptr ? gpGlobals->coop : 0.0f; }
+    float GetGlobalTeamplay() const noexcept override { return gpGlobals != nullptr ? gpGlobals->teamplay : 0.0f; }
+    hl::scripting::Vec3Value GetGlobalVForward() const noexcept override {
+        return gpGlobals != nullptr ? hl::scripting::Vec3Value{gpGlobals->v_forward.x, gpGlobals->v_forward.y, gpGlobals->v_forward.z} : hl::scripting::Vec3Value{};
+    }
+    hl::scripting::Vec3Value GetGlobalVRight() const noexcept override {
+        return gpGlobals != nullptr ? hl::scripting::Vec3Value{gpGlobals->v_right.x, gpGlobals->v_right.y, gpGlobals->v_right.z} : hl::scripting::Vec3Value{};
+    }
+    hl::scripting::Vec3Value GetGlobalVUp() const noexcept override {
+        return gpGlobals != nullptr ? hl::scripting::Vec3Value{gpGlobals->v_up.x, gpGlobals->v_up.y, gpGlobals->v_up.z} : hl::scripting::Vec3Value{};
+    }
+
+#ifdef HL_ENABLE_STAGE3_CODEGEN
+    int GetEntityFieldInt(int idx, int fieldId) const noexcept override { return hl::scripting::generated::HL_GetEntityFieldInt(idx, fieldId); }
+    bool SetEntityFieldInt(int idx, int fieldId, int v) noexcept override { return hl::scripting::generated::HL_SetEntityFieldInt(idx, fieldId, v); }
+    float GetEntityFieldFloat(int idx, int fieldId) const noexcept override { return hl::scripting::generated::HL_GetEntityFieldFloat(idx, fieldId); }
+    bool SetEntityFieldFloat(int idx, int fieldId, float v) noexcept override { return hl::scripting::generated::HL_SetEntityFieldFloat(idx, fieldId, v); }
+    bool GetEntityFieldBool(int idx, int fieldId) const noexcept override { return hl::scripting::generated::HL_GetEntityFieldBool(idx, fieldId); }
+    bool SetEntityFieldBool(int idx, int fieldId, bool v) noexcept override { return hl::scripting::generated::HL_SetEntityFieldBool(idx, fieldId, v); }
+    hl::scripting::Vec3Value GetEntityFieldVec(int idx, int fieldId) const noexcept override { return hl::scripting::generated::HL_GetEntityFieldVec(idx, fieldId); }
+    bool SetEntityFieldVec(int idx, int fieldId, const hl::scripting::Vec3Value& v) noexcept override { return hl::scripting::generated::HL_SetEntityFieldVec(idx, fieldId, v); }
+    std::string GetEntityFieldString(int idx, int fieldId) const override { return hl::scripting::generated::HL_GetEntityFieldString(idx, fieldId); }
+    bool SetEntityFieldString(int idx, int fieldId, const std::string& v) override { return hl::scripting::generated::HL_SetEntityFieldString(idx, fieldId, v); }
+    int GetEntityFieldEdict(int idx, int fieldId) const noexcept override { return hl::scripting::generated::HL_GetEntityFieldEdict(idx, fieldId); }
+    bool SetEntityFieldEdict(int idx, int fieldId, int t) noexcept override { return hl::scripting::generated::HL_SetEntityFieldEdict(idx, fieldId, t); }
+    int CallBaseTakeDamage(int idx, hl::scripting::BaseClassId bc, int inf, int atk, float dmg, int bits) override {
+        return hl::scripting::generated::HL_CallBaseTakeDamage(idx, bc, inf, atk, dmg, bits);
+    }
+    void CallBaseSpawn(int idx, hl::scripting::BaseClassId bc) override {
+        hl::scripting::generated::HL_CallBaseSpawn(idx, bc);
+    }
+    void CallBasePrecache(int idx, hl::scripting::BaseClassId bc) override {
+        hl::scripting::generated::HL_CallBasePrecache(idx, bc);
+    }
+    bool IsEntityOfClass(int idx, hl::scripting::BaseClassId cls) const noexcept override {
+        return hl::scripting::generated::HL_IsEntityOfClass(idx, cls);
+    }
+#endif
 };
 
 using TypedZombieTakeDamageOrigFn = int (*)(void*, entvars_s*, entvars_s*, float, int);

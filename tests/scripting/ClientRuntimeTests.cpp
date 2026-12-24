@@ -254,6 +254,39 @@ void MapInit() {
     Check(rt.Shutdown() == 0, "remaining_refs == 0 after security test");
 }
 
+void TestIncludeFallbackAndMetadata(const std::filesystem::path& dir) {
+    WriteFile(dir / "scripts/client/shared_helper.as", "int SharedValue() { return 321; }\n");
+    WriteFile(dir / "scripts/client/plugins.json", R"({"plugins":["meta_plugin.as"]})");
+    WriteFile(dir / "scripts/client/meta_plugin.as",
+        "[Hook(\"MapLoad\")]\n"
+        "void OnMetaMapLoad() { Client::ConsolePrint(\"meta_map_load\"); }\n"
+        "[Command(\"meta_ping\")]\n"
+        "void OnMetaPing() { Client::ConsolePrint(\"meta_ping_ok\"); }\n");
+    WriteFile(dir / "scripts/client/maps/c1a0.as",
+        "#include \"shared_helper.as\"\n"
+        "void MapInit() { Client::ConsolePrint(\"inc_val=\" + SharedValue()); }\n");
+
+    MockClientHost host;
+    host.gameDir = dir.string();
+    host.jitMode = 0;
+    ClientScriptRuntime rt;
+    rt.AttachHost(host);
+    std::string err;
+    Check(rt.EnsureInitialized(err), ("metadata client init failed: " + err).c_str());
+    rt.OnMapChanged("c1a0");
+    bool sawInclude = false;
+    bool sawHook = false;
+    for (const auto& l : host.logs) {
+        if (l == "inc_val=321") sawInclude = true;
+        if (l == "meta_map_load") sawHook = true;
+    }
+    Check(sawInclude, "ClientIncludeCallback fell back from maps/ to scripts/client/");
+    Check(sawHook, "client [Hook(\"MapLoad\")] fired");
+    Check(rt.ExecuteCommand("meta_ping", err), ("client [Command] failed: " + err).c_str());
+    Check(!host.logs.empty() && host.logs.back() == "meta_ping_ok", "client [Command] ran");
+    Check(rt.Shutdown() == 0, "remaining_refs == 0 after metadata test");
+}
+
 }
 
 int main() {
@@ -267,6 +300,7 @@ int main() {
     TestMapDefsAndReload(tmp / "maxperf", 2);
     TestTimeoutRecovery(tmp / "timeout");
     TestDeferredEnableAndSecurity(tmp / "security");
+    TestIncludeFallbackAndMetadata(tmp / "meta_fallback");
 
     std::filesystem::remove_all(tmp, ec);
     std::cout << "[PASS] client_runtime_tests\n";

@@ -6,7 +6,10 @@ set(HL_STAGE3_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
 set(HL_STAGE3_ZOMBIE_CPP "${HL_STAGE3_GEN_DIR}/dlls/zombie.cpp")
 set(HL_STAGE3_DISPATCH_H "${HL_STAGE3_GEN_DIR}/cpp/stage3_dispatch_gen.h")
 set(HL_STAGE3_DISPATCH_CPP "${HL_STAGE3_GEN_DIR}/cpp/stage3_dispatch_gen.cpp")
+set(HL_STAGE5_FIELDS_H "${HL_STAGE3_GEN_DIR}/cpp/stage5_fields_gen.h")
+set(HL_STAGE5_FIELDS_CPP "${HL_STAGE3_GEN_DIR}/cpp/stage5_fields_gen.cpp")
 set(HL_STAGE3_BASE_AS "${HL_STAGE3_GEN_DIR}/scripts/hl_generated_base.as")
+set(HL_STAGE5_EXTERN_AS "${HL_STAGE3_GEN_DIR}/scripts/hl_generated_extern.as")
 set(HL_STAGE3_METADATA "${HL_STAGE3_GEN_DIR}/metadata.json")
 set(HL_STAGE3_DEPFILE "${HL_STAGE3_GEN_DIR}/stage3_codegen.d")
 set(HL_STAGE3_ANALYSIS_CC "${HL_STAGE3_GEN_DIR}/analysis_compile_commands.json")
@@ -98,7 +101,10 @@ add_custom_command(
     "${HL_STAGE3_ZOMBIE_CPP}"
     "${HL_STAGE3_DISPATCH_H}"
     "${HL_STAGE3_DISPATCH_CPP}"
+    "${HL_STAGE5_FIELDS_H}"
+    "${HL_STAGE5_FIELDS_CPP}"
     "${HL_STAGE3_BASE_AS}"
+    "${HL_STAGE5_EXTERN_AS}"
     "${HL_STAGE3_METADATA}"
   COMMAND "${HL_STAGE3_PYTHON}" "${HL_STAGE3_TOOL}"
     --manifest "${HL_STAGE3_MANIFEST}"
@@ -125,7 +131,10 @@ add_custom_target(hl_stage3_codegen ALL
     "${HL_STAGE3_ZOMBIE_CPP}"
     "${HL_STAGE3_DISPATCH_H}"
     "${HL_STAGE3_DISPATCH_CPP}"
+    "${HL_STAGE5_FIELDS_H}"
+    "${HL_STAGE5_FIELDS_CPP}"
     "${HL_STAGE3_BASE_AS}"
+    "${HL_STAGE5_EXTERN_AS}"
     "${HL_STAGE3_METADATA}"
 )
 
@@ -171,6 +180,35 @@ if(HL_BUILD_CODEGEN_TESTS)
     )
     if(HL_SCRIPT_SANITIZERS)
       set_tests_properties(stage3_dispatch_tests PROPERTIES
+        ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
+      )
+    endif()
+
+    add_executable(stage5_metadata_api_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage5MetadataApiTests.cpp")
+    add_dependencies(stage5_metadata_api_tests hl_stage3_codegen)
+    target_compile_features(stage5_metadata_api_tests PRIVATE cxx_std_20)
+    target_link_libraries(stage5_metadata_api_tests PRIVATE hl_script_runtime)
+    target_include_directories(stage5_metadata_api_tests PRIVATE "${HL_STAGE3_GEN_DIR}/cpp")
+    set_target_properties(stage5_metadata_api_tests PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+    )
+    if(MSVC)
+      set_target_properties(stage5_metadata_api_tests PROPERTIES
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+      )
+    endif()
+    if(HL_SCRIPT_SANITIZERS)
+      target_compile_options(stage5_metadata_api_tests PRIVATE ${_hl_s3_san_flags})
+      target_link_options(stage5_metadata_api_tests PRIVATE ${_hl_s3_san_flags})
+    endif()
+    add_test(
+      NAME stage5_metadata_api_tests
+      COMMAND stage5_metadata_api_tests "${HL_STAGE3_GEN_DIR}/scripts" "${HL_STAGE3_METADATA}"
+    )
+    if(HL_SCRIPT_SANITIZERS)
+      set_tests_properties(stage5_metadata_api_tests PROPERTIES
         ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
       )
     endif()

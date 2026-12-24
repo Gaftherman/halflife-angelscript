@@ -8,9 +8,11 @@
 #include <scriptbuilder/scriptbuilder.h>
 
 #include "scripting/runtime/IGoldSrcHost.h"
+#include "scripting/runtime/ScriptBindings.h"
 #include "scripting/runtime/ScriptDispatchRegistry.h"
 #include "scripting/runtime/ScriptEntityRegistry.h"
 #include "scripting/runtime/ScriptJitManager.h"
+#include "scripting/runtime/ScriptMetadataBinder.h"
 
 namespace hl::scripting {
 
@@ -46,8 +48,11 @@ int IncludeCallbackTrampoline(const char* include, const char* from, CScriptBuil
         return asERROR;
     }
 
-    if (!ctx->generatedRoot.empty() && NormalizeSlashes(Trim(include)) == "hl_generated_base.as") {
-        return asSUCCESS;
+    if (!ctx->generatedRoot.empty()) {
+        const std::string incNorm = NormalizeSlashes(Trim(include));
+        if (incNorm == "hl_generated_base.as" || incNorm == "hl_generated_extern.as") {
+            return asSUCCESS;
+        }
     }
 
     std::string resolved;
@@ -100,6 +105,70 @@ bool ScriptModuleManager::Attach(
     m_entities = entityRegistry;
     m_jit = jitManager;
     return true;
+}
+
+bool ScriptModuleManager::LoadBaseModule(std::string& outError) {
+    outError.clear();
+    if (m_baseModuleLoaded) {
+        return true;
+    }
+    if (m_engine == nullptr || m_host == nullptr || m_pool == nullptr) {
+        outError = "ScriptModuleManager is not attached";
+        return false;
+    }
+    const std::string generatedDir = m_host->GetGeneratedScriptsDir();
+    if (generatedDir.empty()) {
+        return true;
+    }
+    const std::filesystem::path baseAs = std::filesystem::path(generatedDir) / "hl_generated_base.as";
+    std::error_code ec;
+    if (!std::filesystem::exists(baseAs, ec) || !std::filesystem::is_regular_file(baseAs, ec)) {
+        return true;
+    }
+
+    CScriptBuilder builder;
+    int rc = builder.StartNewModule(m_engine, "__hl_base");
+    if (rc < 0) {
+        outError = "StartNewModule failed for __hl_base (" + std::to_string(rc) + ")";
+        return false;
+    }
+    asIScriptModule* mod = m_engine->GetModule("__hl_base", asGM_ONLY_IF_EXISTS);
+    if (mod == nullptr) {
+        outError = "__hl_base module missing after StartNewModule";
+        return false;
+    }
+    mod->SetAccessMask(kAccessUser | kAccessInternal);
+
+    rc = builder.AddSectionFromFile(baseAs.string().c_str());
+    if (rc < 0) {
+        m_pool->DiscardModuleBounded("__hl_base");
+        outError = "AddSectionFromFile failed for hl_generated_base.as (" + std::to_string(rc) + ")";
+        return false;
+    }
+    rc = builder.BuildModule();
+    if (rc < 0) {
+        m_pool->DiscardModuleBounded("__hl_base");
+        outError = "BuildModule failed for __hl_base (" + std::to_string(rc) + ")";
+        return false;
+    }
+    m_baseModuleLoaded = true;
+    return true;
+}
+
+void ScriptModuleManager::UnloadBaseModule() {
+    if (!m_baseModuleLoaded) {
+        return;
+    }
+    m_baseModuleLoaded = false;
+    if (m_pool != nullptr) {
+        m_pool->DiscardModuleBounded("__hl_base");
+    } else if (m_engine != nullptr) {
+        m_engine->DiscardModule("__hl_base");
+    }
+}
+
+bool ScriptModuleManager::HasBaseModule() const noexcept {
+    return m_baseModuleLoaded;
 }
 
 std::vector<std::string> ScriptModuleManager::ReadPluginManifest(const std::string& gameDir) const {
@@ -493,14 +562,19 @@ bool ScriptModuleManager::LoadModuleInternal(
         return failAndRollback("StartNewModule failed for " + logicalName + " (" + std::to_string(rc) + ")");
     }
 
-    if (!generatedDir.empty()) {
-        const std::filesystem::path baseAs = std::filesystem::path(generatedDir) / "hl_generated_base.as";
-        std::error_code baseEc;
-        if (std::filesystem::exists(baseAs, baseEc) && std::filesystem::is_regular_file(baseAs, baseEc)) {
-            rc = builder.AddSectionFromFile(baseAs.string().c_str());
-            if (rc < 0) {
-                return failAndRollback("AddSectionFromFile failed for hl_generated_base.as (" + std::to_string(rc) + ")");
-            }
+    if (asIScriptModule* newMod = m_engine->GetModule(asModName.c_str(), asGM_ONLY_IF_EXISTS)) {
+        newMod->SetAccessMask(kAccessUser);
+    }
+
+    if (m_baseModuleLoaded && !generatedDir.empty()) {
+        const std::filesystem::path externAs = std::filesystem::path(generatedDir) / "hl_generated_extern.as";
+        std::error_code extEc;
+        if (!std::filesystem::exists(externAs, extEc) || !std::filesystem::is_regular_file(externAs, extEc)) {
+            return failAndRollback("Missing hl_generated_extern.as required for __hl_base");
+        }
+        rc = builder.AddSectionFromFile(externAs.string().c_str());
+        if (rc < 0) {
+            return failAndRollback("AddSectionFromFile failed for hl_generated_extern.as (" + std::to_string(rc) + ")");
         }
     }
 
@@ -519,6 +593,12 @@ bool ScriptModuleManager::LoadModuleInternal(
         return failAndRollback("Module missing after build: " + logicalName);
     }
     FindById(moduleId)->asModule = mod;
+
+    std::string metaErr;
+    if (!ScriptMetadataBinder::BindModule(
+            moduleId, logicalName, *m_engine, *mod, builder, *m_registry, m_dispatch, m_entities, metaErr)) {
+        return failAndRollback(metaErr);
+    }
 
     if (m_jit != nullptr && m_jit->IsAttached()) {
         const bool safeName = !logicalName.empty() &&

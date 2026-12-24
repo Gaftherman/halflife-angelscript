@@ -278,7 +278,7 @@ void TestTransactionalLoadAndReload(const std::filesystem::path& workDir) {
     WriteTextFile(workDir / "scripts" / "plugins.cfg", "");
     WriteTextFile(workDir / "scripts" / "plugins" / "mutator.as", R"(
 void PluginInit() {
-    EntityHandle h = Server::CreateEntity("info_target");
+    EHANDLE h = Server::CreateEntity("info_target");
     Log::Info("create_in_load_empty=" + (h.IsEmpty() ? "1" : "0"));
     Commands::Register("tx_cmd", CommandScope::ClientAllowed, @OnTx);
     Hooks::Register(HookType::StartFrame, @OnTick);
@@ -568,7 +568,7 @@ void PluginInit() {
     Commands::Register("test_depth", CommandScope::ServerOnly, @CmdDepth);
     Commands::Register("test_shared", CommandScope::ServerOnly, @CmdShared);
 }
-void OnSpawn(EntityHandle h) {
+void OnSpawn(EHANDLE h) {
     g_depth++;
     if (g_depth > g_maxSeen) {
         g_maxSeen = g_depth;

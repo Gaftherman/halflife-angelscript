@@ -6,6 +6,7 @@
 #include <scriptbuilder/scriptbuilder.h>
 
 #include "scripting/runtime/IGoldSrcHost.h"
+#include "scripting/runtime/ScriptBindings.h"
 #include "scripting/runtime/ScriptJitManager.h"
 #include "scripting/runtime/ScriptRuntime.h"
 
@@ -110,11 +111,14 @@ int main(int argc, char** argv) {
         rt.Shutdown();
         return 1;
     }
-    if (!genDir.empty()) {
-        const std::filesystem::path baseAs = std::filesystem::path(genDir) / "hl_generated_base.as";
-        if (std::filesystem::exists(baseAs)) {
-            if (builder.AddSectionFromFile(baseAs.string().c_str()) < 0) {
-                std::cerr << "Failed to add hl_generated_base.as\n";
+    if (asIScriptModule* aotMod = rt.GetEngine().Ref().GetModule("aot_export", asGM_ONLY_IF_EXISTS)) {
+        aotMod->SetAccessMask(hl::scripting::kAccessUser);
+    }
+    if (!genDir.empty() && rt.GetModuleManager().HasBaseModule()) {
+        const std::filesystem::path externAs = std::filesystem::path(genDir) / "hl_generated_extern.as";
+        if (std::filesystem::exists(externAs)) {
+            if (builder.AddSectionFromFile(externAs.string().c_str()) < 0) {
+                std::cerr << "Failed to add hl_generated_extern.as\n";
                 rt.GetContextPool().DiscardModuleBounded("aot_export");
                 rt.Shutdown();
                 return 1;

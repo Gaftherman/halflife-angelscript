@@ -266,6 +266,7 @@ def main() -> int:
     parser.add_argument("--source", type=Path, help="Source mod directory containing mod.json")
     parser.add_argument("--server-bin", type=Path, help="Server binary (hl.dll or hl.so)")
     parser.add_argument("--client-bin", type=Path, help="Client binary (client.dll or client.so)")
+    parser.add_argument("--generated-scripts", type=Path, help="Directory containing hl_generated_base.as and hl_generated_extern.as")
     parser.add_argument("--out", type=Path, help="Output archive (.zip or .tar.gz)")
     parser.add_argument("--install", type=Path, help="Install directory")
     parser.add_argument("--backup", type=Path, help="Backup directory for install/rollback")
@@ -298,6 +299,12 @@ def main() -> int:
         extras.append((args.server_bin, f"dlls/{args.server_bin.name}"))
     if args.client_bin:
         extras.append((args.client_bin, f"cl_dlls/{args.client_bin.name}"))
+    if args.generated_scripts:
+        for fname in ("hl_generated_base.as", "hl_generated_extern.as"):
+            src = args.generated_scripts / fname
+            if not src.is_file():
+                raise ValueError(f"Missing generated script: {src}")
+            extras.append((src, f"scripts/{fname}"))
     items = collect_files(args.source, extras, blocked_exts)
     install_manifest = build_manifest(mod_meta, items)
 

@@ -44,7 +44,7 @@ void CmdSelfUnload(const string &in cmd, int client) {
 }
 
 void CmdHandle(const string &in cmd, int client) {
-    EntityHandle h = Server::CreateEntity("info_target");
+    EHANDLE h = Server::CreateEntity("info_target");
     if (h.IsEmpty()) {
         Log::Info("[stage2_probe] handle_create=failed");
         return;

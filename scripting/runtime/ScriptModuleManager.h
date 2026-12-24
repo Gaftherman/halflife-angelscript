@@ -51,6 +51,10 @@ public:
         ScriptEntityRegistry* entityRegistry = nullptr,
         ScriptJitManager* jitManager = nullptr);
 
+    bool LoadBaseModule(std::string& outError);
+    void UnloadBaseModule();
+    bool HasBaseModule() const noexcept;
+
     std::vector<std::string> ReadPluginManifest(const std::string& gameDir) const;
 
     bool LoadPlugin(const std::string& relativePath, std::string& outError);
@@ -106,6 +110,7 @@ private:
     ScriptJitManager* m_jit = nullptr;
     std::uint64_t m_nextModuleId = 1;
     std::string m_currentMapName;
+    bool m_baseModuleLoaded = false;
     std::vector<ModuleRecord> m_modules;
     std::vector<std::uint64_t> m_pendingUnloads;
 };

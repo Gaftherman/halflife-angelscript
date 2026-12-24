@@ -66,7 +66,10 @@ def main() -> int:
             "dlls/zombie.cpp",
             "cpp/stage3_dispatch_gen.h",
             "cpp/stage3_dispatch_gen.cpp",
+            "cpp/stage5_fields_gen.h",
+            "cpp/stage5_fields_gen.cpp",
             "scripts/hl_generated_base.as",
+            "scripts/hl_generated_extern.as",
             "metadata.json",
         ):
             p1 = out1 / rel
@@ -87,6 +90,17 @@ def main() -> int:
             return 1
         if "\\" in meta["hook"]["source_file"]:
             print("[3C] FAIL non-POSIX path in metadata.json", file=sys.stderr)
+            return 1
+        if meta["schema_version"] != 2:
+            print(f"[3C] FAIL expected schema_version=2, got {meta['schema_version']}", file=sys.stderr)
+            return 1
+        field_ids = {f["id"] for f in meta.get("fields", [])}
+        if "CBaseMonster_m_afConditions" not in field_ids or "CZombie_m_flNextFlinch" not in field_ids:
+            print("[3C] FAIL missing required private/subclass fields in metadata.json", file=sys.stderr)
+            return 1
+        priv_entries = [f for f in meta["fields"] if f["id"] == "CBaseMonster_m_afConditions"]
+        if not priv_entries or priv_entries[0]["access"] != "private":
+            print("[3C] FAIL CBaseMonster::m_afConditions access specifier is not private", file=sys.stderr)
             return 1
         print("[3C] clean-determinism-and-depfile: PASS")
 

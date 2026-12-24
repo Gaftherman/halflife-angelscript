@@ -260,3 +260,11 @@ Stage 4 adds `cmake/Stage4Jit.cmake`, `cmake/Stage4Client.cmake`, `cmake/patches
   - Server: `hl_as_jit_mode` (`0`=interp, `1`=safe+fast default, `2`=max-perf), `as_jit_status`, `as_profile [reset]`.
   - Client: `cl_as_enable` (`0` default), `cl_as_jit_mode` (`1` default), `cl_as_budget_ms` (`5`), `cl_as_budget_steps` (`100000`), `cl_as_status`, `cl_as_reload`, `cl_as_defs`, `cl_as_profile [reset]`.
 - **GitHub Actions CI:** `.github/workflows/hl1-stage4.yml` runs `stage4-win32-server-client-aot`, `stage4-linux-x86-server-client-aot`, and `stage4-linux-x64-jit-sanitizers`.
+
+## Stage 5. Codegen v2, `hl_generated_extern.as`, and Unified Metadata
+
+Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` deterministic outputs per build: `dlls/zombie.cpp`, `cpp/stage3_dispatch_gen.{h,cpp}`, `cpp/stage5_fields_gen.{h,cpp}`, `scripts/hl_generated_base.as`, and `scripts/hl_generated_extern.as` (plus `metadata.json` and `stage3_codegen.d`).
+
+- **HLDS deployment:** Copy both `hl_generated_base.as` and `hl_generated_extern.as` alongside `plugins.cfg` into `<mod>/scripts/`. `tools/package_mod.py` supports `--generated-scripts <dir>` to stage both files automatically.
+- **Additional CTest:** `HL_BUILD_CODEGEN_TESTS=ON` registers `stage5_metadata_api_tests` (linking `hl_script_runtime`), covering metadata parsing, `[Name]` fallback/collision rollback, free-function `[Override]` rejection, `[Priority]` chaining, `AccessMask` enforcement, `private` `CBaseMonster::m_afConditions`, `CZombie::m_flNextFlinch`, `gpGlobals.time`, and MIR JIT Modes `0/1/2`.
+- **Client runtime:** `client_runtime_tests` additionally covers `ClientIncludeCallback` fallback from `scripts/client/maps/` to `scripts/client/` and client `[Hook]`/`[Command]` metadata.

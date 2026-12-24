@@ -87,6 +87,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing hl.dll" }
           Copy-Item -LiteralPath $dllPath -Destination (Join-Path $outDir "hl.dll")
           Copy-Item -LiteralPath (Join-Path $buildDir "generated\scripts\hl_generated_base.as") -Destination (Join-Path $outDir "hl_generated_base.as")
+          Copy-Item -LiteralPath (Join-Path $buildDir "generated\scripts\hl_generated_extern.as") -Destination (Join-Path $outDir "hl_generated_extern.as")
           Copy-Item -LiteralPath (Join-Path $buildDir "generated\metadata.json") -Destination (Join-Path $outDir "metadata.json")
 
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
@@ -165,6 +166,7 @@ jobs:
               ctest --test-dir /tmp/build-s3-x86 --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
               cp /tmp/build-s3-x86/hl.so /out/hl.so
               cp /tmp/build-s3-x86/generated/scripts/hl_generated_base.as /out/hl_generated_base.as
+              cp /tmp/build-s3-x86/generated/scripts/hl_generated_extern.as /out/hl_generated_extern.as
               cp /tmp/build-s3-x86/generated/metadata.json /out/metadata.json
               file /out/hl.so > /out/hl.so.file.txt
               readelf -h /out/hl.so > /out/hl.so.headers.txt
@@ -236,10 +238,11 @@ jobs:
               cmake --build /tmp/build-s3-san --parallel 2>&1 | tee /out/cmake-build.log
               ctest --test-dir /tmp/build-s3-san --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
               cp /tmp/build-s3-san/tests/scripting/stage3_dispatch_tests /out/stage3_dispatch_tests
+              cp /tmp/build-s3-san/tests/scripting/stage5_metadata_api_tests /out/stage5_metadata_api_tests
               cp /tmp/build-s3-san/tests/scripting/script_runtime_tests /out/script_runtime_tests
               cp /tmp/build-s3-san/tests/scripting/script_smoke /out/script_smoke
               cp /tmp/build-s3-san/tests/test_feature/test_feature /out/test_feature
-              (cd /out && sha256sum stage3_dispatch_tests script_runtime_tests script_smoke test_feature > hashes.sha256)
+              (cd /out && sha256sum stage3_dispatch_tests stage5_metadata_api_tests script_runtime_tests script_smoke test_feature > hashes.sha256)
             '
 
       - name: Upload Stage 3 Linux x64 sanitizer artifact

@@ -1,10 +1,15 @@
 int g_zombieHits = 0;
 
-void PluginInit() {
-    Log::Info("example_zombie_pilot loaded (calls=" + g_zombieHits + ")");
+[Hook("ServerActivate")]
+void OnServerReady() {
+    Log::Info("example_zombie_pilot active (hits=" + g_zombieHits + ")");
 }
 
-void OnZombieHit(float damage) {
-    g_zombieHits++;
-    Log::Info("zombie hit #" + g_zombieHits + " dmg=" + damage);
+[Override("CZombie")]
+class ExampleZombiePilot : CZombie {
+    [Override("CZombie::TakeDamage")]
+    int TakeDamage(entvars_t@ pevInflictor, entvars_t@ pevAttacker, float flDamage, int bitsDamageType) override {
+        g_zombieHits++;
+        return CZombie::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+    }
 }

@@ -6,9 +6,11 @@
 
 #include "scripting/ScriptEngine.h"
 #include "scripting/runtime/EntityHandle.h"
+#include "scripting/runtime/IGoldSrcHost.h"
 #include "scripting/runtime/ScriptContextPool.h"
 #include "scripting/runtime/ScriptDispatchRegistry.h"
 #include "scripting/runtime/ScriptEntityRegistry.h"
+#include "scripting/runtime/ScriptEntVars.h"
 #include "scripting/runtime/ScriptHookRegistry.h"
 #include "scripting/runtime/ScriptJitManager.h"
 #include "scripting/runtime/ScriptModuleManager.h"
@@ -65,8 +67,13 @@ public:
     bool RegisterScriptCommand(const std::string& name, CommandScope scope, asIScriptFunction* func);
     bool UnregisterScriptCommand(const std::string& name);
 
-    bool RegisterZombieTakeDamage(asIScriptFunction* func);
-    bool UnregisterZombieTakeDamage();
+    int CallBaseTakeDamage(
+        int edictIndex,
+        BaseClassId baseClass,
+        int inflictorIndex,
+        int attackerIndex,
+        float damage,
+        int bitsDamageType);
     int DispatchZombieTakeDamage(
         int edictIndex,
         int inflictorIndex,
@@ -78,9 +85,10 @@ public:
         void* inflictorPtr,
         void* attackerPtr);
 
-    bool RegisterEntityFactory(const std::string& name, EntityFactoryKind kind, asIScriptFunction* func);
-    asIScriptObject* CreateEntityInstance(const std::string& name, EntityFactoryKind kind, EntityHandle handle);
+    asIScriptObject* CreateEntityInstance(const std::string& classname, EntityHandle handle);
+    bool ApplyEntityKeyValue(EntityHandle handle, const std::string& key, const std::string& value, std::string& outError);
     bool ReleaseEntityInstance(EntityHandle handle) noexcept;
+    ScriptGlobalVars* GetGlobalVars() noexcept;
 
     EntityHandle MakeEntityHandle(int edictIndex) const noexcept;
     int ResolveEntityHandle(const EntityHandle& handle) const noexcept;
@@ -127,6 +135,7 @@ private:
     ScriptHookRegistry m_hooks;
     ScriptDispatchRegistry m_dispatch;
     ScriptEntityRegistry m_entities;
+    ScriptGlobalVars m_globalVars;
     ScriptJitManager m_jit;
     ScriptModuleManager m_modules;
 

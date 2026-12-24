@@ -1,65 +1,20 @@
 #include "scripting/runtime/ScriptBindings.h"
 
-#include <type_traits>
-
-#include <asbind20/asbind.hpp>
+#include <cmath>
+#include <cstring>
+#include <string>
 
 #include "scripting/runtime/EntityHandle.h"
 #include "scripting/runtime/IGoldSrcHost.h"
 #include "scripting/runtime/ScriptDispatchRegistry.h"
 #include "scripting/runtime/ScriptEntityRegistry.h"
+#include "scripting/runtime/ScriptEntVars.h"
 #include "scripting/runtime/ScriptHookRegistry.h"
 #include "scripting/runtime/ScriptRuntime.h"
 
 namespace hl::scripting {
 
 namespace {
-
-static_assert(std::is_trivially_copyable_v<Vec3Value>, "Vec3Value must be trivially copyable");
-static_assert(std::is_trivially_copyable_v<EntityHandle>, "EntityHandle must be trivially copyable");
-
-struct BindState {
-    bool failed = false;
-    int code = asSUCCESS;
-    std::string detail;
-};
-
-BindState* g_bindState = nullptr;
-
-struct StrictListener {
-    static void Record(const char* kind, int id) noexcept {
-        if (id < 0 && g_bindState != nullptr && !g_bindState->failed) {
-            g_bindState->failed = true;
-            g_bindState->code = id;
-            try {
-                g_bindState->detail = std::string(kind) + " registration failed with code " + std::to_string(id);
-            } catch (...) {
-            }
-        }
-    }
-
-    template <typename G>
-    void on_function(G&&, int id) const noexcept { Record("function", id); }
-    template <typename G>
-    void on_global_property(G&&, int id) const noexcept { Record("global_property", id); }
-    template <typename G>
-    void on_funcdef(G&&, int id) const noexcept { Record("funcdef", id); }
-    template <typename G>
-    void on_typedef(G&&, int id) const noexcept { Record("typedef", id); }
-    template <typename G>
-    void on_method(G&&, int id) const noexcept { Record("method", id); }
-    template <typename G>
-    void on_enum(G&&, int id) const noexcept { Record("enum", id); }
-    template <typename G>
-    void on_class(G&&, int id) const noexcept { Record("class", id); }
-    template <typename G>
-    void on_interface(G&&, int id) const noexcept { Record("interface", id); }
-    template <typename G>
-    void on_enum_value(G&&, int id) const noexcept { Record("enum_value", id); }
-};
-
-template <typename T>
-using RuntimeValueClass = asbind20::basic_value_class<T, false, false, StrictListener>;
 
 ScriptRuntime* GetActiveRuntime() noexcept {
     asIScriptContext* ctx = asGetActiveContext();
@@ -73,42 +28,42 @@ ScriptRuntime* GetActiveRuntime() noexcept {
     return static_cast<ScriptRuntime*>(engine->GetUserData(kScriptRuntimeUserDataId));
 }
 
-void ConstructVec3Default(Vec3Value* self) {
-    new (self) Vec3Value{};
+int CheckRc(int rc, const char* context, std::string& outError) {
+    if (rc < 0) {
+        outError = std::string(context) + " failed with code " + std::to_string(rc);
+    }
+    return rc;
 }
 
-void ConstructVec3XYZ(float x, float y, float z, Vec3Value* self) {
-    new (self) Vec3Value{x, y, z};
-}
+struct ScopedNamespace {
+    asIScriptEngine& engine;
+    explicit ScopedNamespace(asIScriptEngine& e, const char* ns) : engine(e) {
+        engine.SetDefaultNamespace(ns);
+    }
+    ~ScopedNamespace() {
+        engine.SetDefaultNamespace("");
+    }
+};
 
-void ConstructEntityHandleDefault(EntityHandle* self) {
-    new (self) EntityHandle{};
-}
-
-bool EntityHandleEquals(const EntityHandle* self, const EntityHandle& other) {
-    return *self == other;
-}
-
-bool EntityHandleIsEmpty(const EntityHandle* self) {
-    return self->IsEmpty();
-}
+struct ScopedAccessMask {
+    asIScriptEngine& engine;
+    asDWORD prev;
+    ScopedAccessMask(asIScriptEngine& e, asDWORD mask) : engine(e), prev(e.SetDefaultAccessMask(mask)) {}
+    ~ScopedAccessMask() {
+        engine.SetDefaultAccessMask(prev);
+    }
+};
 
 void LogInfoFn(const std::string& msg) {
-    if (ScriptRuntime* rt = GetActiveRuntime()) {
-        rt->GetHost().LogInfo(msg);
-    }
+    if (ScriptRuntime* rt = GetActiveRuntime()) rt->GetHost().LogInfo(msg);
 }
 
 void LogWarningFn(const std::string& msg) {
-    if (ScriptRuntime* rt = GetActiveRuntime()) {
-        rt->GetHost().LogWarning(msg);
-    }
+    if (ScriptRuntime* rt = GetActiveRuntime()) rt->GetHost().LogWarning(msg);
 }
 
 void LogErrorFn(const std::string& msg) {
-    if (ScriptRuntime* rt = GetActiveRuntime()) {
-        rt->GetHost().LogError(msg);
-    }
+    if (ScriptRuntime* rt = GetActiveRuntime()) rt->GetHost().LogError(msg);
 }
 
 bool IsSimpleHookType(HookType type) noexcept {
@@ -118,108 +73,70 @@ bool IsSimpleHookType(HookType type) noexcept {
         type == HookType::ServerDeactivate;
 }
 
-bool IsEntityHookType(HookType type) noexcept {
-    return type == HookType::EntitySpawn;
-}
-
-bool IsClientHookType(HookType type) noexcept {
-    return type == HookType::ClientConnect ||
-        type == HookType::ClientPutInServer ||
-        type == HookType::ClientDisconnect;
-}
-
 bool HooksRegisterSimple(HookType type, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
     if (IsSimpleHookType(type)) {
-        if (ScriptRuntime* rt = GetActiveRuntime()) {
-            ok = rt->RegisterScriptHook(type, cb);
-        }
+        if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->RegisterScriptHook(type, cb);
     }
     cb->Release();
     return ok;
 }
 
 bool HooksUnregisterSimple(HookType type, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
     if (IsSimpleHookType(type)) {
-        if (ScriptRuntime* rt = GetActiveRuntime()) {
-            ok = rt->UnregisterScriptHook(type, cb);
-        }
+        if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->UnregisterScriptHook(type, cb);
     }
     cb->Release();
     return ok;
 }
 
 bool HooksRegisterEntity(HookType type, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
-    if (IsEntityHookType(type)) {
-        if (ScriptRuntime* rt = GetActiveRuntime()) {
-            ok = rt->RegisterScriptHook(type, cb);
-        }
+    if (type == HookType::EntitySpawn) {
+        if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->RegisterScriptHook(type, cb);
     }
     cb->Release();
     return ok;
 }
 
 bool HooksUnregisterEntity(HookType type, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
-    if (IsEntityHookType(type)) {
-        if (ScriptRuntime* rt = GetActiveRuntime()) {
-            ok = rt->UnregisterScriptHook(type, cb);
-        }
+    if (type == HookType::EntitySpawn) {
+        if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->UnregisterScriptHook(type, cb);
     }
     cb->Release();
     return ok;
 }
 
 bool HooksRegisterClient(HookType type, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
-    if (IsClientHookType(type)) {
-        if (ScriptRuntime* rt = GetActiveRuntime()) {
-            ok = rt->RegisterScriptHook(type, cb);
-        }
+    if (type == HookType::ClientConnect || type == HookType::ClientPutInServer || type == HookType::ClientDisconnect) {
+        if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->RegisterScriptHook(type, cb);
     }
     cb->Release();
     return ok;
 }
 
 bool HooksUnregisterClient(HookType type, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
-    if (IsClientHookType(type)) {
-        if (ScriptRuntime* rt = GetActiveRuntime()) {
-            ok = rt->UnregisterScriptHook(type, cb);
-        }
+    if (type == HookType::ClientConnect || type == HookType::ClientPutInServer || type == HookType::ClientDisconnect) {
+        if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->UnregisterScriptHook(type, cb);
     }
     cb->Release();
     return ok;
 }
 
 bool CommandsRegister(const std::string& name, CommandScope scope, asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
-    }
+    if (cb == nullptr) return false;
     bool ok = false;
-    if (ScriptRuntime* rt = GetActiveRuntime()) {
-        ok = rt->RegisterScriptCommand(name, scope, cb);
-    }
+    if (ScriptRuntime* rt = GetActiveRuntime()) ok = rt->RegisterScriptCommand(name, scope, cb);
     cb->Release();
     return ok;
 }
@@ -231,22 +148,14 @@ bool CommandsUnregister(const std::string& name) {
 
 bool ModulesRequestSelfUnload() {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) {
-        return false;
-    }
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return false;
     const std::uint64_t currentId = rt->GetContextPool().GetCurrentModuleId();
-    if (currentId == 0) {
-        return false;
-    }
-    return rt->GetModuleManager().RequestUnloadById(currentId);
+    return currentId != 0 && rt->GetModuleManager().RequestUnloadById(currentId);
 }
 
 std::string ModulesGetCurrentName() {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return "";
-    }
-    return rt->GetModuleManager().GetModuleName(rt->GetContextPool().GetCurrentModuleId());
+    return rt != nullptr ? rt->GetModuleManager().GetModuleName(rt->GetContextPool().GetCurrentModuleId()) : "";
 }
 
 std::string ServerGetMapName() {
@@ -274,9 +183,17 @@ bool ServerIsLoading() {
     return rt != nullptr ? rt->GetContextPool().IsCurrentModuleLoading() : false;
 }
 
-bool ServerIsHandleValid(const EntityHandle& handle) {
+EntityHandle UnpackHandle(const void* raw) noexcept {
+    EntityHandle h{};
+    if (raw != nullptr) {
+        std::memcpy(&h, raw, sizeof(h));
+    }
+    return h;
+}
+
+bool ServerIsHandleValid(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    return rt != nullptr ? rt->IsHandleValid(handle) : false;
+    return rt != nullptr ? rt->IsHandleValid(UnpackHandle(rawHandle)) : false;
 }
 
 EntityHandle ServerGetEntityHandle(int edictIndex) {
@@ -284,233 +201,138 @@ EntityHandle ServerGetEntityHandle(int edictIndex) {
     return rt != nullptr ? rt->MakeEntityHandle(edictIndex) : EntityHandle::Invalid();
 }
 
-EntityHandle ServerFindEntityByClassname(const EntityHandle& start, const std::string& classname) {
+EntityHandle ServerFindEntityByClassname(const void* rawStart, const std::string& classname) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return EntityHandle::Invalid();
-    }
+    if (rt == nullptr) return EntityHandle::Invalid();
+    const EntityHandle start = UnpackHandle(rawStart);
     int startIndex = -1;
     if (!start.IsEmpty()) {
         startIndex = rt->ResolveEntityHandle(start);
-        if (startIndex < 0) {
-            return EntityHandle::Invalid();
-        }
+        if (startIndex < 0) return EntityHandle::Invalid();
     }
     const int found = rt->GetHost().FindEntityByClassname(startIndex, classname);
     return found >= 0 ? rt->MakeEntityHandle(found) : EntityHandle::Invalid();
 }
 
-std::string ServerGetEntityClassname(const EntityHandle& handle) {
+std::string ServerGetEntityClassname(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return "";
-    }
-    const int index = rt->ResolveEntityHandle(handle);
+    if (rt == nullptr) return "";
+    const int index = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
     return index >= 0 ? rt->GetHost().GetEntityClassname(index) : "";
 }
 
-std::string ServerGetEntityTargetname(const EntityHandle& handle) {
+std::string ServerGetEntityTargetname(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return "";
-    }
-    const int index = rt->ResolveEntityHandle(handle);
+    if (rt == nullptr) return "";
+    const int index = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
     return index >= 0 ? rt->GetHost().GetEntityTargetname(index) : "";
 }
 
-Vec3Value ServerGetEntityOrigin(const EntityHandle& handle) {
+Vec3Value ServerGetEntityOrigin(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return Vec3Value{};
-    }
-    const int index = rt->ResolveEntityHandle(handle);
+    if (rt == nullptr) return Vec3Value{};
+    const int index = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
     return index >= 0 ? rt->GetHost().GetEntityOrigin(index) : Vec3Value{};
 }
 
-float ServerGetEntityHealth(const EntityHandle& handle) {
+float ServerGetEntityHealth(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return 0.0f;
-    }
-    const int index = rt->ResolveEntityHandle(handle);
+    if (rt == nullptr) return 0.0f;
+    const int index = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
     return index >= 0 ? rt->GetHost().GetEntityHealth(index) : 0.0f;
 }
 
 bool RejectMutationDuringLoad(ScriptRuntime& rt, const char* opName) {
-    if (!rt.GetContextPool().IsCurrentModuleLoading()) {
-        return false;
-    }
+    if (!rt.GetContextPool().IsCurrentModuleLoading()) return false;
     rt.GetHost().LogWarning(std::string("[hl_as][load-guard] Blocked mutating host call during module load: ") + opName);
     return true;
 }
 
 EntityHandle ServerCreateEntity(const std::string& classname) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::CreateEntity")) {
-        return EntityHandle::Invalid();
-    }
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::CreateEntity")) return EntityHandle::Invalid();
     const int index = rt->GetHost().CreateNamedEntity(classname);
     return index >= 0 ? rt->MakeEntityHandle(index) : EntityHandle::Invalid();
 }
 
-bool ServerRemoveEntity(const EntityHandle& handle) {
+bool ServerRemoveEntity(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::RemoveEntity")) {
-        return false;
-    }
-    const int index = rt->ResolveEntityHandle(handle);
-    if (index < 0) {
-        return false;
-    }
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::RemoveEntity")) return false;
+    const int index = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (index < 0) return false;
     const bool ok = rt->GetHost().RemoveEntity(index);
-    if (ok) {
-        rt->OnEntityFreed(index);
-    }
+    if (ok) rt->OnEntityFreed(index);
     return ok;
 }
 
-bool ServerSetEntityHealth(const EntityHandle& handle, float health) {
+bool ServerSetEntityHealth(const void* rawHandle, float health) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::SetEntityHealth")) {
-        return false;
-    }
-    const int index = rt->ResolveEntityHandle(handle);
-    if (index < 0) {
-        return false;
-    }
-    return rt->GetHost().SetEntityHealth(index, health);
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::SetEntityHealth")) return false;
+    const int index = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return index >= 0 && rt->GetHost().SetEntityHealth(index, health);
 }
 
 void ServerClientPrint(int clientIndex, const std::string& message) {
     ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::ClientPrint")) {
-        return;
-    }
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "Server::ClientPrint")) return;
     rt->GetHost().ClientPrint(clientIndex, message);
 }
 
-bool DispatchRegisterZombieTakeDamage(asIScriptFunction* cb) {
-    if (cb == nullptr) {
-        return false;
+ScriptEntVars* ServerGetEntVars(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const EntityHandle handle = UnpackHandle(rawHandle);
+    if (rt == nullptr || !rt->IsHandleValid(handle)) return nullptr;
+    return new ScriptEntVars(rt, handle);
+}
+
+bool DispatchExists(const std::string& name) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr && rt->GetDispatchRegistry().Exists(name);
+}
+
+bool DispatchSetEnabled(const std::string& name, bool enabled) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr && rt->GetDispatchRegistry().SetEnabled(name, enabled);
+}
+
+bool DispatchUnregister(const std::string& name) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr && rt->GetDispatchRegistry().Unregister(name);
+}
+
+bool DispatchHasOverride(const std::string& targetHook) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr && rt->GetDispatchRegistry().HasOverride(targetHook);
+}
+
+bool EntityFactorySpawnInstance(const std::string& classname, const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "EntityFactory::SpawnInstance")) return false;
+    asIScriptObject* obj = rt->CreateEntityInstance(classname, UnpackHandle(rawHandle));
+    if (obj == nullptr) return false;
+    obj->Release();
+    return true;
+}
+
+bool EntityFactoryApplyKeyValue(const void* rawHandle, const std::string& key, const std::string& value) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "EntityFactory::ApplyKeyValue")) return false;
+    std::string err;
+    const bool ok = rt->ApplyEntityKeyValue(UnpackHandle(rawHandle), key, value, err);
+    if (!ok && !err.empty()) {
+        rt->GetHost().LogWarning("[hl_as][keyvalue] " + err);
     }
-    bool ok = false;
-    if (ScriptRuntime* rt = GetActiveRuntime()) {
-        ok = rt->RegisterZombieTakeDamage(cb);
-    }
-    cb->Release();
     return ok;
 }
 
-bool DispatchUnregisterZombieTakeDamage() {
+bool EntityFactoryReleaseInstance(const void* rawHandle) {
     ScriptRuntime* rt = GetActiveRuntime();
-    return rt != nullptr ? rt->UnregisterZombieTakeDamage() : false;
+    return rt != nullptr && rt->ReleaseEntityInstance(UnpackHandle(rawHandle));
 }
 
-bool DispatchHasZombieTakeDamageOverride() {
+asUINT EntityFactoryGetClassCount() {
     ScriptRuntime* rt = GetActiveRuntime();
-    return rt != nullptr && rt->GetDispatchRegistry().HasActiveOverride();
-}
-
-bool RegisterFactoryByName(const std::string& name, const std::string& funcName, EntityFactoryKind kind) {
-    ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || name.empty() || funcName.empty()) {
-        return false;
-    }
-    const std::uint64_t moduleId = rt->GetContextPool().GetCurrentModuleId();
-    asIScriptModule* mod = rt->GetModuleManager().GetModuleById(moduleId);
-    if (mod == nullptr) {
-        return false;
-    }
-    asIScriptFunction* fn = mod->GetFunctionByName(funcName.c_str());
-    if (fn == nullptr || fn->GetParamCount() != 1) {
-        return false;
-    }
-    asIScriptEngine& engine = rt->GetEngine().Ref();
-    const char* expectedAdapter = (kind == EntityFactoryKind::Monster)
-        ? "CBaseMonsterAdapter"
-        : "CBasePlayerWeaponAdapter";
-    const int expectedAdapterTypeId = engine.GetTypeIdByDecl(expectedAdapter);
-    if (expectedAdapterTypeId < 0) {
-        return false;
-    }
-    int paramTypeId = 0;
-    asDWORD paramFlags = 0;
-    if (fn->GetParam(0, &paramTypeId, &paramFlags) < 0 || paramFlags != asTM_NONE) {
-        return false;
-    }
-    if ((paramTypeId & asTYPEID_OBJHANDLE) == 0 ||
-        (paramTypeId & asTYPEID_MASK_SEQNBR) != (expectedAdapterTypeId & asTYPEID_MASK_SEQNBR)) {
-        return false;
-    }
-    const int retTypeId = fn->GetReturnTypeId();
-    if ((retTypeId & asTYPEID_OBJHANDLE) == 0 || (retTypeId & asTYPEID_SCRIPTOBJECT) == 0) {
-        return false;
-    }
-    const char* expectedBase = (kind == EntityFactoryKind::Monster)
-        ? "CBaseMonster"
-        : "CBasePlayerWeapon";
-    asITypeInfo* retInfo = engine.GetTypeInfoById(retTypeId);
-    if (retInfo == nullptr) {
-        return false;
-    }
-    bool derivesBase = false;
-    for (asITypeInfo* cur = retInfo; cur != nullptr; cur = cur->GetBaseType()) {
-        if (std::string(cur->GetName()) == expectedBase) {
-            derivesBase = true;
-            break;
-        }
-    }
-    if (!derivesBase) {
-        return false;
-    }
-    return rt->RegisterEntityFactory(name, kind, fn);
-}
-
-bool EntityFactoryRegisterMonster(const std::string& name, const std::string& funcName) {
-    return RegisterFactoryByName(name, funcName, EntityFactoryKind::Monster);
-}
-
-bool EntityFactoryRegisterWeapon(const std::string& name, const std::string& funcName) {
-    return RegisterFactoryByName(name, funcName, EntityFactoryKind::Weapon);
-}
-
-bool EntityFactorySpawnMonsterInstance(const std::string& name, const EntityHandle& handle) {
-    ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || RejectMutationDuringLoad(*rt, "EntityFactory::SpawnMonsterInstance")) {
-        return false;
-    }
-    asIScriptObject* obj = rt->CreateEntityInstance(name, EntityFactoryKind::Monster, handle);
-    if (obj == nullptr) {
-        return false;
-    }
-    obj->Release();
-    return true;
-}
-
-bool EntityFactorySpawnWeaponInstance(const std::string& name, const EntityHandle& handle) {
-    ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr || RejectMutationDuringLoad(*rt, "EntityFactory::SpawnWeaponInstance")) {
-        return false;
-    }
-    asIScriptObject* obj = rt->CreateEntityInstance(name, EntityFactoryKind::Weapon, handle);
-    if (obj == nullptr) {
-        return false;
-    }
-    obj->Release();
-    return true;
-}
-
-bool EntityFactoryReleaseInstance(const EntityHandle& handle) {
-    ScriptRuntime* rt = GetActiveRuntime();
-    if (rt == nullptr) {
-        return false;
-    }
-    return rt->ReleaseEntityInstance(handle);
-}
-
-asUINT EntityFactoryGetFactoryCount() {
-    ScriptRuntime* rt = GetActiveRuntime();
-    return rt != nullptr ? static_cast<asUINT>(rt->GetEntityRegistry().GetFactoryCount()) : 0u;
+    return rt != nullptr ? static_cast<asUINT>(rt->GetEntityRegistry().GetClassCount()) : 0u;
 }
 
 asUINT EntityFactoryGetInstanceCount() {
@@ -518,67 +340,260 @@ asUINT EntityFactoryGetInstanceCount() {
     return rt != nullptr ? static_cast<asUINT>(rt->GetEntityRegistry().GetInstanceCount()) : 0u;
 }
 
-int CheckRc(int rc, const char* context, std::string& outError) {
-    if (rc < 0) {
-        outError = std::string(context) + " failed with code " + std::to_string(rc);
+ScriptEntVars* NativeGetEntVars(const void* rawHandle) {
+    return ServerGetEntVars(rawHandle);
+}
+
+bool NativeIsValid(const void* rawHandle) {
+    return ServerIsHandleValid(rawHandle);
+}
+
+std::string NativeGetClassname(const void* rawHandle) {
+    return ServerGetEntityClassname(rawHandle);
+}
+
+int NativeGetFieldInt(const void* rawHandle, int fieldId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return 0;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetEntityFieldInt(idx, fieldId) : 0;
+}
+
+void NativeSetFieldInt(const void* rawHandle, int fieldId, int value) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().SetEntityFieldInt(idx, fieldId, value);
+}
+
+float NativeGetFieldFloat(const void* rawHandle, int fieldId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return 0.0f;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetEntityFieldFloat(idx, fieldId) : 0.0f;
+}
+
+void NativeSetFieldFloat(const void* rawHandle, int fieldId, float value) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().SetEntityFieldFloat(idx, fieldId, value);
+}
+
+bool NativeGetFieldBool(const void* rawHandle, int fieldId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 && rt->GetHost().GetEntityFieldBool(idx, fieldId);
+}
+
+void NativeSetFieldBool(const void* rawHandle, int fieldId, bool value) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().SetEntityFieldBool(idx, fieldId, value);
+}
+
+Vec3Value NativeGetFieldVec(const void* rawHandle, int fieldId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return Vec3Value{};
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetEntityFieldVec(idx, fieldId) : Vec3Value{};
+}
+
+void NativeSetFieldVec(const void* rawHandle, int fieldId, const Vec3Value& value) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().SetEntityFieldVec(idx, fieldId, value);
+}
+
+std::string NativeGetFieldString(const void* rawHandle, int fieldId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return "";
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetEntityFieldString(idx, fieldId) : "";
+}
+
+void NativeSetFieldString(const void* rawHandle, int fieldId, const std::string& value) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().SetEntityFieldString(idx, fieldId, value);
+}
+
+EntityHandle NativeGetFieldEdict(const void* rawHandle, int fieldId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return EntityHandle::Invalid();
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx < 0) return EntityHandle::Invalid();
+    const int target = rt->GetHost().GetEntityFieldEdict(idx, fieldId);
+    return target >= 0 ? rt->MakeEntityHandle(target) : EntityHandle::Invalid();
+}
+
+void NativeSetFieldEdict(const void* rawHandle, int fieldId, const void* rawValue) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx < 0) return;
+    const EntityHandle value = UnpackHandle(rawValue);
+    const int target = value.IsEmpty() ? -1 : rt->ResolveEntityHandle(value);
+    if (value.IsEmpty() || target >= 0) rt->GetHost().SetEntityFieldEdict(idx, fieldId, target);
+}
+
+int NativeCallBaseTakeDamage(const void* rawHandle, int baseClassId, ScriptEntVars* inf, ScriptEntVars* atk, float dmg, int bits) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    int rc = 0;
+    if (rt != nullptr && !rt->GetContextPool().IsCurrentModuleLoading()) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+        if (idx >= 0) {
+            const int infIdx = (inf != nullptr) ? rt->ResolveEntityHandle(inf->GetHandle()) : -1;
+            const int atkIdx = (atk != nullptr) ? rt->ResolveEntityHandle(atk->GetHandle()) : -1;
+            rc = rt->CallBaseTakeDamage(idx, static_cast<BaseClassId>(baseClassId), infIdx, atkIdx, dmg, bits);
+        }
     }
+    if (inf != nullptr) inf->Release();
+    if (atk != nullptr) atk->Release();
     return rc;
 }
 
-struct ScopedBindState {
-    explicit ScopedBindState(BindState& state) noexcept { g_bindState = &state; }
-    ~ScopedBindState() noexcept { g_bindState = nullptr; }
+int NativeCallOriginalZombieTakeDamage(const void* rawHandle, ScriptEntVars* inf, ScriptEntVars* atk, float dmg, int bits) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    int rc = 0;
+    if (rt != nullptr) {
+        rc = rt->GetDispatchRegistry().InvokeOriginalOrNext(UnpackHandle(rawHandle), inf, atk, dmg, bits);
+    }
+    if (inf != nullptr) inf->Release();
+    if (atk != nullptr) atk->Release();
+    return rc;
+}
+
+void NativeCallBaseSpawn(const void* rawHandle, int baseClassId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().CallBaseSpawn(idx, static_cast<BaseClassId>(baseClassId));
+}
+
+void NativeCallBasePrecache(const void* rawHandle, int baseClassId) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || rt->GetContextPool().IsCurrentModuleLoading()) return;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    if (idx >= 0) rt->GetHost().CallBasePrecache(idx, static_cast<BaseClassId>(baseClassId));
+}
+
+int NativeCallBaseClassify(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return 0;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetEntityClassify(idx) : 0;
+}
+
+bool NativeCallBaseIsAlive(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 && rt->GetHost().IsEntityAlive(idx);
+}
+
+int NativeCallWeaponPrimaryAmmoIndex(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return -1;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetWeaponPrimaryAmmoIndex(idx) : -1;
+}
+
+int NativeCallWeaponItemSlot(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return 0;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 ? rt->GetHost().GetWeaponItemSlot(idx) : 0;
+}
+
+bool NativeCallWeaponCanDeploy(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 && rt->GetHost().CanWeaponDeploy(idx);
+}
+
+bool NativeCallWeaponIsUseable(const void* rawHandle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(rawHandle));
+    return idx >= 0 && rt->GetHost().IsWeaponUseable(idx);
+}
+
+struct ConstDef {
+    const char* name;
+    int value;
 };
 
-struct ScopedNamespace {
-    asIScriptEngine& engine;
-    explicit ScopedNamespace(asIScriptEngine& e, const char* ns) : engine(e) {
-        engine.SetDefaultNamespace(ns);
+int RegisterConstants(asIScriptEngine& engine, std::string& outError) {
+    static const ConstDef kConstants[] = {
+        {"DMG_GENERIC", 0},
+        {"DMG_CRUSH", 1 << 0},
+        {"DMG_BULLET", 1 << 1},
+        {"DMG_SLASH", 1 << 2},
+        {"DMG_BURN", 1 << 3},
+        {"DMG_FREEZE", 1 << 4},
+        {"DMG_FALL", 1 << 5},
+        {"DMG_BLAST", 1 << 6},
+        {"DMG_CLUB", 1 << 7},
+        {"DMG_SHOCK", 1 << 8},
+        {"DMG_SONIC", 1 << 9},
+        {"DMG_ENERGYBEAM", 1 << 10},
+        {"DMG_NEVERGIB", 1 << 12},
+        {"DMG_ALWAYSGIB", 1 << 13},
+        {"DMG_DROWN", 1 << 14},
+        {"DMG_PARALYZE", 1 << 15},
+        {"DMG_NERVEGAS", 1 << 16},
+        {"DMG_POISON", 1 << 17},
+        {"DMG_RADIATION", 1 << 18},
+        {"DMG_ACID", 1 << 20},
+        {"CLASS_NONE", 0},
+        {"CLASS_MACHINE", 1},
+        {"CLASS_PLAYER", 2},
+        {"CLASS_HUMAN_PASSIVE", 3},
+        {"CLASS_HUMAN_MILITARY", 4},
+        {"CLASS_ALIEN_MILITARY", 5},
+        {"CLASS_ALIEN_PASSIVE", 6},
+        {"CLASS_ALIEN_MONSTER", 7},
+        {"CLASS_ALIEN_PREY", 8},
+        {"CLASS_ALIEN_PREDATOR", 9},
+        {"CLASS_INSECT", 10},
+        {"CLASS_PLAYER_ALLY", 11},
+        {"CLASS_PLAYER_BIOWEAPON", 12},
+        {"CLASS_ALIEN_BIOWEAPON", 13},
+        {"DONT_BLEED", -1},
+        {"BLOOD_COLOR_RED", 247},
+        {"BLOOD_COLOR_YELLOW", 195},
+        {"bits_COND_SEE_ENEMY", 1 << 1},
+        {"bits_COND_LIGHT_DAMAGE", 1 << 8},
+        {"bits_COND_HEAVY_DAMAGE", 1 << 9},
+        {"bits_COND_ENEMY_DEAD", 1 << 15},
+    };
+    static int s_values[sizeof(kConstants) / sizeof(kConstants[0])];
+    for (std::size_t i = 0; i < sizeof(kConstants) / sizeof(kConstants[0]); ++i) {
+        s_values[i] = kConstants[i].value;
+        const std::string decl = std::string("const int ") + kConstants[i].name;
+        const int rc = CheckRc(engine.RegisterGlobalProperty(decl.c_str(), &s_values[i]), decl.c_str(), outError);
+        if (rc < 0) return rc;
     }
-    ~ScopedNamespace() {
-        engine.SetDefaultNamespace("");
-    }
-};
+    return asSUCCESS;
+}
 
 }
 
 int RegisterRuntimeBindings(asIScriptEngine& engine, ScriptRuntime& runtime, std::string& outError) {
     outError.clear();
     engine.SetUserData(&runtime, kScriptRuntimeUserDataId);
+    engine.SetDefaultAccessMask(kAccessUser);
 
-    BindState bindState;
-    ScopedBindState stateGuard(bindState);
-
-    try {
-        RuntimeValueClass<Vec3Value>(engine, "Vec3", asOBJ_POD | asOBJ_APP_CLASS_ALLFLOATS)
-            .constructor_function("", &ConstructVec3Default)
-            .constructor_function("float x, float y, float z", &ConstructVec3XYZ)
-            .property("float x", asOFFSET(Vec3Value, x))
-            .property("float y", asOFFSET(Vec3Value, y))
-            .property("float z", asOFFSET(Vec3Value, z));
-        if (bindState.failed) {
-            outError = bindState.detail;
-            return bindState.code;
-        }
-
-        RuntimeValueClass<EntityHandle>(engine, "EntityHandle", asOBJ_POD | asOBJ_APP_CLASS_ALLINTS)
-            .constructor_function("", &ConstructEntityHandleDefault)
-            .property("int edictIndex", asOFFSET(EntityHandle, edictIndex))
-            .property("int serialNumber", asOFFSET(EntityHandle, serialNumber))
-            .property("uint slotGeneration", asOFFSET(EntityHandle, slotGeneration))
-            .property("uint64 mapEpoch", asOFFSET(EntityHandle, mapEpoch));
-        if (bindState.failed) {
-            outError = bindState.detail;
-            return bindState.code;
-        }
-    } catch (...) {
-        outError = "Exception while registering value types";
-        return asERROR;
-    }
-
-    int rc = CheckRc(engine.RegisterObjectMethod("EntityHandle", "bool IsEmpty() const", asFUNCTION(EntityHandleIsEmpty), asCALL_CDECL_OBJFIRST), "EntityHandle::IsEmpty", outError);
+    int rc = RegisterGoldSrcTypes(engine, runtime, outError);
     if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("EntityHandle", "bool opEquals(const EntityHandle &in) const", asFUNCTION(EntityHandleEquals), asCALL_CDECL_OBJFIRST), "EntityHandle::opEquals", outError);
+
+    rc = RegisterConstants(engine, outError);
     if (rc < 0) return rc;
 
     rc = CheckRc(engine.RegisterEnum("HookType"), "enum HookType", outError);
@@ -609,7 +624,7 @@ int RegisterRuntimeBindings(asIScriptEngine& engine, ScriptRuntime& runtime, std
 
     rc = CheckRc(engine.RegisterFuncdef("void HookCallback()"), "funcdef HookCallback", outError);
     if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterFuncdef("void EntityHookCallback(EntityHandle)"), "funcdef EntityHookCallback", outError);
+    rc = CheckRc(engine.RegisterFuncdef("void EntityHookCallback(EHANDLE)"), "funcdef EntityHookCallback", outError);
     if (rc < 0) return rc;
     rc = CheckRc(engine.RegisterFuncdef("void ClientHookCallback(int)"), "funcdef ClientHookCallback", outError);
     if (rc < 0) return rc;
@@ -670,121 +685,110 @@ int RegisterRuntimeBindings(asIScriptEngine& engine, ScriptRuntime& runtime, std
         if (rc < 0) return rc;
         rc = CheckRc(engine.RegisterGlobalFunction("bool IsLoading()", asFUNCTION(ServerIsLoading), asCALL_CDECL), "Server::IsLoading", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool IsHandleValid(const EntityHandle &in)", asFUNCTION(ServerIsHandleValid), asCALL_CDECL), "Server::IsHandleValid", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool IsHandleValid(const EHANDLE &in)", asFUNCTION(ServerIsHandleValid), asCALL_CDECL), "Server::IsHandleValid", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("EntityHandle GetEntityHandle(int)", asFUNCTION(ServerGetEntityHandle), asCALL_CDECL), "Server::GetEntityHandle", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("EHANDLE GetEntityHandle(int)", asFUNCTION(ServerGetEntityHandle), asCALL_CDECL), "Server::GetEntityHandle", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("EntityHandle FindEntityByClassname(const EntityHandle &in, const string &in)", asFUNCTION(ServerFindEntityByClassname), asCALL_CDECL), "Server::FindEntityByClassname", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("EHANDLE FindEntityByClassname(const EHANDLE &in, const string &in)", asFUNCTION(ServerFindEntityByClassname), asCALL_CDECL), "Server::FindEntityByClassname", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("string GetEntityClassname(const EntityHandle &in)", asFUNCTION(ServerGetEntityClassname), asCALL_CDECL), "Server::GetEntityClassname", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("string GetEntityClassname(const EHANDLE &in)", asFUNCTION(ServerGetEntityClassname), asCALL_CDECL), "Server::GetEntityClassname", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("string GetEntityTargetname(const EntityHandle &in)", asFUNCTION(ServerGetEntityTargetname), asCALL_CDECL), "Server::GetEntityTargetname", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("string GetEntityTargetname(const EHANDLE &in)", asFUNCTION(ServerGetEntityTargetname), asCALL_CDECL), "Server::GetEntityTargetname", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("Vec3 GetEntityOrigin(const EntityHandle &in)", asFUNCTION(ServerGetEntityOrigin), asCALL_CDECL), "Server::GetEntityOrigin", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("Vector GetEntityOrigin(const EHANDLE &in)", asFUNCTION(ServerGetEntityOrigin), asCALL_CDECL), "Server::GetEntityOrigin", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("float GetEntityHealth(const EntityHandle &in)", asFUNCTION(ServerGetEntityHealth), asCALL_CDECL), "Server::GetEntityHealth", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("float GetEntityHealth(const EHANDLE &in)", asFUNCTION(ServerGetEntityHealth), asCALL_CDECL), "Server::GetEntityHealth", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("EntityHandle CreateEntity(const string &in)", asFUNCTION(ServerCreateEntity), asCALL_CDECL), "Server::CreateEntity", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("entvars_t@ GetEntVars(const EHANDLE &in)", asFUNCTION(ServerGetEntVars), asCALL_CDECL), "Server::GetEntVars", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool RemoveEntity(const EntityHandle &in)", asFUNCTION(ServerRemoveEntity), asCALL_CDECL), "Server::RemoveEntity", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("EHANDLE CreateEntity(const string &in)", asFUNCTION(ServerCreateEntity), asCALL_CDECL), "Server::CreateEntity", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool SetEntityHealth(const EntityHandle &in, float)", asFUNCTION(ServerSetEntityHealth), asCALL_CDECL), "Server::SetEntityHealth", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool RemoveEntity(const EHANDLE &in)", asFUNCTION(ServerRemoveEntity), asCALL_CDECL), "Server::RemoveEntity", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool SetEntityHealth(const EHANDLE &in, float)", asFUNCTION(ServerSetEntityHealth), asCALL_CDECL), "Server::SetEntityHealth", outError);
         if (rc < 0) return rc;
         rc = CheckRc(engine.RegisterGlobalFunction("void ClientPrint(int, const string &in)", asFUNCTION(ServerClientPrint), asCALL_CDECL), "Server::ClientPrint", outError);
         if (rc < 0) return rc;
     }
 
-    rc = CheckRc(engine.RegisterObjectType("CBaseMonsterAdapter", 0, asOBJ_REF), "type CBaseMonsterAdapter", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("CBaseMonsterAdapter", asBEHAVE_ADDREF, "void f()", asMETHOD(CBaseMonsterAdapter, AddRef), asCALL_THISCALL), "CBaseMonsterAdapter::AddRef", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("CBaseMonsterAdapter", asBEHAVE_RELEASE, "void f()", asMETHOD(CBaseMonsterAdapter, Release), asCALL_THISCALL), "CBaseMonsterAdapter::Release", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "bool IsValid() const", asMETHOD(CBaseMonsterAdapter, IsValid), asCALL_THISCALL), "CBaseMonsterAdapter::IsValid", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "EntityHandle GetHandle() const", asMETHOD(CBaseMonsterAdapter, GetHandle), asCALL_THISCALL), "CBaseMonsterAdapter::GetHandle", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "string GetClassname() const", asMETHOD(CBaseMonsterAdapter, GetClassname), asCALL_THISCALL), "CBaseMonsterAdapter::GetClassname", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "int Classify() const", asMETHOD(CBaseMonsterAdapter, Classify), asCALL_THISCALL), "CBaseMonsterAdapter::Classify", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "bool IsAlive() const", asMETHOD(CBaseMonsterAdapter, IsAlive), asCALL_THISCALL), "CBaseMonsterAdapter::IsAlive", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "int ApplyTakeDamage(float, int)", asMETHOD(CBaseMonsterAdapter, ApplyTakeDamage), asCALL_THISCALL), "CBaseMonsterAdapter::ApplyTakeDamage", outError);
-    if (rc < 0) return rc;
-
-    rc = CheckRc(engine.RegisterObjectType("CBasePlayerWeaponAdapter", 0, asOBJ_REF), "type CBasePlayerWeaponAdapter", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("CBasePlayerWeaponAdapter", asBEHAVE_ADDREF, "void f()", asMETHOD(CBasePlayerWeaponAdapter, AddRef), asCALL_THISCALL), "CBasePlayerWeaponAdapter::AddRef", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("CBasePlayerWeaponAdapter", asBEHAVE_RELEASE, "void f()", asMETHOD(CBasePlayerWeaponAdapter, Release), asCALL_THISCALL), "CBasePlayerWeaponAdapter::Release", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "bool IsValid() const", asMETHOD(CBasePlayerWeaponAdapter, IsValid), asCALL_THISCALL), "CBasePlayerWeaponAdapter::IsValid", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "EntityHandle GetHandle() const", asMETHOD(CBasePlayerWeaponAdapter, GetHandle), asCALL_THISCALL), "CBasePlayerWeaponAdapter::GetHandle", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "string GetClassname() const", asMETHOD(CBasePlayerWeaponAdapter, GetClassname), asCALL_THISCALL), "CBasePlayerWeaponAdapter::GetClassname", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "int PrimaryAmmoIndex() const", asMETHOD(CBasePlayerWeaponAdapter, PrimaryAmmoIndex), asCALL_THISCALL), "CBasePlayerWeaponAdapter::PrimaryAmmoIndex", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "int GetItemSlot() const", asMETHOD(CBasePlayerWeaponAdapter, GetItemSlot), asCALL_THISCALL), "CBasePlayerWeaponAdapter::GetItemSlot", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "bool CanDeploy() const", asMETHOD(CBasePlayerWeaponAdapter, CanDeploy), asCALL_THISCALL), "CBasePlayerWeaponAdapter::CanDeploy", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "bool IsUseable() const", asMETHOD(CBasePlayerWeaponAdapter, IsUseable), asCALL_THISCALL), "CBasePlayerWeaponAdapter::IsUseable", outError);
-    if (rc < 0) return rc;
-
-    rc = CheckRc(engine.RegisterObjectType("TakeDamageContext", 0, asOBJ_REF), "type TakeDamageContext", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("TakeDamageContext", asBEHAVE_ADDREF, "void f()", asMETHOD(TakeDamageContext, AddRef), asCALL_THISCALL), "TakeDamageContext::AddRef", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("TakeDamageContext", asBEHAVE_RELEASE, "void f()", asMETHOD(TakeDamageContext, Release), asCALL_THISCALL), "TakeDamageContext::Release", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "bool IsExpired() const", asMETHOD(TakeDamageContext, IsExpired), asCALL_THISCALL), "TakeDamageContext::IsExpired", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "bool HasCalledOriginal() const", asMETHOD(TakeDamageContext, HasCalledOriginal), asCALL_THISCALL), "TakeDamageContext::HasCalledOriginal", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "int CallOriginal(float, int)", asMETHOD(TakeDamageContext, CallOriginal), asCALL_THISCALL), "TakeDamageContext::CallOriginal", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "EntityHandle GetSelf() const", asMETHOD(TakeDamageContext, GetSelf), asCALL_THISCALL), "TakeDamageContext::GetSelf", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "EntityHandle GetInflictor() const", asMETHOD(TakeDamageContext, GetInflictor), asCALL_THISCALL), "TakeDamageContext::GetInflictor", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "EntityHandle GetAttacker() const", asMETHOD(TakeDamageContext, GetAttacker), asCALL_THISCALL), "TakeDamageContext::GetAttacker", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "float GetDamage() const", asMETHOD(TakeDamageContext, GetDamage), asCALL_THISCALL), "TakeDamageContext::GetDamage", outError);
-    if (rc < 0) return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "int GetBitsDamageType() const", asMETHOD(TakeDamageContext, GetBitsDamageType), asCALL_THISCALL), "TakeDamageContext::GetBitsDamageType", outError);
-    if (rc < 0) return rc;
-
-    rc = CheckRc(engine.RegisterFuncdef("int ZombieTakeDamageCallback(TakeDamageContext@)"), "funcdef ZombieTakeDamageCallback", outError);
-    if (rc < 0) return rc;
-
     {
         ScopedNamespace ns(engine, "Dispatch");
-        rc = CheckRc(engine.RegisterGlobalFunction("bool RegisterZombieTakeDamage(ZombieTakeDamageCallback@)", asFUNCTION(DispatchRegisterZombieTakeDamage), asCALL_CDECL), "Dispatch::RegisterZombieTakeDamage", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool Exists(const string &in)", asFUNCTION(DispatchExists), asCALL_CDECL), "Dispatch::Exists", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool UnregisterZombieTakeDamage()", asFUNCTION(DispatchUnregisterZombieTakeDamage), asCALL_CDECL), "Dispatch::UnregisterZombieTakeDamage", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool SetEnabled(const string &in, bool)", asFUNCTION(DispatchSetEnabled), asCALL_CDECL), "Dispatch::SetEnabled", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool HasZombieTakeDamageOverride()", asFUNCTION(DispatchHasZombieTakeDamageOverride), asCALL_CDECL), "Dispatch::HasZombieTakeDamageOverride", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool Unregister(const string &in)", asFUNCTION(DispatchUnregister), asCALL_CDECL), "Dispatch::Unregister", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool HasOverride(const string &in = \"CZombie::TakeDamage\")", asFUNCTION(DispatchHasOverride), asCALL_CDECL), "Dispatch::HasOverride", outError);
         if (rc < 0) return rc;
     }
 
     {
         ScopedNamespace ns(engine, "EntityFactory");
-        rc = CheckRc(engine.RegisterGlobalFunction("bool RegisterMonster(const string &in, const string &in)", asFUNCTION(EntityFactoryRegisterMonster), asCALL_CDECL), "EntityFactory::RegisterMonster", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool SpawnInstance(const string &in, const EHANDLE &in)", asFUNCTION(EntityFactorySpawnInstance), asCALL_CDECL), "EntityFactory::SpawnInstance", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool RegisterWeapon(const string &in, const string &in)", asFUNCTION(EntityFactoryRegisterWeapon), asCALL_CDECL), "EntityFactory::RegisterWeapon", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool ApplyKeyValue(const EHANDLE &in, const string &in, const string &in)", asFUNCTION(EntityFactoryApplyKeyValue), asCALL_CDECL), "EntityFactory::ApplyKeyValue", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool SpawnMonsterInstance(const string &in, const EntityHandle &in)", asFUNCTION(EntityFactorySpawnMonsterInstance), asCALL_CDECL), "EntityFactory::SpawnMonsterInstance", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("bool ReleaseInstance(const EHANDLE &in)", asFUNCTION(EntityFactoryReleaseInstance), asCALL_CDECL), "EntityFactory::ReleaseInstance", outError);
         if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool SpawnWeaponInstance(const string &in, const EntityHandle &in)", asFUNCTION(EntityFactorySpawnWeaponInstance), asCALL_CDECL), "EntityFactory::SpawnWeaponInstance", outError);
-        if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("bool ReleaseInstance(const EntityHandle &in)", asFUNCTION(EntityFactoryReleaseInstance), asCALL_CDECL), "EntityFactory::ReleaseInstance", outError);
-        if (rc < 0) return rc;
-        rc = CheckRc(engine.RegisterGlobalFunction("uint GetFactoryCount()", asFUNCTION(EntityFactoryGetFactoryCount), asCALL_CDECL), "EntityFactory::GetFactoryCount", outError);
+        rc = CheckRc(engine.RegisterGlobalFunction("uint GetClassCount()", asFUNCTION(EntityFactoryGetClassCount), asCALL_CDECL), "EntityFactory::GetClassCount", outError);
         if (rc < 0) return rc;
         rc = CheckRc(engine.RegisterGlobalFunction("uint GetInstanceCount()", asFUNCTION(EntityFactoryGetInstanceCount), asCALL_CDECL), "EntityFactory::GetInstanceCount", outError);
+        if (rc < 0) return rc;
+    }
+
+    {
+        ScopedAccessMask mask(engine, kAccessInternal);
+        ScopedNamespace ns(engine, "__hl_native");
+        rc = CheckRc(engine.RegisterGlobalFunction("entvars_t@ GetEntVars(const EHANDLE &in)", asFUNCTION(NativeGetEntVars), asCALL_CDECL), "__hl_native::GetEntVars", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool IsValid(const EHANDLE &in)", asFUNCTION(NativeIsValid), asCALL_CDECL), "__hl_native::IsValid", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("string GetClassname(const EHANDLE &in)", asFUNCTION(NativeGetClassname), asCALL_CDECL), "__hl_native::GetClassname", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("int GetFieldInt(const EHANDLE &in, int)", asFUNCTION(NativeGetFieldInt), asCALL_CDECL), "__hl_native::GetFieldInt", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void SetFieldInt(const EHANDLE &in, int, int)", asFUNCTION(NativeSetFieldInt), asCALL_CDECL), "__hl_native::SetFieldInt", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("float GetFieldFloat(const EHANDLE &in, int)", asFUNCTION(NativeGetFieldFloat), asCALL_CDECL), "__hl_native::GetFieldFloat", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void SetFieldFloat(const EHANDLE &in, int, float)", asFUNCTION(NativeSetFieldFloat), asCALL_CDECL), "__hl_native::SetFieldFloat", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool GetFieldBool(const EHANDLE &in, int)", asFUNCTION(NativeGetFieldBool), asCALL_CDECL), "__hl_native::GetFieldBool", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void SetFieldBool(const EHANDLE &in, int, bool)", asFUNCTION(NativeSetFieldBool), asCALL_CDECL), "__hl_native::SetFieldBool", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("Vector GetFieldVec(const EHANDLE &in, int)", asFUNCTION(NativeGetFieldVec), asCALL_CDECL), "__hl_native::GetFieldVec", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void SetFieldVec(const EHANDLE &in, int, const Vector &in)", asFUNCTION(NativeSetFieldVec), asCALL_CDECL), "__hl_native::SetFieldVec", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("string GetFieldString(const EHANDLE &in, int)", asFUNCTION(NativeGetFieldString), asCALL_CDECL), "__hl_native::GetFieldString", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void SetFieldString(const EHANDLE &in, int, const string &in)", asFUNCTION(NativeSetFieldString), asCALL_CDECL), "__hl_native::SetFieldString", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("EHANDLE GetFieldEdict(const EHANDLE &in, int)", asFUNCTION(NativeGetFieldEdict), asCALL_CDECL), "__hl_native::GetFieldEdict", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void SetFieldEdict(const EHANDLE &in, int, const EHANDLE &in)", asFUNCTION(NativeSetFieldEdict), asCALL_CDECL), "__hl_native::SetFieldEdict", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("int CallBase_TakeDamage(const EHANDLE &in, int, entvars_t@, entvars_t@, float, int)", asFUNCTION(NativeCallBaseTakeDamage), asCALL_CDECL), "__hl_native::CallBase_TakeDamage", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("int CallOriginal_CZombie_TakeDamage(const EHANDLE &in, entvars_t@, entvars_t@, float, int)", asFUNCTION(NativeCallOriginalZombieTakeDamage), asCALL_CDECL), "__hl_native::CallOriginal_CZombie_TakeDamage", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void CallBase_Spawn(const EHANDLE &in, int)", asFUNCTION(NativeCallBaseSpawn), asCALL_CDECL), "__hl_native::CallBase_Spawn", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("void CallBase_Precache(const EHANDLE &in, int)", asFUNCTION(NativeCallBasePrecache), asCALL_CDECL), "__hl_native::CallBase_Precache", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("int CallBase_Classify(const EHANDLE &in)", asFUNCTION(NativeCallBaseClassify), asCALL_CDECL), "__hl_native::CallBase_Classify", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool CallBase_IsAlive(const EHANDLE &in)", asFUNCTION(NativeCallBaseIsAlive), asCALL_CDECL), "__hl_native::CallBase_IsAlive", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("int CallWeapon_PrimaryAmmoIndex(const EHANDLE &in)", asFUNCTION(NativeCallWeaponPrimaryAmmoIndex), asCALL_CDECL), "__hl_native::CallWeapon_PrimaryAmmoIndex", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("int CallWeapon_ItemSlot(const EHANDLE &in)", asFUNCTION(NativeCallWeaponItemSlot), asCALL_CDECL), "__hl_native::CallWeapon_ItemSlot", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool CallWeapon_CanDeploy(const EHANDLE &in)", asFUNCTION(NativeCallWeaponCanDeploy), asCALL_CDECL), "__hl_native::CallWeapon_CanDeploy", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool CallWeapon_IsUseable(const EHANDLE &in)", asFUNCTION(NativeCallWeaponIsUseable), asCALL_CDECL), "__hl_native::CallWeapon_IsUseable", outError);
         if (rc < 0) return rc;
     }
 

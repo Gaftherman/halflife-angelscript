@@ -8,7 +8,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -29,20 +28,25 @@ GCC_ONLY_FLAGS = {
     "-Os",
 }
 
-MSVC_VALUE_PREFIXES = (
-    "/I",
-    "-I",
-    "/D",
-    "-D",
-    "/U",
-    "-U",
-    "/FI",
-    "-FI",
-)
-
 EXPECTED_CC_BY_ABI = {
     "win32_msvc": "X86ThisCall",
     "linux_gcc_x86": "C",
+}
+
+CX_CALLING_CONV_NAMES = {
+    0: "Default",
+    1: "C",
+    2: "X86StdCall",
+    3: "X86FastCall",
+    4: "X86ThisCall",
+    5: "X86Pascal",
+    6: "AAPCS",
+    7: "AAPCS_VFP",
+    8: "X86RegCall",
+    9: "IntelOclBicc",
+    10: "Win64",
+    11: "X86_64SysV",
+    100: "Invalid",
 }
 
 
@@ -85,6 +89,8 @@ def get_clang_version_string(cindex) -> str:
             return f"libclang {getattr(clang, '__version__', '18.1.1')}"
         except Exception:
             return "libclang 18"
+
+
 def load_libclang(explicit_lib: Optional[str]):
     from clang import cindex
 
@@ -262,7 +268,7 @@ def translate_flags(raw_tokens: List[str], work_dir: Path, target_abi: str) -> L
                 continue
             continue
 
-        if tok in ("-c", "-o") or tok == "-MF" or tok == "-MT" or tok == "-MQ":
+        if tok in ("-c", "-o") or tok in ("-MF", "-MT", "-MQ"):
             if tok in ("-o", "-MF", "-MT", "-MQ") and i < len(raw_tokens):
                 i += 1
             continue
@@ -292,10 +298,8 @@ def translate_flags(raw_tokens: List[str], work_dir: Path, target_abi: str) -> L
             else:
                 args.append(prefix + val)
             continue
-        if tok.startswith("-f"):
-            if tok in ("-fno-strict-aliasing", "-fpermissive"):
-                args.append(tok)
-            continue
+        if tok in ("-fno-strict-aliasing", "-fpermissive"):
+            args.append(tok)
 
     if is_win32:
         clang_args = [
@@ -340,23 +344,6 @@ def check_fatal_diagnostics(tu, label: str) -> List[str]:
     return diags
 
 
-CX_CALLING_CONV_NAMES = {
-    0: "Default",
-    1: "C",
-    2: "X86StdCall",
-    3: "X86FastCall",
-    4: "X86ThisCall",
-    5: "X86Pascal",
-    6: "AAPCS",
-    7: "AAPCS_VFP",
-    8: "X86RegCall",
-    9: "IntelOclBicc",
-    10: "Win64",
-    11: "X86_64SysV",
-    100: "Invalid",
-}
-
-
 def cursor_calling_convention(cindex, cursor) -> str:
     ft = cursor.type
     if ft is None:
@@ -378,36 +365,31 @@ def format_method_sig(cursor) -> str:
 
 
 def find_class_and_methods(tu, class_name: str, method_name: str, target_file: Optional[Path] = None):
-    cindex_cls_cursor = None
+    cls_cursor = None
     definitions = []
     declarations = []
-
     target_resolved = target_file.resolve() if target_file else None
 
-    def walk(node, in_target: bool):
-        nonlocal cindex_cls_cursor
-        if node.location.file is not None and target_resolved is not None:
+    def walk(node):
+        nonlocal cls_cursor
+        same_file = target_resolved is None
+        if target_resolved is not None and node.location.file is not None:
             try:
-                node_file = Path(node.location.file.name).resolve()
-                same_file = node_file == target_resolved
+                same_file = Path(node.location.file.name).resolve() == target_resolved
             except OSError:
                 same_file = False
-        else:
-            same_file = target_resolved is None
 
         if node.kind.name == "CLASS_DECL" and node.spelling == class_name and node.is_definition():
-            if target_resolved is None or same_file:
-                cindex_cls_cursor = node
+            if same_file:
+                cls_cursor = node
 
-        if node.kind.name == "CXX_METHOD" and node.spelling == method_name:
+        if method_name and node.kind.name == "CXX_METHOD" and node.spelling == method_name:
             sem_parent = node.semantic_parent
-            if sem_parent is not None and sem_parent.spelling == class_name:
+            if sem_parent is not None and sem_parent.spelling == class_name and same_file:
                 if node.is_definition():
-                    if target_resolved is None or same_file:
-                        definitions.append(node)
+                    definitions.append(node)
                 else:
-                    if target_resolved is None or same_file:
-                        declarations.append(node)
+                    declarations.append(node)
 
         for ch in node.get_children():
             if node.kind.name == "TRANSLATION_UNIT" and target_resolved is not None:
@@ -418,10 +400,70 @@ def find_class_and_methods(tu, class_name: str, method_name: str, target_file: O
                         continue
                 except OSError:
                     continue
-            walk(ch, same_file)
+            walk(ch)
 
-    walk(tu.cursor, False)
-    return cindex_cls_cursor, declarations, definitions
+    walk(tu.cursor)
+    return cls_cursor, declarations, definitions
+
+
+def map_field_type(cindex, field_cursor) -> Optional[Dict]:
+    if field_cursor.is_bitfield():
+        return None
+    raw_type = field_cursor.type.spelling.strip()
+    canon_type = field_cursor.type.get_canonical()
+    canon_spelling = normalize_canonical_type(canon_type.spelling)
+    kind_name = canon_type.kind.name
+
+    if raw_type == "string_t" or raw_type.endswith(" string_t"):
+        return {"as_type": "string", "cpp_kind": "String", "cpp_type": raw_type, "raw_type": raw_type}
+    if raw_type == "BOOL":
+        return {"as_type": "bool", "cpp_kind": "Bool", "cpp_type": raw_type, "raw_type": raw_type}
+    if raw_type == "EHANDLE" or canon_spelling == "EHANDLE":
+        return {"as_type": "EHANDLE", "cpp_kind": "Edict", "cpp_type": "EHANDLE", "raw_type": raw_type}
+    if raw_type == "Vector" or canon_spelling == "Vector":
+        return {"as_type": "Vector", "cpp_kind": "Vec", "cpp_type": "Vector", "raw_type": raw_type}
+    if kind_name == "BOOL":
+        return {"as_type": "bool", "cpp_kind": "Bool", "cpp_type": "bool", "raw_type": raw_type}
+    if kind_name == "FLOAT":
+        return {"as_type": "float", "cpp_kind": "Float", "cpp_type": "float", "raw_type": raw_type}
+    if kind_name == "INT":
+        return {"as_type": "int", "cpp_kind": "Int", "cpp_type": canon_spelling, "raw_type": raw_type}
+    if kind_name == "ENUM":
+        return {"as_type": "int", "cpp_kind": "Enum", "cpp_type": canon_spelling, "raw_type": raw_type}
+    return None
+
+
+def extract_class_fields(cindex, cls_cursor, cls_name: str, exclude_names: set, source_kind: str) -> List[Dict]:
+    fields: List[Dict] = []
+    seen = set()
+    for child in cls_cursor.get_children():
+        if child.kind.name != "FIELD_DECL":
+            continue
+        fname = child.spelling.strip()
+        if not fname or fname in seen or fname in exclude_names:
+            continue
+        if fname.startswith("m_pfn"):
+            continue
+        mapped = map_field_type(cindex, child)
+        if mapped is None:
+            continue
+        seen.add(fname)
+        access = child.access_specifier.name.lower() if child.access_specifier else "public"
+        fields.append(
+            {
+                "id": f"{cls_name}_{fname}",
+                "class_name": cls_name,
+                "name": fname,
+                "access": access,
+                "as_type": mapped["as_type"],
+                "cpp_kind": mapped["cpp_kind"],
+                "cpp_type": mapped["cpp_type"],
+                "raw_type": mapped["raw_type"],
+                "source_kind": source_kind,
+            }
+        )
+    fields.sort(key=lambda item: item["name"])
+    return fields
 
 
 def find_method_name_offset(raw_bytes: bytes, cursor, method_name: str) -> Tuple[int, int]:
@@ -473,111 +515,631 @@ def write_if_changed(path: Path, content: str) -> bool:
     return True
 
 
-def generate_as_base(manifest: Dict) -> str:
-    lines: List[str] = [
-        "namespace hl_gen {",
-        "}",
-        "",
-    ]
+def as_getter_setter_expr(field: Dict, field_enum_id: str) -> Tuple[str, str]:
+    kind = field["cpp_kind"]
+    if kind in ("Int", "Enum"):
+        return (
+            f"__hl_native::GetFieldInt(this.edict, {field_enum_id})",
+            f"__hl_native::SetFieldInt(this.edict, {field_enum_id}, v)",
+        )
+    if kind == "Float":
+        return (
+            f"__hl_native::GetFieldFloat(this.edict, {field_enum_id})",
+            f"__hl_native::SetFieldFloat(this.edict, {field_enum_id}, v)",
+        )
+    if kind == "Bool":
+        return (
+            f"__hl_native::GetFieldBool(this.edict, {field_enum_id})",
+            f"__hl_native::SetFieldBool(this.edict, {field_enum_id}, v)",
+        )
+    if kind == "Vec":
+        return (
+            f"__hl_native::GetFieldVec(this.edict, {field_enum_id})",
+            f"__hl_native::SetFieldVec(this.edict, {field_enum_id}, v)",
+        )
+    if kind == "String":
+        return (
+            f"__hl_native::GetFieldString(this.edict, {field_enum_id})",
+            f"__hl_native::SetFieldString(this.edict, {field_enum_id}, v)",
+        )
+    if kind == "Edict":
+        return (
+            f"__hl_native::GetFieldEdict(this.edict, {field_enum_id})",
+            f"__hl_native::SetFieldEdict(this.edict, {field_enum_id}, v)",
+        )
+    raise ValueError(f"Unsupported cpp_kind: {kind}")
 
-    for cls in manifest["base_classes"]:
-        name = cls["script_class"]
-        adapter = cls["adapter_type"]
-        lines.append(f"shared class {name} {{")
-        lines.append(f"    protected {adapter}@ m_adapter;")
-        lines.append("")
-        lines.append(f"    {name}() {{")
-        lines.append("    }")
-        lines.append("")
-        lines.append(f"    void AttachAdapter({adapter}@ adapter) {{")
-        lines.append("        @m_adapter = @adapter;")
-        lines.append("    }")
-        lines.append("")
-        lines.append(f"    {adapter}@ GetAdapter() const {{")
-        lines.append("        return @m_adapter;")
-        lines.append("    }")
-        lines.append("")
-        lines.append("    bool IsValid() const {")
-        lines.append("        return @m_adapter !is null && m_adapter.IsValid();")
-        lines.append("    }")
-        lines.append("")
-        lines.append("    EntityHandle GetHandle() const {")
-        lines.append("        if (@m_adapter is null) {")
-        lines.append("            return EntityHandle();")
-        lines.append("        }")
-        lines.append("        return m_adapter.GetHandle();")
-        lines.append("    }")
-        lines.append("")
-        lines.append("    string GetClassname() const {")
-        lines.append("        if (@m_adapter is null) {")
-        lines.append("            return \"\";")
-        lines.append("        }")
-        lines.append("        return m_adapter.GetClassname();")
-        lines.append("    }")
-        lines.append("")
 
-        for m in cls["methods"]:
+def generate_as_base(manifest: Dict, fields_by_class: Dict[str, List[Dict]], field_ids: Dict[str, int]) -> Tuple[str, str]:
+    base_lines: List[str] = []
+    extern_lines: List[str] = []
+
+    for cls in manifest["class_hierarchy"]:
+        cname = cls["name"]
+        base_name = cls["base_class"]
+        base_id = cls["base_class_id"]
+        is_abs = bool(cls.get("abstract", False))
+        kw = "abstract class" if is_abs else "class"
+        inherit = f" : {base_name}" if base_name else ""
+
+        extern_lines.append(f"external shared {kw} {cname};")
+        base_lines.append(f"shared {kw} {cname}{inherit} {{")
+
+        if base_name is None:
+            base_lines.append("    private EHANDLE m_edict;")
+            base_lines.append("")
+            base_lines.append("    EHANDLE get_edict() const property {")
+            base_lines.append("        return m_edict;")
+            base_lines.append("    }")
+            base_lines.append("")
+            base_lines.append("    entvars_t@ get_pev() const property {")
+            base_lines.append("        return __hl_native::GetEntVars(m_edict);")
+            base_lines.append("    }")
+            base_lines.append("")
+            base_lines.append("    bool IsValid() const {")
+            base_lines.append("        return __hl_native::IsValid(m_edict);")
+            base_lines.append("    }")
+            base_lines.append("")
+            base_lines.append("    string GetClassname() const {")
+            base_lines.append("        return __hl_native::GetClassname(m_edict);")
+            base_lines.append("    }")
+            base_lines.append("")
+
+        for m in cls.get("methods", []):
             mname = m["name"]
             ret = m["return_type"]
             params = ", ".join(m["params"])
-            param_names = [p.split()[-1] for p in m["params"]]
+            const_q = " const" if m.get("const", False) else ""
+            base_lines.append(f"    {ret} {mname}({params}){const_q} {{")
             if mname == "Classify":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        return @m_adapter !is null ? m_adapter.Classify() : 0;")
-                lines.append("    }")
+                base_lines.append("        return __hl_native::CallBase_Classify(this.edict);")
             elif mname == "IsAlive":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        return @m_adapter !is null && m_adapter.IsAlive();")
-                lines.append("    }")
+                base_lines.append("        return __hl_native::CallBase_IsAlive(this.edict);")
+            elif mname == "Spawn":
+                base_lines.append(f"        __hl_native::CallBase_Spawn(this.edict, {base_id});")
+            elif mname == "Precache":
+                base_lines.append(f"        __hl_native::CallBase_Precache(this.edict, {base_id});")
+            elif mname == "TakeDamage":
+                if cname == "CZombie":
+                    base_lines.append("        return __hl_native::CallOriginal_CZombie_TakeDamage(this.edict, pevInflictor, pevAttacker, flDamage, bitsDamageType);")
+                else:
+                    base_lines.append(f"        return __hl_native::CallBase_TakeDamage(this.edict, {base_id}, pevInflictor, pevAttacker, flDamage, bitsDamageType);")
             elif mname == "PrimaryAmmoIndex":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        return @m_adapter !is null ? m_adapter.PrimaryAmmoIndex() : -1;")
-                lines.append("    }")
+                base_lines.append("        return __hl_native::CallWeapon_PrimaryAmmoIndex(this.edict);")
             elif mname == "iItemSlot":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        return @m_adapter !is null ? m_adapter.GetItemSlot() : 0;")
-                lines.append("    }")
+                base_lines.append("        return __hl_native::CallWeapon_ItemSlot(this.edict);")
             elif mname == "CanDeploy":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        return @m_adapter !is null && m_adapter.CanDeploy();")
-                lines.append("    }")
+                base_lines.append("        return __hl_native::CallWeapon_CanDeploy(this.edict);")
             elif mname == "IsUseable":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        return @m_adapter !is null && m_adapter.IsUseable();")
-                lines.append("    }")
-            elif mname == "OnTakeDamage":
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("        if (@m_adapter is null) {")
-                lines.append("            return 0;")
-                lines.append("        }")
-                lines.append(f"        return m_adapter.ApplyTakeDamage({', '.join(param_names)});")
-                lines.append("    }")
-            else:
-                lines.append(f"    {ret} {mname}({params}) {{")
-                lines.append("    }")
-            lines.append("")
+                base_lines.append("        return __hl_native::CallWeapon_IsUseable(this.edict);")
+            base_lines.append("    }")
+            base_lines.append("")
 
-        lines.append("}")
-        lines.append("")
+        for f in fields_by_class.get(cname, []):
+            fname = f["name"]
+            atype = f["as_type"]
+            fid = str(field_ids[f["id"]])
+            get_expr, set_expr = as_getter_setter_expr(f, fid)
+            param_sig = f"const {atype} &in v" if atype in ("string", "Vector", "EHANDLE") else f"{atype} v"
+            base_lines.append(f"    {atype} get_{fname}() const property {{ return {get_expr}; }}")
+            base_lines.append(f"    void set_{fname}({param_sig}) property {{ {set_expr}; }}")
 
-        variant = cls.get("generated_variant")
-        if variant:
-            vname = variant["script_class"]
-            vbase = variant["base_class"]
-            lines.append(f"shared class {vname} : {vbase} {{")
-            lines.append("    int m_variantDamageScalePct = 100;")
-            lines.append("")
-            lines.append(f"    {vname}() {{")
-            lines.append("    }")
-            lines.append("")
-            lines.append("    int OnTakeDamage(float damage, int bitsDamageType) override {")
-            lines.append("        float scaled = damage * (float(m_variantDamageScalePct) / 100.0f);")
-            lines.append("        return CBaseMonster::OnTakeDamage(scaled, bitsDamageType);")
-            lines.append("    }")
-            lines.append("}")
-            lines.append("")
+        base_lines.append("}")
+        base_lines.append("")
 
-    return "\n".join(lines)
+    return "\n".join(base_lines), "\n".join(extern_lines) + "\n"
+
+
+def generate_field_cpp(all_fields: List[Dict], field_ids: Dict[str, int]) -> Tuple[str, str, str]:
+    header_fields = [f for f in all_fields if f["source_kind"] == "header"]
+    zombie_fields = [f for f in all_fields if f["source_kind"] == "zombie_cpp"]
+
+    h_lines = [
+        "#pragma once",
+        "",
+        "#include <string>",
+        "#include \"scripting/runtime/IGoldSrcHost.h\"",
+        "",
+        "namespace hl::scripting::generated {",
+        "",
+        "enum class EntityFieldId : int {",
+    ]
+    for f in all_fields:
+        h_lines.append(f"    {f['id']} = {field_ids[f['id']]},")
+    h_lines.extend(
+        [
+            "    Count = " + str(len(all_fields)),
+            "};",
+            "",
+            "int HL_GetEntityFieldInt(int edictIndex, int fieldId) noexcept;",
+            "bool HL_SetEntityFieldInt(int edictIndex, int fieldId, int value) noexcept;",
+            "float HL_GetEntityFieldFloat(int edictIndex, int fieldId) noexcept;",
+            "bool HL_SetEntityFieldFloat(int edictIndex, int fieldId, float value) noexcept;",
+            "bool HL_GetEntityFieldBool(int edictIndex, int fieldId) noexcept;",
+            "bool HL_SetEntityFieldBool(int edictIndex, int fieldId, bool value) noexcept;",
+            "Vec3Value HL_GetEntityFieldVec(int edictIndex, int fieldId) noexcept;",
+            "bool HL_SetEntityFieldVec(int edictIndex, int fieldId, const Vec3Value& value) noexcept;",
+            "std::string HL_GetEntityFieldString(int edictIndex, int fieldId);",
+            "bool HL_SetEntityFieldString(int edictIndex, int fieldId, const std::string& value);",
+            "int HL_GetEntityFieldEdict(int edictIndex, int fieldId) noexcept;",
+            "bool HL_SetEntityFieldEdict(int edictIndex, int fieldId, int targetEdictIndex) noexcept;",
+            "",
+            "int HL_CallBaseTakeDamage(int edictIndex, BaseClassId baseClass, int inflictorIndex, int attackerIndex, float damage, int bitsDamageType);",
+            "void HL_CallBaseSpawn(int edictIndex, BaseClassId baseClass);",
+            "void HL_CallBasePrecache(int edictIndex, BaseClassId baseClass);",
+            "bool HL_IsEntityOfClass(int edictIndex, BaseClassId cls) noexcept;",
+            "",
+            "}",
+            "",
+        ]
+    )
+
+    c_lines = [
+        "#include \"extdll.h\"",
+        "#include \"util.h\"",
+        "#include \"cbase.h\"",
+        "#include \"weapons.h\"",
+        "#include \"stage5_fields_gen.h\"",
+        "",
+        "extern \"C\" {",
+        "int HL_Script_Zombie_GetFieldInt(void* self, int fieldId);",
+        "int HL_Script_Zombie_SetFieldInt(void* self, int fieldId, int value);",
+        "float HL_Script_Zombie_GetFieldFloat(void* self, int fieldId);",
+        "int HL_Script_Zombie_SetFieldFloat(void* self, int fieldId, float value);",
+        "int HL_Script_Zombie_GetFieldBool(void* self, int fieldId);",
+        "int HL_Script_Zombie_SetFieldBool(void* self, int fieldId, int value);",
+        "void HL_Script_Zombie_GetFieldVec(void* self, int fieldId, float* outX, float* outY, float* outZ);",
+        "int HL_Script_Zombie_SetFieldVec(void* self, int fieldId, float x, float y, float z);",
+        "const char* HL_Script_Zombie_GetFieldString(void* self, int fieldId);",
+        "int HL_Script_Zombie_SetFieldString(void* self, int fieldId, const char* value);",
+        "int HL_Script_Zombie_GetFieldEdict(void* self, int fieldId);",
+        "int HL_Script_Zombie_SetFieldEdict(void* self, int fieldId, int targetEdictIndex);",
+        "int HL_Script_IsZombie(void* self);",
+        "}",
+        "",
+        "namespace hl_gen_access {",
+        "template <typename Tag, typename MemPtr, MemPtr Ptr>",
+        "struct FieldAccess {",
+        "    friend MemPtr GetFieldPtr(Tag) noexcept { return Ptr; }",
+        "};",
+    ]
+
+    for f in header_fields:
+        tag = f"Tag_{f['id']}"
+        mtype = f"{f['cpp_type']} {f['class_name']}::*"
+        c_lines.append(f"struct {tag} {{}};")
+        c_lines.append(f"{mtype} GetFieldPtr({tag}) noexcept;")
+        c_lines.append(f"template struct FieldAccess<{tag}, {mtype}, &{f['class_name']}::{f['name']}>;")
+
+    c_lines.extend(
+        [
+            "}",
+            "",
+            "namespace hl::scripting::generated {",
+            "namespace {",
+            "CBaseEntity* ResolveEntity(int edictIndex) noexcept {",
+            "    if (edictIndex < 0 || gpGlobals == nullptr || edictIndex >= gpGlobals->maxEntities || g_engfuncs.pfnPEntityOfEntIndex == nullptr) {",
+            "        return nullptr;",
+            "    }",
+            "    edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(edictIndex);",
+            "    if (ent == nullptr || ent->free) {",
+            "        return nullptr;",
+            "    }",
+            "    return static_cast<CBaseEntity*>(GET_PRIVATE(ent));",
+            "}",
+            "}",
+            "",
+            "int HL_GetEntityFieldInt(int edictIndex, int fieldId) noexcept {",
+            "    CBaseEntity* base = ResolveEntity(edictIndex);",
+            "    if (base == nullptr) return 0;",
+            "    switch (static_cast<EntityFieldId>(fieldId)) {",
+        ]
+    )
+    for f in header_fields:
+        if f["cpp_kind"] in ("Int", "Enum"):
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) return static_cast<int>(obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}));")
+            c_lines.append("        return 0;")
+    for f in zombie_fields:
+        if f["cpp_kind"] in ("Int", "Enum"):
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_GetFieldInt(base, fieldId);")
+    c_lines.extend(["    default: return 0;", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_SetEntityFieldInt(int edictIndex, int fieldId, int value) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] in ("Int", "Enum"):
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}) = static_cast<{f['cpp_type']}>(value); return true; }}")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] in ("Int", "Enum"):
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_SetFieldInt(base, fieldId, value) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend([
+        "float HL_GetEntityFieldFloat(int edictIndex, int fieldId) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return 0.0f;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Float":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) return obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}});")
+            c_lines.append("        return 0.0f;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Float":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_GetFieldFloat(base, fieldId);")
+    c_lines.extend(["    default: return 0.0f;", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_SetEntityFieldFloat(int edictIndex, int fieldId, float value) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Float":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}) = value; return true; }}")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Float":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_SetFieldFloat(base, fieldId, value) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_GetEntityFieldBool(int edictIndex, int fieldId) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Bool":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) return (obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}})) != 0;")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Bool":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_GetFieldBool(base, fieldId) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_SetEntityFieldBool(int edictIndex, int fieldId, bool value) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Bool":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}) = static_cast<{f['cpp_type']}>(value ? 1 : 0); return true; }}")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Bool":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_SetFieldBool(base, fieldId, value ? 1 : 0) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend([
+        "Vec3Value HL_GetEntityFieldVec(int edictIndex, int fieldId) noexcept {",
+        "    Vec3Value out{};",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return out;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Vec":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ const Vector& v = obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}); out = {{v.x, v.y, v.z}}; }}")
+            c_lines.append("        return out;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Vec":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: HL_Script_Zombie_GetFieldVec(base, fieldId, &out.x, &out.y, &out.z); return out;")
+    c_lines.extend(["    default: return out;", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_SetEntityFieldVec(int edictIndex, int fieldId, const Vec3Value& value) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Vec":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}) = Vector(value.x, value.y, value.z); return true; }}")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Vec":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_SetFieldVec(base, fieldId, value.x, value.y, value.z) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend([
+        "std::string HL_GetEntityFieldString(int edictIndex, int fieldId) {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return \"\";",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "String":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ string_t st = obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}); return st ? std::string(STRING(st)) : std::string(); }}")
+            c_lines.append("        return \"\";")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "String":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: {{ const char* s = HL_Script_Zombie_GetFieldString(base, fieldId); return s ? std::string(s) : std::string(); }}")
+    c_lines.extend(["    default: return \"\";", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_SetEntityFieldString(int edictIndex, int fieldId, const std::string& value) {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "String":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}}) = ALLOC_STRING(value.c_str()); return true; }}")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "String":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_SetFieldString(base, fieldId, value.c_str()) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend([
+        "int HL_GetEntityFieldEdict(int edictIndex, int fieldId) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return -1;",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Edict":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ edict_t* e = (obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}})).Get(); return (e != nullptr && !e->free) ? g_engfuncs.pfnIndexOfEdict(e) : -1; }}")
+            c_lines.append("        return -1;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Edict":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_GetFieldEdict(base, fieldId);")
+    c_lines.extend(["    default: return -1;", "    }", "}", ""])
+
+    c_lines.extend([
+        "bool HL_SetEntityFieldEdict(int edictIndex, int fieldId, int targetEdictIndex) noexcept {",
+        "    CBaseEntity* base = ResolveEntity(edictIndex);",
+        "    if (base == nullptr) return false;",
+        "    edict_t* target = nullptr;",
+        "    if (targetEdictIndex >= 0 && gpGlobals != nullptr && targetEdictIndex < gpGlobals->maxEntities && g_engfuncs.pfnPEntityOfEntIndex != nullptr) {",
+        "        target = g_engfuncs.pfnPEntityOfEntIndex(targetEdictIndex);",
+        "        if (target != nullptr && target->free) target = nullptr;",
+        "    }",
+        "    switch (static_cast<EntityFieldId>(fieldId)) {",
+    ])
+    for f in header_fields:
+        if f["cpp_kind"] == "Edict":
+            c_lines.append(f"    case EntityFieldId::{f['id']}:")
+            c_lines.append(f"        if (auto* obj = dynamic_cast<{f['class_name']}*>(base)) {{ (obj->*hl_gen_access::GetFieldPtr(hl_gen_access::Tag_{f['id']}{{}})).Set(target); return true; }}")
+            c_lines.append("        return false;")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Edict":
+            c_lines.append(f"    case EntityFieldId::{f['id']}: return HL_Script_Zombie_SetFieldEdict(base, fieldId, targetEdictIndex) != 0;")
+    c_lines.extend(["    default: return false;", "    }", "}", ""])
+
+    c_lines.extend(
+        [
+            "int HL_CallBaseTakeDamage(int edictIndex, BaseClassId baseClass, int inflictorIndex, int attackerIndex, float damage, int bitsDamageType) {",
+            "    CBaseEntity* base = ResolveEntity(edictIndex);",
+            "    if (base == nullptr || base->pev == nullptr) return 0;",
+            "    edict_t* world = g_engfuncs.pfnPEntityOfEntIndex(0);",
+            "    edict_t* infEnt = (inflictorIndex >= 0) ? g_engfuncs.pfnPEntityOfEntIndex(inflictorIndex) : world;",
+            "    edict_t* atkEnt = (attackerIndex >= 0) ? g_engfuncs.pfnPEntityOfEntIndex(attackerIndex) : world;",
+            "    entvars_t* infVars = (infEnt != nullptr && !infEnt->free) ? &infEnt->v : base->pev;",
+            "    entvars_t* atkVars = (atkEnt != nullptr && !atkEnt->free) ? &atkEnt->v : base->pev;",
+            "    if (baseClass == BaseClassId::CBaseMonster) {",
+            "        if (auto* m = dynamic_cast<CBaseMonster*>(base)) return m->CBaseMonster::TakeDamage(infVars, atkVars, damage, bitsDamageType);",
+            "        return 0;",
+            "    }",
+            "    if (baseClass == BaseClassId::CBaseEntity || baseClass == BaseClassId::CBaseDelay || baseClass == BaseClassId::CBaseAnimating || baseClass == BaseClassId::CBaseToggle) {",
+            "        return base->CBaseEntity::TakeDamage(infVars, atkVars, damage, bitsDamageType);",
+            "    }",
+            "    return base->TakeDamage(infVars, atkVars, damage, bitsDamageType);",
+            "}",
+            "",
+            "void HL_CallBaseSpawn(int edictIndex, BaseClassId baseClass) {",
+            "    CBaseEntity* base = ResolveEntity(edictIndex);",
+            "    if (base == nullptr) return;",
+            "    if (baseClass == BaseClassId::CBaseMonster) {",
+            "        if (auto* m = dynamic_cast<CBaseMonster*>(base)) m->CBaseMonster::Spawn();",
+            "        return;",
+            "    }",
+            "    base->CBaseEntity::Spawn();",
+            "}",
+            "",
+            "void HL_CallBasePrecache(int edictIndex, BaseClassId baseClass) {",
+            "    CBaseEntity* base = ResolveEntity(edictIndex);",
+            "    if (base == nullptr) return;",
+            "    if (baseClass == BaseClassId::CBaseMonster) {",
+            "        if (auto* m = dynamic_cast<CBaseMonster*>(base)) m->CBaseMonster::Precache();",
+            "        return;",
+            "    }",
+            "    base->CBaseEntity::Precache();",
+            "}",
+            "",
+            "bool HL_IsEntityOfClass(int edictIndex, BaseClassId cls) noexcept {",
+            "    CBaseEntity* base = ResolveEntity(edictIndex);",
+            "    if (base == nullptr) return false;",
+            "    switch (cls) {",
+            "    case BaseClassId::CBaseEntity: return true;",
+            "    case BaseClassId::CBaseDelay: return dynamic_cast<CBaseDelay*>(base) != nullptr;",
+            "    case BaseClassId::CBaseAnimating: return dynamic_cast<CBaseAnimating*>(base) != nullptr;",
+            "    case BaseClassId::CBaseToggle: return dynamic_cast<CBaseToggle*>(base) != nullptr;",
+            "    case BaseClassId::CBaseMonster: return dynamic_cast<CBaseMonster*>(base) != nullptr;",
+            "    case BaseClassId::CBasePlayerItem: return dynamic_cast<CBasePlayerItem*>(base) != nullptr;",
+            "    case BaseClassId::CBasePlayerWeapon: return dynamic_cast<CBasePlayerWeapon*>(base) != nullptr;",
+            "    case BaseClassId::CZombie: return HL_Script_IsZombie(base) != 0;",
+            "    default: return false;",
+            "    }",
+            "}",
+            "",
+            "}",
+            "",
+        ]
+    )
+
+    z_lines = [
+        "",
+        "namespace hl_zombie_access {",
+        "template <typename Tag, typename MemPtr, MemPtr Ptr>",
+        "struct FieldAccess {",
+        "    friend MemPtr GetFieldPtr(Tag) noexcept { return Ptr; }",
+        "};",
+    ]
+    for f in zombie_fields:
+        tag = f"Tag_{f['id']}"
+        mtype = f"{f['cpp_type']} CZombie::*"
+        z_lines.append(f"struct {tag} {{}};")
+        z_lines.append(f"{mtype} GetFieldPtr({tag}) noexcept;")
+        z_lines.append(f"template struct FieldAccess<{tag}, {mtype}, &CZombie::{f['name']}>;")
+    z_lines.append("}")
+    z_lines.append("")
+    z_lines.append("extern \"C\" {")
+    z_lines.append("static CZombie* AsZombie(void* self) {")
+    z_lines.append("    return self != NULL ? dynamic_cast<CZombie*>(static_cast<CBaseEntity*>(self)) : NULL;")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_IsZombie(void* self) {")
+    z_lines.append("    return AsZombie(self) != NULL ? 1 : 0;")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_GetFieldInt(void* self, int fieldId) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] in ("Int", "Enum"):
+            z_lines.append(f"    case {field_ids[f['id']]}: return static_cast<int>(obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()));")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_SetFieldInt(void* self, int fieldId, int value) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] in ("Int", "Enum"):
+            z_lines.append(f"    case {field_ids[f['id']]}: obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()) = static_cast<{f['cpp_type']}>(value); return 1;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("float HL_Script_Zombie_GetFieldFloat(void* self, int fieldId) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0.0f;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Float":
+            z_lines.append(f"    case {field_ids[f['id']]}: return obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}());")
+    z_lines.append("    default: return 0.0f;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_SetFieldFloat(void* self, int fieldId, float value) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Float":
+            z_lines.append(f"    case {field_ids[f['id']]}: obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()) = value; return 1;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_GetFieldBool(void* self, int fieldId) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Bool":
+            z_lines.append(f"    case {field_ids[f['id']]}: return (obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}())) != 0 ? 1 : 0;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_SetFieldBool(void* self, int fieldId, int value) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Bool":
+            z_lines.append(f"    case {field_ids[f['id']]}: obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()) = static_cast<{f['cpp_type']}>(value ? 1 : 0); return 1;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("void HL_Script_Zombie_GetFieldVec(void* self, int fieldId, float* outX, float* outY, float* outZ) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) { *outX = 0.0f; *outY = 0.0f; *outZ = 0.0f; return; }")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Vec":
+            z_lines.append(f"    case {field_ids[f['id']]}: {{ const Vector& v = obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()); *outX = v.x; *outY = v.y; *outZ = v.z; return; }}")
+    z_lines.append("    default: *outX = 0.0f; *outY = 0.0f; *outZ = 0.0f; return;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_SetFieldVec(void* self, int fieldId, float x, float y, float z) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Vec":
+            z_lines.append(f"    case {field_ids[f['id']]}: obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()) = Vector(x, y, z); return 1;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("const char* HL_Script_Zombie_GetFieldString(void* self, int fieldId) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return \"\";")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "String":
+            z_lines.append(f"    case {field_ids[f['id']]}: {{ string_t st = obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()); return st ? STRING(st) : \"\"; }}")
+    z_lines.append("    default: return \"\";")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_SetFieldString(void* self, int fieldId, const char* value) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL || value == NULL) return 0;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "String":
+            z_lines.append(f"    case {field_ids[f['id']]}: obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}()) = ALLOC_STRING(value); return 1;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_GetFieldEdict(void* self, int fieldId) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return -1;")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Edict":
+            z_lines.append(f"    case {field_ids[f['id']]}: {{ edict_t* e = (obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}())).Get(); return (e != NULL && !e->free) ? g_engfuncs.pfnIndexOfEdict(e) : -1; }}")
+    z_lines.append("    default: return -1;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("int HL_Script_Zombie_SetFieldEdict(void* self, int fieldId, int targetEdictIndex) {")
+    z_lines.append("    CZombie* obj = AsZombie(self);")
+    z_lines.append("    if (obj == NULL) return 0;")
+    z_lines.append("    edict_t* target = NULL;")
+    z_lines.append("    if (targetEdictIndex >= 0 && gpGlobals != NULL && targetEdictIndex < gpGlobals->maxEntities && g_engfuncs.pfnPEntityOfEntIndex != NULL) {")
+    z_lines.append("        target = g_engfuncs.pfnPEntityOfEntIndex(targetEdictIndex);")
+    z_lines.append("        if (target != NULL && target->free) target = NULL;")
+    z_lines.append("    }")
+    z_lines.append("    switch (fieldId) {")
+    for f in zombie_fields:
+        if f["cpp_kind"] == "Edict":
+            z_lines.append(f"    case {field_ids[f['id']]}: (obj->*hl_zombie_access::GetFieldPtr(hl_zombie_access::Tag_{f['id']}())).Set(target); return 1;")
+    z_lines.append("    default: return 0;")
+    z_lines.append("    }")
+    z_lines.append("}")
+    z_lines.append("}")
+    z_lines.append("")
+
+    return "\n".join(h_lines), "\n".join(c_lines), "\n".join(z_lines)
 
 
 def generate_cpp_glue(manifest: Dict, manifest_sha: str, target_abi: str) -> Tuple[str, str]:
@@ -621,7 +1183,16 @@ def generate_cpp_glue(manifest: Dict, manifest_sha: str, target_abi: str) -> Tup
     return hdr, src
 
 
-def instrument_zombie_cpp(raw_bytes: bytes, rel_source: str, class_close_offset: int, class_close_line: int, name_start: int, name_end: int, hook: Dict) -> str:
+def instrument_zombie_cpp(
+    raw_bytes: bytes,
+    rel_source: str,
+    class_close_offset: int,
+    class_close_line: int,
+    name_start: int,
+    name_end: int,
+    hook: Dict,
+    zombie_bridge_footer: str,
+) -> str:
     norm_bytes = raw_bytes.replace(b"\r\n", b"\n")
 
     def map_offset(orig_off: int) -> int:
@@ -637,10 +1208,7 @@ def instrument_zombie_cpp(raw_bytes: bytes, rel_source: str, class_close_offset:
         f"#line {class_close_line} \"{rel_source}\"\n"
     ).encode("utf-8")
 
-    pieces = []
-    header = f"#line 1 \"{rel_source}\"\n".encode("utf-8")
-    pieces.append(header)
-
+    pieces = [f"#line 1 \"{rel_source}\"\n".encode("utf-8")]
     if c_off < n_start:
         pieces.append(norm_bytes[:c_off])
         pieces.append(decl_insert)
@@ -690,6 +1258,7 @@ int CZombie::TakeDamage(entvars_t *pevInflictor, entvars_t *pevAttacker, float f
         __hl_as_tramp_CZombie_TakeDamage,
         this);
 }}
+{zombie_bridge_footer}
 #else
 int CZombie::TakeDamage(entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType)
 {{
@@ -702,7 +1271,7 @@ int CZombie::TakeDamage(entvars_t *pevInflictor, entvars_t *pevAttacker, float f
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Stage 3 Clang 18 AST code generator")
+    parser = argparse.ArgumentParser(description="Stage 5 Clang 18 AST code generator")
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--compile-commands", required=True)
     parser.add_argument("--source-root", required=True)
@@ -712,7 +1281,7 @@ def main() -> int:
     parser.add_argument("--clang-library", default="")
     parser.add_argument("--report", default="")
     parser.add_argument("--check-only", action="store_true")
-    parser.add_argument("--override-source", action="append", default=[], help="rel_path=abs_override_path")
+    parser.add_argument("--override-source", action="append", default=[])
     args = parser.parse_args()
 
     source_root = Path(args.source_root).resolve()
@@ -747,23 +1316,16 @@ def main() -> int:
     tu = idx.parse(str(zombie_path), args=clang_flags, options=parse_opts)
     diags = check_fatal_diagnostics(tu, rel_zombie)
 
-    cls_cursor, decls, defs = find_class_and_methods(tu, hook["class_name"], hook["method_name"], zombie_path)
+    cls_cursor, _, defs = find_class_and_methods(tu, hook["class_name"], hook["method_name"], zombie_path)
     expected_ret = normalize_canonical_type(hook["canonical_return"])
     expected_params = [normalize_canonical_type(p) for p in hook["canonical_params"]]
     expected_sig = f"{expected_ret} ({', '.join(expected_params)})"
     expected_cc_name = EXPECTED_CC_BY_ABI[args.target_abi]
 
     if cls_cursor is None:
-        raise SystemExit(
-            f"ERROR: Class '{hook['class_name']}' definition not found in '{rel_zombie}'."
-        )
+        raise SystemExit(f"ERROR: Class '{hook['class_name']}' definition not found in '{rel_zombie}'.")
 
-    candidates = []
-    for d in defs:
-        sig = format_method_sig(d)
-        cc = cursor_calling_convention(cindex, d)
-        candidates.append((d, sig, cc))
-
+    candidates = [(d, format_method_sig(d), cursor_calling_convention(cindex, d)) for d in defs]
     if len(candidates) != 1:
         cand_desc = "\n".join(
             f"  - {rel_zombie}:{d.location.line}:{d.location.column} -> {sig} [cc={cc}]"
@@ -777,45 +1339,70 @@ def main() -> int:
     matched_def, observed_sig, observed_cc = candidates[0]
     if observed_sig != expected_sig:
         raise SystemExit(
-            f"ERROR: Signature mismatch for '{hook['qualified_name']}' in '{rel_zombie}:{matched_def.location.line}:{matched_def.location.column}'.\n"
+            f"ERROR: Signature mismatch for '{hook['qualified_name']}'.\n"
             f"Expected: {expected_sig}\nObserved: {observed_sig}"
         )
     if observed_cc != expected_cc_name:
         raise SystemExit(
-            f"ERROR: Calling convention mismatch for '{hook['qualified_name']}' under target ABI '{args.target_abi}'.\n"
+            f"ERROR: Calling convention mismatch for '{hook['qualified_name']}' under '{args.target_abi}'.\n"
             f"Expected: {expected_cc_name}\nObserved: {observed_cc}"
         )
 
-    base_reports = []
     transitive_deps = set(collect_transitive_includes(tu, source_root))
     transitive_deps.add(rel_zombie)
     transitive_deps.add(normalize_rel_path(manifest_path, source_root))
 
-    for base_cls in manifest["base_classes"]:
-        inc_lines = "\n".join(f"#include \"{h}\"" for h in base_cls["probe_includes"])
-        probe_name = f"__hl_probe_{base_cls['name']}.cpp"
-        probe_tu = idx.parse(
-            probe_name,
-            args=clang_flags,
-            unsaved_files=[(probe_name, inc_lines + "\n")],
-            options=parse_opts,
-        )
-        check_fatal_diagnostics(probe_tu, probe_name)
-        b_cursor, _, _ = find_class_and_methods(probe_tu, base_cls["qualified_name"], "", None)
-        if b_cursor is None:
-            raise SystemExit(
-                f"ERROR: Base class '{base_cls['qualified_name']}' not found via header '{base_cls['header_file']}'."
-            )
-        hdr_norm = normalize_rel_path(Path(b_cursor.location.file.name), source_root)
-        transitive_deps.update(collect_transitive_includes(probe_tu, source_root))
-        base_reports.append(
+    probe_cache: Dict[Tuple[str, ...], object] = {}
+    class_reports = []
+    fields_by_class: Dict[str, List[Dict]] = {}
+    all_fields: List[Dict] = []
+
+    for cls_spec in manifest["class_hierarchy"]:
+        cname = cls_spec["name"]
+        skind = cls_spec.get("source_kind", "header")
+        excludes = set(cls_spec.get("exclude_fields", []))
+        if skind == "zombie_cpp":
+            c_cur = cls_cursor
+            hdr_norm = rel_zombie
+        else:
+            inc_key = tuple(cls_spec["probe_includes"])
+            if inc_key not in probe_cache:
+                inc_lines = "\n".join(f"#include \"{h}\"" for h in inc_key)
+                probe_name = f"__hl_probe_{len(probe_cache)}.cpp"
+                ptu = idx.parse(
+                    probe_name,
+                    args=clang_flags,
+                    unsaved_files=[(probe_name, inc_lines + "\n")],
+                    options=parse_opts,
+                )
+                check_fatal_diagnostics(ptu, probe_name)
+                transitive_deps.update(collect_transitive_includes(ptu, source_root))
+                probe_cache[inc_key] = ptu
+            c_cur, _, _ = find_class_and_methods(probe_cache[inc_key], cname, "", None)
+            if c_cur is None:
+                raise SystemExit(f"ERROR: Class '{cname}' not found via includes {cls_spec['probe_includes']}.")
+            hdr_norm = normalize_rel_path(Path(c_cur.location.file.name), source_root)
+
+        cfields = extract_class_fields(cindex, c_cur, cname, excludes, skind)
+        fields_by_class[cname] = cfields
+        all_fields.extend(cfields)
+        class_reports.append(
             {
-                "name": base_cls["name"],
+                "name": cname,
                 "header": hdr_norm,
-                "line": b_cursor.location.line,
-                "column": b_cursor.location.column,
+                "line": c_cur.location.line,
+                "column": c_cur.location.column,
+                "field_count": len(cfields),
+                "private_field_count": sum(1 for f in cfields if f["access"] == "private"),
             }
         )
+
+    found_qualified = {f"{f['class_name']}::{f['name']}" for f in all_fields}
+    for req in manifest.get("required_fields", []):
+        if req not in found_qualified:
+            raise SystemExit(f"ERROR: Required field '{req}' missing from extracted AST fields.")
+
+    field_ids: Dict[str, int] = {f["id"]: i for i, f in enumerate(all_fields)}
 
     raw_zombie = zombie_path.read_bytes()
     class_close_off, class_close_line = find_class_closing_offset(raw_zombie, cls_cursor)
@@ -840,7 +1427,19 @@ def main() -> int:
             "extent_start_offset": matched_def.extent.start.offset,
             "extent_end_offset": matched_def.extent.end.offset,
         },
-        "base_classes": base_reports,
+        "classes": class_reports,
+        "field_count": len(all_fields),
+        "fields": [
+            {
+                "id": f["id"],
+                "enum_value": field_ids[f["id"]],
+                "class_name": f["class_name"],
+                "name": f["name"],
+                "access": f["access"],
+                "as_type": f["as_type"],
+            }
+            for f in all_fields
+        ],
         "transitive_dependency_count": len(transitive_deps),
         "non_fatal_diagnostic_count": len(diags),
     }
@@ -855,15 +1454,21 @@ def main() -> int:
         raise SystemExit("ERROR: --output-dir is required unless --check-only is set")
 
     out_dir = Path(args.output_dir).resolve()
-    gen_zombie = instrument_zombie_cpp(raw_zombie, rel_zombie, class_close_off, class_close_line, name_start, name_end, hook)
+    fields_h, fields_cpp, zombie_bridge_footer = generate_field_cpp(all_fields, field_ids)
+    gen_zombie = instrument_zombie_cpp(
+        raw_zombie, rel_zombie, class_close_off, class_close_line, name_start, name_end, hook, zombie_bridge_footer
+    )
     gen_hdr, gen_src = generate_cpp_glue(manifest, manifest_sha, args.target_abi)
-    gen_as = generate_as_base(manifest)
+    gen_base_as, gen_extern_as = generate_as_base(manifest, fields_by_class, field_ids)
 
     outputs = {
         "dlls/zombie.cpp": gen_zombie,
         "cpp/stage3_dispatch_gen.h": gen_hdr,
         "cpp/stage3_dispatch_gen.cpp": gen_src,
-        "scripts/hl_generated_base.as": gen_as,
+        "cpp/stage5_fields_gen.h": fields_h,
+        "cpp/stage5_fields_gen.cpp": fields_cpp,
+        "scripts/hl_generated_base.as": gen_base_as,
+        "scripts/hl_generated_extern.as": gen_extern_as,
     }
 
     output_hashes = {}
@@ -881,13 +1486,20 @@ def main() -> int:
     if args.depfile:
         dep_path = Path(args.depfile).resolve()
         target_file = (out_dir / "dlls/zombie.cpp").as_posix()
-        dep_list = " ".join((source_root / d).as_posix().replace(" ", "\\ ") for d in sorted(transitive_deps) if (source_root / d).is_file())
+        dep_list = " ".join(
+            (source_root / d).as_posix().replace(" ", "\\ ")
+            for d in sorted(transitive_deps)
+            if (source_root / d).is_file()
+        )
         write_if_changed(dep_path, f"{target_file.replace(' ', '\\ ')}: {dep_list}\n")
 
     if args.report:
         write_if_changed(Path(args.report), json.dumps(metadata, indent=2, sort_keys=True) + "\n")
 
-    print(f"[hl_codegen] OK target_abi={args.target_abi} hook={hook['id']} cc={observed_cc} outputs={len(outputs)}")
+    print(
+        f"[hl_codegen] OK target_abi={args.target_abi} hook={hook['id']} cc={observed_cc} "
+        f"fields={len(all_fields)} outputs={len(outputs)}"
+    )
     return 0
 
 

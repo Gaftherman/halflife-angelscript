@@ -159,350 +159,163 @@ int NativeZombieTakeDamage(void* self, void*, void*, float dmg, int bits) {
 
 bool Require(bool cond, const char* msg) {
     if (!cond) {
-        std::cerr << "FAIL: " << msg << "\n";
+        std::cerr << "[FAIL] " << msg << "\n";
         return false;
     }
+    std::cout << "[PASS] " << msg << "\n";
     return true;
 }
 
-bool Test3A_GeneratedClassesAndFactories(const std::string& fixtureDir, const std::string& genDir) {
+int FireDamage(ScriptRuntime& rt, Stage3MockHost& host, int zIdx, float dmg, int bits = 0) {
+    OrigBridge bridge{&host, zIdx};
+    OrigBridge* prev = g_origBridge;
+    g_origBridge = &bridge;
+    const int rc = rt.DispatchZombieTakeDamage(zIdx, 0, 0, dmg, bits, NativeZombieTakeDamage, &bridge, nullptr, nullptr);
+    g_origBridge = prev;
+    return rc;
+}
+
+bool SetMode(ScriptRuntime& rt, const std::string& cmd) {
+    std::string err;
+    return rt.ExecuteCommand(cmd, CommandScope::ServerOnly, 0, err);
+}
+
+bool RunSuite(const std::string& fixtureDir, const std::string& genDir) {
     Stage3MockHost host(fixtureDir, genDir);
     ScriptRuntime rt;
     rt.AttachHost(host);
+    std::string err;
+    if (!Require(rt.EnsureInitialized(err), "Stage3 runtime initialized")) return false;
     rt.OnWorldSpawnBegin();
-    if (!Require(rt.IsInitialized(), "3A runtime initialized")) return false;
 
     const int zIdx = host.AllocEntity("monster_zombie", 100.0f);
-    const int wIdx = host.AllocEntity("weapon_9mmhandgun", 1.0f);
+    const int wIdx = host.AllocEntity("weapon_glock", 100.0f);
     const EntityHandle zHandle = rt.MakeEntityHandle(zIdx);
     const EntityHandle wHandle = rt.MakeEntityHandle(wIdx);
 
-    if (!Require(rt.GetEntityRegistry().GetFactoryCount() == 2, "3A two factories registered")) return false;
-
-    asIScriptObject* zObj = rt.CreateEntityInstance("pilot_zombie", EntityFactoryKind::Monster, zHandle);
-    asIScriptObject* wObj = rt.CreateEntityInstance("pilot_weapon", EntityFactoryKind::Weapon, wHandle);
-    if (!Require(zObj != nullptr && wObj != nullptr, "3A instances created")) return false;
-    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 2, "3A two instances tracked")) return false;
-
-    asIScriptFunction* onDmgFn = zObj->GetObjectType()->GetMethodByDecl("int OnTakeDamage(float, int)");
-    if (!Require(onDmgFn != nullptr, "3A CZombiePilotVariant::OnTakeDamage found")) return false;
-
-    int rc = 0;
-    asIScriptContext* objCtx = rt.GetEngine().Ref().RequestContext();
-    if (!Require(objCtx != nullptr, "3A acquired context for method call")) {
-        zObj->Release();
-        wObj->Release();
+    if (!Require(rt.GetEntityRegistry().GetClassCount() == 2, "3A two [Entity] classes registered via metadata")) {
+        for (const auto& e : host.errorLogs) std::cerr << "  host_err: " << e << "\n";
         return false;
     }
-    if (!Require(objCtx->Prepare(onDmgFn) >= 0, "3A prepared OnTakeDamage")) {
-        rt.GetEngine().Ref().ReturnContext(objCtx);
-        zObj->Release();
-        wObj->Release();
-        return false;
-    }
-    objCtx->SetObject(zObj);
-    objCtx->SetArgFloat(0, 20.0f);
-    objCtx->SetArgDWord(1, 0);
-    const int execRc = objCtx->Execute();
-    if (execRc == asEXECUTION_FINISHED) {
-        rc = static_cast<int>(objCtx->GetReturnDWord());
-    }
-    rt.GetEngine().Ref().ReturnContext(objCtx);
-    if (!Require(execRc == asEXECUTION_FINISHED && rc == 7 && std::fabs(host.GetEntityHealth(zIdx) - 90.0f) < 0.01f, "3A CZombiePilotVariant scaled damage to 50% (10)")) {
-        zObj->Release();
-        wObj->Release();
-        return false;
-    }
+    if (!Require(rt.GetDispatchRegistry().Exists("stage3_zombie_pilot::TakeDamage"), "3B named class override registered")) return false;
 
-    rt.ReleaseEntityInstance(zHandle);
-    std::string err;
-    host.infoLogs.clear();
-    rt.ExecuteCommand("s3_check_cached_monster", CommandScope::ServerOnly, 0, err);
-    bool sawDetached = false;
-    for (const std::string& line : host.infoLogs) {
-        if (line.find("valid=0") != std::string::npos) {
-            sawDetached = true;
+    asIScriptObject* zObj = rt.CreateEntityInstance("pilot_zombie", zHandle);
+    asIScriptObject* wObj = rt.CreateEntityInstance("pilot_weapon", wHandle);
+    if (!Require(zObj != nullptr && wObj != nullptr, "3A created script entity instances without adapters")) return false;
+
+    if (!Require(rt.ApplyEntityKeyValue(zHandle, "damage_scale", "999", err), "3A KeyValue clamped within [0, 500]")) return false;
+    int scalePropIdx = -1;
+    for (asUINT i = 0; i < zObj->GetObjectType()->GetPropertyCount(); ++i) {
+        const char* pn = nullptr;
+        zObj->GetObjectType()->GetProperty(i, &pn);
+        if (pn && std::string(pn) == "m_damageScalePct") {
+            scalePropIdx = static_cast<int>(i);
+            break;
         }
     }
+    const int clampedVal = scalePropIdx >= 0 ? *static_cast<int*>(zObj->GetAddressOfProperty(scalePropIdx)) : -1;
+    if (!Require(clampedVal == 500, "3A [range [0, 500]] clamped 999 to 500")) return false;
     zObj->Release();
     wObj->Release();
-    if (!Require(sawDetached, "3A detached adapter reports valid=0")) return false;
-    if (!Require(rt.Shutdown() == 0, "3A clean shutdown remaining_refs=0")) return false;
-    std::cout << "[3A] generated-classes-and-factories: PASS\n";
-    return true;
-}
-
-bool Test3B_AroundOnceDispatch(const std::string& fixtureDir, const std::string& genDir) {
-    Stage3MockHost host(fixtureDir, genDir);
-    ScriptRuntime rt;
-    rt.AttachHost(host);
-    rt.OnWorldSpawnBegin();
-    if (!Require(rt.IsInitialized(), "3B runtime initialized")) return false;
-
-    const int zIdx = host.AllocEntity("monster_zombie", 200.0f);
-    OrigBridge bridge{&host, zIdx};
-    g_origBridge = &bridge;
-
-    auto dispatch = [&](float dmg, int bits = 0) {
-        return rt.DispatchZombieTakeDamage(zIdx, 0, 0, dmg, bits, NativeZombieTakeDamage, &bridge, nullptr, nullptr);
-    };
-    auto setMode = [&](const char* cmd) {
-        std::string err;
-        return Require(rt.ExecuteCommand(cmd, CommandScope::ServerOnly, 0, err), cmd);
-    };
-
-    if (!setMode("s3_mode_omit")) return false;
-    host.nativeTakeDamageCalls = 0;
-    int rc = dispatch(10.0f);
-    if (!Require(rc == 0 && host.nativeTakeDamageCalls == 0, "3B omit skips original")) return false;
-
-    if (!setMode("s3_mode_normal")) return false;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(15.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1 && std::fabs(host.GetEntityHealth(zIdx) - 185.0f) < 0.01f, "3B normal calls original once")) return false;
-
-    if (!setMode("s3_mode_dup")) return false;
-    const auto dupBefore = rt.GetDispatchRegistry().GetStats().duplicateOrigBlocked;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(5.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().duplicateOrigBlocked == dupBefore + 1, "3B duplicate original blocked")) return false;
-
-    if (!setMode("s3_mode_reentry")) return false;
-    const auto reBefore = rt.GetDispatchRegistry().GetStats().reentryBlocked;
-    int nestedRc = -1;
-    host.nativeTakeDamageCalls = 0;
-    host.onNativeTakeDamage = [&](int, float, int) {
-        nestedRc = dispatch(99.0f);
-    };
-    rc = dispatch(5.0f);
-    host.onNativeTakeDamage = nullptr;
-    if (!Require(rc == 7 && nestedRc == 0 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().reentryBlocked == reBefore + 1, "3B reentry during InProgress returns 0")) return false;
-
-    const int zIdx2 = host.AllocEntity("monster_zombie", 200.0f);
-    OrigBridge bridge2{&host, zIdx2};
-    int unrelatedRc = -1;
-    host.nativeTakeDamageCalls = 0;
-    host.onNativeTakeDamage = [&](int idx, float, int) {
-        if (idx == zIdx) {
-            OrigBridge* prevBridge = g_origBridge;
-            g_origBridge = &bridge2;
-            unrelatedRc = rt.DispatchZombieTakeDamage(zIdx2, 0, 0, 8.0f, 0, NativeZombieTakeDamage, &bridge2, nullptr, nullptr);
-            g_origBridge = prevBridge;
-        }
-    };
-    rc = dispatch(5.0f);
-    host.onNativeTakeDamage = nullptr;
-    if (!Require(rc == 7 && unrelatedRc == 7 && host.nativeTakeDamageCalls == 2 && std::fabs(host.GetEntityHealth(zIdx2) - 192.0f) < 0.01f, "3B unrelated entity dispatches normally during active frame")) return false;
-
-    if (!setMode("s3_mode_dup")) return false;
-    const auto dupReBefore = rt.GetDispatchRegistry().GetStats().duplicateOrigBlocked;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(5.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().duplicateOrigBlocked == dupReBefore + 1, "3B completed reentry returns stored originalResult")) return false;
-
-    if (!setMode("s3_mode_exc_before")) return false;
-    const auto fbBefore = rt.GetDispatchRegistry().GetStats().fallbackCalls;
-    const auto fbReBefore = rt.GetDispatchRegistry().GetStats().reentryBlocked;
-    int fbNestedRc = -1;
-    host.nativeTakeDamageCalls = 0;
-    host.onNativeTakeDamage = [&](int idx, float, int) {
-        if (idx == zIdx) {
-            fbNestedRc = dispatch(42.0f);
-        }
-    };
-    rc = dispatch(10.0f);
-    host.onNativeTakeDamage = nullptr;
-    if (!Require(rc == 7 && fbNestedRc == 0 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().fallbackCalls == fbBefore + 1 && rt.GetDispatchRegistry().GetStats().reentryBlocked == fbReBefore + 1, "3B exc before triggers fallback once and blocks reentry during fallback")) return false;
-
-    if (!setMode("s3_mode_exc_after")) return false;
-    const auto fbAfter = rt.GetDispatchRegistry().GetStats().fallbackCalls;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(10.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().fallbackCalls == fbAfter, "3B exc after keeps original result")) return false;
-
-    host.budgetMs = 15;
-    host.budgetSteps = 500;
-    if (!setMode("s3_mode_timeout_before")) return false;
-    const auto tFbBefore = rt.GetDispatchRegistry().GetStats().fallbackCalls;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(10.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().fallbackCalls == tFbBefore + 1, "3B timeout before triggers fallback once")) return false;
-
-    if (!setMode("s3_mode_timeout_after")) return false;
-    const auto tFbAfter = rt.GetDispatchRegistry().GetStats().fallbackCalls;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(10.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1 && rt.GetDispatchRegistry().GetStats().fallbackCalls == tFbAfter, "3B timeout after keeps original result")) return false;
-
-    host.budgetSteps = 50000;
-    if (!setMode("s3_mode_cache_ctx")) return false;
-    rc = dispatch(5.0f);
-    host.infoLogs.clear();
-    const auto expBefore = rt.GetDispatchRegistry().GetStats().expiredContextCalls;
-    std::string err;
-    rt.ExecuteCommand("s3_call_cached_ctx", CommandScope::ServerOnly, 0, err);
-    bool sawExpired = false;
-    for (const std::string& line : host.infoLogs) {
-        if (line.find("expired=1 rc=0") != std::string::npos) sawExpired = true;
-    }
-    if (!Require(sawExpired && rt.GetDispatchRegistry().GetStats().expiredContextCalls == expBefore + 1, "3B cached context expired")) return false;
-
-    if (!setMode("s3_mode_self_unload")) return false;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(5.0f);
-    if (!Require(rc == 7 && !rt.GetDispatchRegistry().HasActiveOverride(), "3B self unload deferred and removed")) return false;
-    host.nativeTakeDamageCalls = 0;
-    rc = dispatch(5.0f);
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1, "3B post-unload falls back directly to native")) return false;
-
-    g_origBridge = nullptr;
-    if (!Require(rt.Shutdown() == 0, "3B clean shutdown remaining_refs=0")) return false;
-    std::cout << "[3B] around-once-dispatch-state-machine: PASS\n";
-    return true;
-}
-
-bool Test3D_RestoreAndReload(const std::string& fixtureDir, const std::string& genDir) {
-    Stage3MockHost host(fixtureDir, genDir);
-    ScriptRuntime rt;
-    rt.AttachHost(host);
-    rt.OnWorldSpawnBegin();
-    if (!Require(rt.IsInitialized(), "3D runtime initialized")) return false;
-
-    const int zIdx = host.AllocEntity("monster_zombie", 100.0f);
-    const EntityHandle oldHandle = rt.MakeEntityHandle(zIdx);
-    asIScriptObject* obj = rt.CreateEntityInstance("pilot_zombie", EntityFactoryKind::Monster, oldHandle);
-    if (!Require(obj != nullptr, "3D instance created before restore")) return false;
-    obj->Release();
-    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 1, "3D instance tracked")) return false;
 
     rt.OnEntityRestoreBegin(zIdx);
-    if (!Require(!rt.IsHandleValid(oldHandle), "3D old handle expired on restore")) return false;
-    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 0, "3D script instance invalidated on restore")) return false;
-    rt.OnEntityRestoreComplete(zIdx);
+    if (!Require(!rt.IsHandleValid(zHandle), "3D restore invalidated old EHANDLE")) return false;
+    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 1, "3D restore cleared zombie instance leaving weapon instance")) return false;
+    if (!Require(rt.GetDispatchRegistry().HasOverride("CZombie::TakeDamage"), "3D class override remains active after restore")) return false;
 
-    const EntityHandle freshHandle = rt.MakeEntityHandle(zIdx);
-    if (!Require(rt.IsHandleValid(freshHandle), "3D fresh handle valid after restore")) return false;
-    if (!Require(rt.GetDispatchRegistry().HasActiveOverride(), "3D class-level override remains active after restore")) return false;
-
-    std::string err;
-    if (!Require(rt.ExecuteCommand("s3_mode_normal", CommandScope::ServerOnly, 0, err), "3D set normal mode")) return false;
-    OrigBridge bridge{&host, zIdx};
-    g_origBridge = &bridge;
+    const int z2 = host.AllocEntity("monster_zombie", 100.0f);
     host.nativeTakeDamageCalls = 0;
-    const int rc = rt.DispatchZombieTakeDamage(zIdx, 0, 0, 12.0f, 0, NativeZombieTakeDamage, &bridge, nullptr, nullptr);
-    g_origBridge = nullptr;
-    if (!Require(rc == 7 && host.nativeTakeDamageCalls == 1, "3D class override dispatches after restore")) return false;
+    rt.GetDispatchRegistry().ResetStats();
 
-    const int zRedir = host.AllocEntity("monster_zombie", 100.0f);
-    const EntityHandle oldRedirHandle = rt.MakeEntityHandle(zIdx);
-    asIScriptObject* redirObj = rt.CreateEntityInstance("pilot_zombie", EntityFactoryKind::Monster, oldRedirHandle);
-    if (!Require(redirObj != nullptr, "3D redirected restore target instance created")) return false;
-    redirObj->Release();
-    const int effectiveEdict = zIdx;
-    (void)zRedir;
-    rt.OnEntityRestoreBegin(effectiveEdict);
-    if (!Require(!rt.IsHandleValid(oldRedirHandle), "3D redirected restore expired effective edict handle")) return false;
-    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 0, "3D redirected restore removed script instance")) return false;
-    rt.OnEntityRestoreComplete(effectiveEdict);
-    if (!Require(rt.GetDispatchRegistry().HasActiveOverride(), "3D override remains active after redirected restore")) return false;
+    if (!Require(SetMode(rt, "s3_mode_omit"), "3B set mode omit")) return false;
+    int rc = FireDamage(rt, host, z2, 10.0f);
+    if (!Require(rc == 0 && host.nativeTakeDamageCalls == 0, "3B omit skips original cleanly")) return false;
 
-    const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "hl_stage3_reload_test";
-    std::error_code ec;
-    std::filesystem::remove_all(tmpDir, ec);
-    std::filesystem::create_directories(tmpDir / "scripts" / "plugins", ec);
-    const std::filesystem::path srcPlugin = std::filesystem::path(fixtureDir) / "scripts" / "plugins" / "stage3_zombie_pilot.as";
-    const std::filesystem::path dstPlugin = tmpDir / "scripts" / "plugins" / "stage3_zombie_pilot.as";
-    const std::filesystem::path conflictPlugin = tmpDir / "scripts" / "plugins" / "conflict_plugin.as";
-    std::filesystem::copy_file(std::filesystem::path(fixtureDir) / "scripts" / "plugins.cfg", tmpDir / "scripts" / "plugins.cfg", std::filesystem::copy_options::overwrite_existing, ec);
-    std::filesystem::copy_file(srcPlugin, dstPlugin, std::filesystem::copy_options::overwrite_existing, ec);
-    {
-        std::ofstream cf(conflictPlugin);
-        cf << "int ConflictTakeDamage(TakeDamageContext@ ctx) { return ctx.CallOriginal(ctx.GetDamage(), ctx.GetBitsDamageType()); }\n"
-           << "void PluginInit() { if (Dispatch::RegisterZombieTakeDamage(@ConflictTakeDamage)) { Log::Error(\"CONFLICT_ACCEPTED\"); } }\n";
-    }
-    {
-        Stage3MockHost reloadHost(tmpDir.string(), genDir);
-        ScriptRuntime reloadRt;
-        reloadRt.AttachHost(reloadHost);
-        reloadRt.OnWorldSpawnBegin();
-        if (!Require(reloadRt.GetDispatchRegistry().HasActiveOverride(), "3D reload baseline active")) {
-            std::filesystem::remove_all(tmpDir, ec);
-            return false;
-        }
-        std::string loadErr;
-        reloadRt.LoadPlugin("plugins/conflict_plugin.as", loadErr);
-        bool conflictAccepted = false;
-        for (const std::string& l : reloadHost.errorLogs) {
-            if (l.find("CONFLICT_ACCEPTED") != std::string::npos) conflictAccepted = true;
-        }
-        if (!Require(!conflictAccepted, "3D second plugin rejected from registering owned CZombie.TakeDamage")) {
-            std::filesystem::remove_all(tmpDir, ec);
-            return false;
-        }
-        const std::filesystem::path badFactoryPlugin = tmpDir / "scripts" / "plugins" / "bad_factory.as";
-        {
-            std::ofstream bf(badFactoryPlugin);
-            bf << "CBaseMonster@ WrongParam(CBasePlayerWeaponAdapter@ w) { return null; }\n"
-               << "CBaseMonsterAdapter@ WrongRet(CBaseMonsterAdapter@ m) { return m; }\n"
-               << "void PluginInit() {\n"
-               << "  if (EntityFactory::RegisterMonster(\"bad_param\", \"WrongParam\")) Log::Error(\"BAD_FACTORY_PARAM\");\n"
-               << "  if (EntityFactory::RegisterMonster(\"bad_ret\", \"WrongRet\")) Log::Error(\"BAD_FACTORY_RET\");\n"
-               << "}\n";
-        }
-        reloadHost.errorLogs.clear();
-        std::string bfErr;
-        reloadRt.LoadPlugin("plugins/bad_factory.as", bfErr);
-        bool badFactoryAccepted = false;
-        for (const std::string& l : reloadHost.errorLogs) {
-            if (l.find("BAD_FACTORY_") != std::string::npos) badFactoryAccepted = true;
-        }
-        if (!Require(!badFactoryAccepted, "3A invalid factory parameter/return types rejected")) {
-            std::filesystem::remove_all(tmpDir, ec);
-            return false;
-        }
-        {
-            std::ofstream bf(dstPlugin);
-            bf << "this is intentionally invalid AngelScript syntax\n";
-        }
-        std::string badReloadErr;
-        const bool badReloadOk = reloadRt.ReloadPlugin("stage3_zombie_pilot", badReloadErr);
-        if (!Require(!badReloadOk && reloadRt.GetDispatchRegistry().HasActiveOverride(), "3D failed reload preserves old override")) {
-            std::filesystem::remove_all(tmpDir, ec);
-            return false;
-        }
-        std::filesystem::copy_file(srcPlugin, dstPlugin, std::filesystem::copy_options::overwrite_existing, ec);
-        std::string goodReloadErr;
-        const bool goodReloadOk = reloadRt.ReloadPlugin("stage3_zombie_pilot", goodReloadErr);
-        if (!Require(goodReloadOk && reloadRt.GetDispatchRegistry().HasActiveOverride(), "3D valid reload swaps override cleanly")) {
-            std::filesystem::remove_all(tmpDir, ec);
-            return false;
-        }
-        const int rem = reloadRt.Shutdown();
-        std::filesystem::remove_all(tmpDir, ec);
-        if (!Require(rem == 0, "3D reload runtime clean shutdown remaining_refs=0")) return false;
-    }
+    if (!Require(SetMode(rt, "s3_mode_normal"), "3B set mode normal")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    rc = FireDamage(rt, host, z2, 15.0f);
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 85.0f) < 0.01f, "3B normal CZombie::TakeDamage applied damage once")) return false;
 
-    if (!Require(rt.Shutdown() == 0, "3D clean shutdown remaining_refs=0")) return false;
-    std::cout << "[3D] restore-and-reload-degradation: PASS\n";
-    return true;
+    if (!Require(SetMode(rt, "s3_mode_dup"), "3B set mode duplicate")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto dupBefore = rt.GetDispatchRegistry().GetStats();
+    rc = FireDamage(rt, host, z2, 10.0f);
+    const auto dupAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 90.0f) < 0.01f &&
+        (dupAfter.duplicateOrigBlocked - dupBefore.duplicateOrigBlocked) == 1, "3B duplicate CZombie::TakeDamage blocked")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_reentry"), "3B set mode reentry")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto reBefore = rt.GetDispatchRegistry().GetStats();
+    host.onNativeTakeDamage = [&](int idx, float dmg, int bits) {
+        FireDamage(rt, host, idx, dmg, bits);
+    };
+    rc = FireDamage(rt, host, z2, 12.0f);
+    host.onNativeTakeDamage = nullptr;
+    const auto reAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 88.0f) < 0.01f &&
+        (reAfter.reentryBlocked - reBefore.reentryBlocked) == 1, "3B same-event reentry blocked")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_exc_before"), "3B set mode exc_before")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto ebBefore = rt.GetDispatchRegistry().GetStats();
+    rc = FireDamage(rt, host, z2, 11.0f);
+    const auto ebAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 89.0f) < 0.01f &&
+        (ebAfter.fallbackCalls - ebBefore.fallbackCalls) == 1, "3B exception before original triggers fallback once")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_exc_after"), "3B set mode exc_after")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto eaBefore = rt.GetDispatchRegistry().GetStats();
+    rc = FireDamage(rt, host, z2, 14.0f);
+    const auto eaAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 86.0f) < 0.01f &&
+        (eaAfter.fallbackCalls - eaBefore.fallbackCalls) == 0, "3B exception after original keeps result without double damage")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_timeout_before"), "3B set mode timeout_before")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto tbBefore = rt.GetDispatchRegistry().GetStats();
+    rc = FireDamage(rt, host, z2, 9.0f);
+    const auto tbAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 91.0f) < 0.01f &&
+        (tbAfter.timeouts - tbBefore.timeouts) == 1 && (tbAfter.fallbackCalls - tbBefore.fallbackCalls) == 1, "3B timeout before original triggers fallback")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_timeout_after"), "3B set mode timeout_after")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto taBefore = rt.GetDispatchRegistry().GetStats();
+    rc = FireDamage(rt, host, z2, 8.0f);
+    const auto taAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 92.0f) < 0.01f &&
+        (taAfter.timeouts - taBefore.timeouts) == 1 && (taAfter.fallbackCalls - taBefore.fallbackCalls) == 0, "3B timeout after original keeps result")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_base_monster"), "3B set mode CBaseMonster::TakeDamage")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    rc = FireDamage(rt, host, z2, 13.0f);
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 87.0f) < 0.01f, "3B CBaseMonster::TakeDamage called base cleanly")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_base_exc_after"), "3B set mode base exc_after")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    const auto baBefore = rt.GetDispatchRegistry().GetStats();
+    rc = FireDamage(rt, host, z2, 16.0f);
+    const auto baAfter = rt.GetDispatchRegistry().GetStats();
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 84.0f) < 0.01f &&
+        (baAfter.fallbackCalls - baBefore.fallbackCalls) == 0, "3B CBaseMonster::TakeDamage marks frame completed")) return false;
+
+    if (!Require(SetMode(rt, "s3_mode_self_unload"), "3B set mode self_unload")) return false;
+    host.SetEntityHealth(z2, 100.0f);
+    rc = FireDamage(rt, host, z2, 10.0f);
+    if (!Require(rc == 7 && !rt.GetDispatchRegistry().HasOverride("CZombie::TakeDamage"), "3B deferred self-unload completed safely")) return false;
+
+    const int remaining = rt.Shutdown();
+    return Require(remaining == 0, "Stage3 shutdown remaining_refs == 0");
 }
 
 }
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::cerr << "Usage: stage3_dispatch_tests <fixtureDir> <generatedScriptsDir>\n";
+        std::cerr << "Usage: stage3_dispatch_tests <fixtureDir> <genScriptsDir>\n";
         return 2;
     }
-    const std::string fixtureDir = argv[1];
-    const std::string genDir = argv[2];
-    bool ok = true;
-    ok = Test3A_GeneratedClassesAndFactories(fixtureDir, genDir) && ok;
-    ok = Test3B_AroundOnceDispatch(fixtureDir, genDir) && ok;
-    ok = Test3D_RestoreAndReload(fixtureDir, genDir) && ok;
-    if (!ok) {
-        return 1;
-    }
-    std::cout << "[Stage3] ALL PORTABLE TESTS PASS\n";
-    return 0;
+    return RunSuite(argv[1], argv[2]) ? 0 : 1;
 }

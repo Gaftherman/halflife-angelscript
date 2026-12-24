@@ -1,105 +1,51 @@
 #include "scripting/runtime/ScriptDispatchRegistry.h"
 
+#include <algorithm>
 #include <sstream>
 
 #include "scripting/runtime/IGoldSrcHost.h"
 #include "scripting/runtime/ScriptContextPool.h"
+#include "scripting/runtime/ScriptEntVars.h"
+#include "scripting/runtime/ScriptEntityRegistry.h"
 #include "scripting/runtime/ScriptModuleManager.h"
+#include "scripting/runtime/ScriptRuntime.h"
 
 namespace hl::scripting {
 
-TakeDamageContext::TakeDamageContext(DispatchFrameState* frame, DispatchStats* stats) noexcept
-    : m_frame(frame), m_stats(stats), m_invocationId(frame != nullptr ? frame->invocationId : 0) {}
-
-void TakeDamageContext::AddRef() noexcept {
-    m_refCount.fetch_add(1, std::memory_order_relaxed);
+void ScriptDispatchRegistry::RetainEntry(DispatchOverrideEntry& e) noexcept {
+    if (e.overrideType != nullptr) e.overrideType->AddRef();
+    if (e.factory != nullptr) e.factory->AddRef();
+    if (e.method != nullptr) e.method->AddRef();
 }
 
-void TakeDamageContext::Release() noexcept {
-    if (m_refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-        delete this;
+void ScriptDispatchRegistry::ReleaseEntry(DispatchOverrideEntry& e) noexcept {
+    if (e.method != nullptr) {
+        e.method->Release();
+        e.method = nullptr;
     }
-}
-
-void TakeDamageContext::Expire() noexcept {
-    m_expired = true;
-    m_frame = nullptr;
-}
-
-bool TakeDamageContext::IsExpired() const noexcept {
-    return m_expired || m_frame == nullptr;
-}
-
-bool TakeDamageContext::HasCalledOriginal() const noexcept {
-    if (IsExpired()) {
-        return false;
+    if (e.factory != nullptr) {
+        e.factory->Release();
+        e.factory = nullptr;
     }
-    return m_frame->origState != OriginalCallState::NotCalled;
-}
-
-int TakeDamageContext::CallOriginal(float damage, int bitsDamageType) {
-    if (IsExpired() || m_frame->invocationId != m_invocationId) {
-        if (m_stats != nullptr) {
-            ++m_stats->expiredContextCalls;
-        }
-        return 0;
+    if (e.overrideType != nullptr) {
+        e.overrideType->Release();
+        e.overrideType = nullptr;
     }
-    if (m_frame->origState == OriginalCallState::Completed) {
-        if (m_stats != nullptr) {
-            ++m_stats->duplicateOrigBlocked;
-        }
-        return m_frame->originalResult;
-    }
-    if (m_frame->origState == OriginalCallState::InProgress) {
-        if (m_stats != nullptr) {
-            ++m_stats->reentryBlocked;
-        }
-        return 0;
-    }
-    if (m_frame->origFn == nullptr) {
-        return 0;
-    }
-
-    m_frame->origState = OriginalCallState::InProgress;
-    if (m_stats != nullptr) {
-        ++m_stats->originalCalls;
-    }
-    const int rc = m_frame->origFn(
-        m_frame->selfPtr,
-        m_frame->inflictorPtr,
-        m_frame->attackerPtr,
-        damage,
-        bitsDamageType);
-    m_frame->originalResult = rc;
-    m_frame->origState = OriginalCallState::Completed;
-    return rc;
-}
-
-EntityHandle TakeDamageContext::GetSelf() const noexcept {
-    return IsExpired() ? EntityHandle::Invalid() : m_frame->selfHandle;
-}
-
-EntityHandle TakeDamageContext::GetInflictor() const noexcept {
-    return IsExpired() ? EntityHandle::Invalid() : m_frame->inflictorHandle;
-}
-
-EntityHandle TakeDamageContext::GetAttacker() const noexcept {
-    return IsExpired() ? EntityHandle::Invalid() : m_frame->attackerHandle;
-}
-
-float TakeDamageContext::GetDamage() const noexcept {
-    return IsExpired() ? 0.0f : m_frame->damage;
-}
-
-int TakeDamageContext::GetBitsDamageType() const noexcept {
-    return IsExpired() ? 0 : m_frame->bitsDamageType;
 }
 
 void PendingDispatchOverride::Clear() noexcept {
     for (DispatchOverrideEntry& e : entries) {
-        if (e.func != nullptr) {
-            e.func->Release();
-            e.func = nullptr;
+        if (e.method != nullptr) {
+            e.method->Release();
+            e.method = nullptr;
+        }
+        if (e.factory != nullptr) {
+            e.factory->Release();
+            e.factory = nullptr;
+        }
+        if (e.overrideType != nullptr) {
+            e.overrideType->Release();
+            e.overrideType = nullptr;
         }
     }
     entries.clear();
@@ -137,29 +83,30 @@ void ScriptDispatchRegistry::CommitStaging(std::uint64_t stagingModuleId, std::u
             continue;
         }
         for (DispatchOverrideEntry& entry : it->entries) {
-            if (!entry.removed && entry.func != nullptr) {
-                bool conflict = false;
-                for (const DispatchOverrideEntry& existing : m_overrides) {
-                    if (!existing.removed &&
-                        existing.moduleId != stagingModuleId &&
-                        existing.moduleId != replaceModuleId) {
-                        conflict = true;
-                        break;
-                    }
-                }
-                if (conflict) {
-                    entry.func->Release();
-                    entry.func = nullptr;
-                    continue;
-                }
-                for (DispatchOverrideEntry& existing : m_overrides) {
-                    if (!existing.removed) {
-                        existing.removed = true;
-                    }
-                }
-                m_overrides.push_back(entry);
-                entry.func = nullptr;
+            if (entry.removed || entry.method == nullptr) {
+                continue;
             }
+            bool conflict = false;
+            for (const DispatchOverrideEntry& existing : m_overrides) {
+                if (!existing.removed && existing.name == entry.name &&
+                    existing.moduleId != stagingModuleId && existing.moduleId != replaceModuleId) {
+                    conflict = true;
+                    break;
+                }
+            }
+            if (conflict) {
+                ReleaseEntry(entry);
+                continue;
+            }
+            for (DispatchOverrideEntry& existing : m_overrides) {
+                if (!existing.removed && existing.name == entry.name) {
+                    existing.removed = true;
+                }
+            }
+            m_overrides.push_back(std::move(entry));
+            entry.overrideType = nullptr;
+            entry.factory = nullptr;
+            entry.method = nullptr;
         }
         it->Clear();
         m_staging.erase(it);
@@ -168,11 +115,25 @@ void ScriptDispatchRegistry::CommitStaging(std::uint64_t stagingModuleId, std::u
 
     if (m_activeFrames.empty()) {
         Compact();
+    } else {
+        RebuildNameIndex();
     }
 }
 
-bool ScriptDispatchRegistry::RegisterZombieTakeDamage(std::uint64_t moduleId, bool isLoading, asIScriptFunction* func) {
-    if (moduleId == 0 || func == nullptr) {
+bool ScriptDispatchRegistry::RegisterClassOverride(
+    std::uint64_t moduleId,
+    bool isLoading,
+    const std::string& targetHookId,
+    const std::string& name,
+    int priority,
+    asITypeInfo* overrideType,
+    asIScriptFunction* factory,
+    asIScriptFunction* method,
+    std::string& outError) {
+    outError.clear();
+    if (moduleId == 0 || targetHookId.empty() || name.empty() ||
+        overrideType == nullptr || factory == nullptr || method == nullptr) {
+        outError = "Invalid override registration";
         return false;
     }
 
@@ -189,55 +150,75 @@ bool ScriptDispatchRegistry::RegisterZombieTakeDamage(std::uint64_t moduleId, bo
     }
 
     for (const DispatchOverrideEntry& existing : m_overrides) {
-        if (!existing.removed && existing.moduleId != moduleId && existing.moduleId != allowedOwnerId) {
+        if (!existing.removed && existing.name == name &&
+            existing.moduleId != moduleId && existing.moduleId != allowedOwnerId) {
+            outError = "Override name collision across active modules: '" + name + "'";
             return false;
         }
     }
 
-    for (DispatchOverrideEntry& existing : *list) {
-        if (!existing.removed && existing.moduleId == moduleId) {
-            if (existing.func != func) {
-                func->AddRef();
-                existing.func->Release();
-                existing.func = func;
-            }
-            return true;
+    for (const DispatchOverrideEntry& existing : *list) {
+        if (!existing.removed && existing.name == name) {
+            outError = "Duplicate override name in module: '" + name + "'";
+            return false;
         }
     }
 
-    func->AddRef();
     DispatchOverrideEntry entry;
     entry.moduleId = moduleId;
-    entry.func = func;
+    entry.targetHookId = targetHookId;
+    entry.name = name;
+    entry.priority = priority;
+    entry.enabled = true;
+    entry.overrideType = overrideType;
+    entry.factory = factory;
+    entry.method = method;
+    entry.order = m_nextOrder++;
     entry.removed = false;
-    list->push_back(entry);
+    RetainEntry(entry);
+    list->push_back(std::move(entry));
+
+    if (!isLoading) {
+        RebuildNameIndex();
+    }
     return true;
 }
 
-bool ScriptDispatchRegistry::UnregisterZombieTakeDamage(std::uint64_t moduleId, bool isLoading) {
-    if (moduleId == 0) {
+bool ScriptDispatchRegistry::Exists(const std::string& name) const noexcept {
+    auto it = m_nameIndex.find(name);
+    return it != m_nameIndex.end() && it->second < m_overrides.size() && !m_overrides[it->second].removed;
+}
+
+bool ScriptDispatchRegistry::SetEnabled(const std::string& name, bool enabled) noexcept {
+    auto it = m_nameIndex.find(name);
+    if (it == m_nameIndex.end() || it->second >= m_overrides.size() || m_overrides[it->second].removed) {
         return false;
     }
-    std::vector<DispatchOverrideEntry>* list = &m_overrides;
-    if (isLoading) {
-        PendingDispatchOverride* st = FindStaging(moduleId);
-        if (st == nullptr) {
-            return false;
-        }
-        list = &st->entries;
-    }
+    m_overrides[it->second].enabled = enabled;
+    return true;
+}
 
-    bool found = false;
-    for (DispatchOverrideEntry& entry : *list) {
-        if (!entry.removed && entry.moduleId == moduleId) {
-            entry.removed = true;
-            found = true;
+bool ScriptDispatchRegistry::Unregister(const std::string& name) noexcept {
+    auto it = m_nameIndex.find(name);
+    if (it == m_nameIndex.end() || it->second >= m_overrides.size() || m_overrides[it->second].removed) {
+        return false;
+    }
+    m_overrides[it->second].removed = true;
+    if (m_activeFrames.empty()) {
+        Compact();
+    } else {
+        RebuildNameIndex();
+    }
+    return true;
+}
+
+bool ScriptDispatchRegistry::HasOverride(const std::string& targetHookId) const noexcept {
+    for (const DispatchOverrideEntry& entry : m_overrides) {
+        if (!entry.removed && entry.enabled && entry.method != nullptr && entry.targetHookId == targetHookId) {
+            return true;
         }
     }
-    if (found && !isLoading && m_activeFrames.empty()) {
-        Compact();
-    }
-    return found;
+    return false;
 }
 
 void ScriptDispatchRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
@@ -252,6 +233,8 @@ void ScriptDispatchRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
     }
     if (m_activeFrames.empty()) {
         Compact();
+    } else {
+        RebuildNameIndex();
     }
 }
 
@@ -261,18 +244,101 @@ void ScriptDispatchRegistry::ClearAll() noexcept {
     }
     m_staging.clear();
     for (DispatchOverrideEntry& entry : m_overrides) {
-        if (entry.func != nullptr) {
-            entry.func->Release();
-            entry.func = nullptr;
-        }
+        ReleaseEntry(entry);
     }
     m_overrides.clear();
+    m_nameIndex.clear();
+}
+
+int ScriptDispatchRegistry::InvokeRawOriginal(DispatchFrameState& frame, float damage, int bitsDamageType) {
+    if (frame.origState == OriginalCallState::Completed) {
+        ++m_stats.duplicateOrigBlocked;
+        return frame.originalResult;
+    }
+    if (frame.origState == OriginalCallState::InProgress) {
+        ++m_stats.reentryBlocked;
+        return 0;
+    }
+    if (frame.origFn == nullptr) {
+        return 0;
+    }
+    frame.origState = OriginalCallState::InProgress;
+    ++m_stats.originalCalls;
+    const int rc = frame.origFn(frame.selfPtr, frame.inflictorPtr, frame.attackerPtr, damage, bitsDamageType);
+    frame.originalResult = rc;
+    frame.origState = OriginalCallState::Completed;
+    return rc;
+}
+
+int ScriptDispatchRegistry::InvokeChainStep(
+    DispatchFrameState& frame,
+    std::size_t stepIdx,
+    ScriptEntVars* inflictor,
+    ScriptEntVars* attacker,
+    float damage,
+    int bitsDamageType) {
+    if (stepIdx >= frame.chain.size()) {
+        return InvokeRawOriginal(frame, damage, bitsDamageType);
+    }
+    DispatchOverrideEntry& entry = frame.chain[stepIdx];
+    ScriptRuntime* rt = frame.runtime;
+    if (rt == nullptr || !rt->GetModuleManager().IsModuleCallable(entry.moduleId)) {
+        return InvokeChainStep(frame, stepIdx + 1, inflictor, attacker, damage, bitsDamageType);
+    }
+
+    asIScriptObject* receiver = rt->GetEntityRegistry().FindOrCreateOverrideReceiver(
+        *rt, entry.moduleId, entry.overrideType, entry.factory, frame.selfHandle);
+    if (receiver == nullptr) {
+        ++m_stats.fallbackCalls;
+        return InvokeRawOriginal(frame, damage, bitsDamageType);
+    }
+
+    frame.nextChainIndex = stepIdx + 1;
+    rt->GetModuleManager().EnterModuleInvocation(entry.moduleId);
+    ++m_stats.overrideCalls;
+
+    int scriptReturn = 0;
+    ExecutionResult res = rt->GetContextPool().ExecuteFunction(
+        *entry.method,
+        entry.moduleId,
+        false,
+        [receiver, inflictor, attacker, damage, bitsDamageType](asIScriptContext& ctx) {
+            ctx.SetObject(receiver);
+            ctx.SetArgObject(0, inflictor);
+            ctx.SetArgObject(1, attacker);
+            ctx.SetArgFloat(2, damage);
+            ctx.SetArgDWord(3, static_cast<asDWORD>(bitsDamageType));
+        },
+        [&scriptReturn](asIScriptContext& ctx) {
+            scriptReturn = static_cast<int>(ctx.GetReturnDWord());
+        });
+
+    rt->GetModuleManager().ExitModuleInvocation(entry.moduleId);
+    receiver->Release();
+
+    if (res.status == ExecutionStatus::Ok) {
+        return scriptReturn;
+    }
+
+    if (res.status == ExecutionStatus::Timeout) {
+        ++m_stats.timeouts;
+    } else if (res.status == ExecutionStatus::Exception) {
+        ++m_stats.exceptions;
+    }
+    rt->GetHost().LogError("[hl_as][dispatch:CZombie.TakeDamage:" + entry.name + "] " + res.diagnostic);
+
+    if (frame.origState == OriginalCallState::Completed) {
+        return frame.originalResult;
+    }
+    if (frame.origState == OriginalCallState::InProgress) {
+        return 0;
+    }
+    ++m_stats.fallbackCalls;
+    return InvokeRawOriginal(frame, damage, bitsDamageType);
 }
 
 int ScriptDispatchRegistry::DispatchZombieTakeDamage(
-    ScriptContextPool& pool,
-    ScriptModuleManager& modules,
-    IGoldSrcHost& host,
+    ScriptRuntime& runtime,
     int edictIndex,
     EntityHandle selfHandle,
     EntityHandle inflictorHandle,
@@ -285,25 +351,35 @@ int ScriptDispatchRegistry::DispatchZombieTakeDamage(
     void* attackerPtr) {
     ++m_stats.events;
 
-    DispatchOverrideEntry active{};
-    for (auto it = m_overrides.rbegin(); it != m_overrides.rend(); ++it) {
-        if (!it->removed && it->func != nullptr) {
-            active = *it;
-            break;
+    std::vector<DispatchOverrideEntry> chain;
+    for (DispatchOverrideEntry& entry : m_overrides) {
+        if (!entry.removed && entry.enabled && entry.method != nullptr &&
+            entry.targetHookId == "CZombie::TakeDamage" &&
+            runtime.GetModuleManager().IsModuleCallable(entry.moduleId)) {
+            DispatchOverrideEntry copy = entry;
+            RetainEntry(copy);
+            chain.push_back(copy);
         }
     }
 
-    if (active.func == nullptr || !modules.IsModuleCallable(active.moduleId)) {
+    if (chain.empty()) {
         ++m_stats.originalCalls;
         return origFn != nullptr ? origFn(selfPtr, inflictorPtr, attackerPtr, damage, bitsDamageType) : 0;
     }
 
-    if (DispatchFrameState* existing = FindActiveFrame(edictIndex)) {
-        ++m_stats.reentryBlocked;
-        if (existing->origState == OriginalCallState::Completed) {
-            return existing->originalResult;
+    std::sort(chain.begin(), chain.end(), [](const DispatchOverrideEntry& a, const DispatchOverrideEntry& b) {
+        if (a.priority != b.priority) {
+            return a.priority > b.priority;
         }
-        return 0;
+        return a.order < b.order;
+    });
+
+    if (DispatchFrameState* existing = FindActiveFrame(edictIndex)) {
+        for (DispatchOverrideEntry& e : chain) {
+            ReleaseEntry(e);
+        }
+        ++m_stats.reentryBlocked;
+        return existing->origState == OriginalCallState::Completed ? existing->originalResult : 0;
     }
 
     DispatchFrameState frame;
@@ -320,85 +396,74 @@ int ScriptDispatchRegistry::DispatchZombieTakeDamage(
     frame.attackerHandle = attackerHandle;
     frame.damage = damage;
     frame.bitsDamageType = bitsDamageType;
+    frame.runtime = &runtime;
+    frame.inflictorObj = new ScriptEntVars(&runtime, inflictorHandle);
+    frame.attackerObj = new ScriptEntVars(&runtime, attackerHandle);
+    frame.chain = std::move(chain);
+    frame.nextChainIndex = 0;
 
-    auto* ctxObj = new TakeDamageContext(&frame, &m_stats);
-    active.func->AddRef();
     m_activeFrames.push_back(&frame);
-    modules.EnterModuleInvocation(active.moduleId);
-    ++m_stats.overrideCalls;
+    const int rc = InvokeChainStep(frame, 0, frame.inflictorObj, frame.attackerObj, damage, bitsDamageType);
 
-    int scriptReturn = 0;
-    ExecutionResult res = pool.ExecuteFunction(
-        *active.func,
-        active.moduleId,
-        false,
-        [ctxObj](asIScriptContext& ctx) {
-            ctx.SetArgObject(0, ctxObj);
-        },
-        [&scriptReturn](asIScriptContext& ctx) {
-            scriptReturn = static_cast<int>(ctx.GetReturnDWord());
-        });
-
-    modules.ExitModuleInvocation(active.moduleId);
-    ctxObj->Expire();
-    ctxObj->Release();
-    active.func->Release();
-
-    auto popFrame = [&]() {
-        for (auto it = m_activeFrames.rbegin(); it != m_activeFrames.rend(); ++it) {
-            if (*it == &frame) {
-                m_activeFrames.erase(std::next(it).base());
-                break;
-            }
+    for (auto it = m_activeFrames.rbegin(); it != m_activeFrames.rend(); ++it) {
+        if (*it == &frame) {
+            m_activeFrames.erase(std::next(it).base());
+            break;
         }
-    };
-
-    if (res.status == ExecutionStatus::Ok) {
-        popFrame();
-        if (m_activeFrames.empty()) {
-            Compact();
-        }
-        modules.FlushPendingUnloads();
-        return scriptReturn;
     }
 
-    if (res.status == ExecutionStatus::Timeout) {
-        ++m_stats.timeouts;
-    } else if (res.status == ExecutionStatus::Exception) {
-        ++m_stats.exceptions;
+    frame.inflictorObj->Release();
+    frame.attackerObj->Release();
+    for (DispatchOverrideEntry& e : frame.chain) {
+        ReleaseEntry(e);
     }
-    host.LogError("[hl_as][dispatch:CZombie.TakeDamage] " + res.diagnostic);
+    frame.chain.clear();
 
-    int outRc = 0;
-    if (frame.origState == OriginalCallState::Completed) {
-        outRc = frame.originalResult;
-    } else if (frame.origState == OriginalCallState::InProgress) {
-        outRc = 0;
-    } else {
-        frame.origState = OriginalCallState::InProgress;
-        ++m_stats.fallbackCalls;
-        ++m_stats.originalCalls;
-        const int fallbackRc = origFn != nullptr ? origFn(selfPtr, inflictorPtr, attackerPtr, damage, bitsDamageType) : 0;
-        frame.originalResult = fallbackRc;
-        frame.origState = OriginalCallState::Completed;
-        outRc = fallbackRc;
-    }
-
-    popFrame();
     if (m_activeFrames.empty()) {
         Compact();
     }
-    modules.FlushPendingUnloads();
-    return outRc;
+    runtime.GetModuleManager().FlushPendingUnloads();
+    return rc;
 }
 
-bool ScriptDispatchRegistry::HasActiveOverride() const noexcept {
-    for (const DispatchOverrideEntry& entry : m_overrides) {
-        if (!entry.removed && entry.func != nullptr) {
-            return true;
-        }
+int ScriptDispatchRegistry::InvokeOriginalOrNext(
+    const EntityHandle& selfHandle,
+    ScriptEntVars* inflictor,
+    ScriptEntVars* attacker,
+    float damage,
+    int bitsDamageType) {
+    DispatchFrameState* frame = FindActiveFrame(selfHandle.edictIndex);
+    if (frame == nullptr || frame->selfHandle != selfHandle) {
+        ++m_stats.expiredContextCalls;
+        return 0;
     }
-    return false;
+    if (frame->origState == OriginalCallState::Completed) {
+        ++m_stats.duplicateOrigBlocked;
+        return frame->originalResult;
+    }
+    if (frame->origState == OriginalCallState::InProgress) {
+        ++m_stats.reentryBlocked;
+        return 0;
+    }
+    if (frame->nextChainIndex < frame->chain.size()) {
+        return InvokeChainStep(
+            *frame,
+            frame->nextChainIndex,
+            inflictor != nullptr ? inflictor : frame->inflictorObj,
+            attacker != nullptr ? attacker : frame->attackerObj,
+            damage,
+            bitsDamageType);
+    }
+    return InvokeRawOriginal(*frame, damage, bitsDamageType);
+}
+
+void ScriptDispatchRegistry::MarkOriginalCompletedIfActive(int edictIndex, int result) noexcept {
+    DispatchFrameState* frame = FindActiveFrame(edictIndex);
+    if (frame != nullptr && frame->origState == OriginalCallState::NotCalled) {
+        frame->originalResult = result;
+        frame->origState = OriginalCallState::Completed;
+        ++m_stats.originalCalls;
+    }
 }
 
 std::size_t ScriptDispatchRegistry::GetDispatchDepth() const noexcept {
@@ -414,9 +479,18 @@ void ScriptDispatchRegistry::ResetStats() noexcept {
 }
 
 std::string ScriptDispatchRegistry::FormatStatus() const {
+    std::size_t activeCount = 0;
+    std::size_t enabledCount = 0;
+    for (const DispatchOverrideEntry& e : m_overrides) {
+        if (!e.removed) {
+            ++activeCount;
+            if (e.enabled) ++enabledCount;
+        }
+    }
     std::ostringstream oss;
     oss << "[hl_as] dispatch"
-        << " active=" << (HasActiveOverride() ? 1 : 0)
+        << " active=" << activeCount
+        << " enabled=" << enabledCount
         << " events=" << m_stats.events
         << " override_calls=" << m_stats.overrideCalls
         << " original_calls=" << m_stats.originalCalls
@@ -438,28 +512,35 @@ PendingDispatchOverride* ScriptDispatchRegistry::FindStaging(std::uint64_t modul
     return nullptr;
 }
 
+void ScriptDispatchRegistry::RebuildNameIndex() noexcept {
+    m_nameIndex.clear();
+    for (std::size_t i = 0; i < m_overrides.size(); ++i) {
+        if (!m_overrides[i].removed) {
+            m_nameIndex[m_overrides[i].name] = i;
+        }
+    }
+}
+
 void ScriptDispatchRegistry::Compact() noexcept {
     auto writeIt = m_overrides.begin();
     for (auto it = m_overrides.begin(); it != m_overrides.end(); ++it) {
         if (it->removed) {
-            if (it->func != nullptr) {
-                it->func->Release();
-                it->func = nullptr;
-            }
+            ReleaseEntry(*it);
         } else {
             if (writeIt != it) {
-                *writeIt = *it;
+                *writeIt = std::move(*it);
             }
             ++writeIt;
         }
     }
     m_overrides.erase(writeIt, m_overrides.end());
+    RebuildNameIndex();
 }
 
 DispatchFrameState* ScriptDispatchRegistry::FindActiveFrame(int edictIndex) noexcept {
-    for (DispatchFrameState* frame : m_activeFrames) {
-        if (frame != nullptr && frame->edictIndex == edictIndex) {
-            return frame;
+    for (auto it = m_activeFrames.rbegin(); it != m_activeFrames.rend(); ++it) {
+        if (*it != nullptr && (*it)->edictIndex == edictIndex) {
+            return *it;
         }
     }
     return nullptr;

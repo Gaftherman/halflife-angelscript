@@ -9,6 +9,7 @@
 #include <scriptbuilder/scriptbuilder.h>
 
 #include "scripting/client/IClientHost.h"
+#include "scripting/runtime/ScriptMetadata.h"
 
 namespace hl::scripting::client {
 
@@ -173,10 +174,17 @@ int ClientIncludeCallback(const char* include, const char* from, CScriptBuilder*
     const std::string incStr(include);
     std::filesystem::path candidate;
     bool ok = false;
+    std::error_code ec;
     if (from != nullptr && from[0] != '\0') {
         const std::filesystem::path fromDir = std::filesystem::path(from).parent_path();
         if (IsPathUnderRoot(fromDir, incCtx->scriptsRoot) || fromDir == incCtx->scriptsRoot) {
-            ok = ResolveConfinedPath(fromDir, incStr, candidate) && IsPathUnderRoot(candidate, incCtx->scriptsRoot);
+            std::filesystem::path relCand;
+            if (ResolveConfinedPath(fromDir, incStr, relCand) &&
+                IsPathUnderRoot(relCand, incCtx->scriptsRoot) &&
+                std::filesystem::exists(relCand, ec)) {
+                candidate = relCand;
+                ok = true;
+            }
         }
     }
     if (!ok) {
@@ -688,6 +696,89 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
     if (mod == nullptr) {
         outError = "Module missing after build: " + logicalName;
         return false;
+    }
+
+    const asUINT funcCount = mod->GetFunctionCount();
+    for (asUINT i = 0; i < funcCount; ++i) {
+        asIScriptFunction* fn = mod->GetFunctionByIndex(i);
+        if (fn == nullptr) {
+            continue;
+        }
+        const auto rawMeta = builder.GetMetadataForFunc(fn);
+        if (rawMeta.empty()) {
+            continue;
+        }
+        ParsedMetadata pm;
+        if (!ScriptMetadataParser::ParseList(rawMeta, pm, outError)) {
+            RemoveHooksAndCommandsForModule(modId);
+            m_pool.DiscardModuleBounded(asName);
+            outError = std::string("Client metadata error on '") + fn->GetName() + "': " + outError;
+            return false;
+        }
+        if (pm.overrideTarget.has_value() || pm.entityClassname.has_value() || pm.factoryFunc.has_value() ||
+            pm.keyValue.has_value() || pm.range.has_value() || pm.save || pm.priority.has_value() ||
+            pm.serverOnly || pm.clientAllowed) {
+            RemoveHooksAndCommandsForModule(modId);
+            m_pool.DiscardModuleBounded(asName);
+            outError = std::string("Unsupported client function metadata on '") + fn->GetName() + "'";
+            return false;
+        }
+        if (pm.hookName.has_value()) {
+            ClientHookType ht = ClientHookType::VidInit;
+            const std::string& hn = *pm.hookName;
+            bool known = true;
+            if (hn == "VidInit") ht = ClientHookType::VidInit;
+            else if (hn == "MapLoad") ht = ClientHookType::MapLoad;
+            else if (hn == "Redraw") ht = ClientHookType::Redraw;
+            else if (hn == "Frame") ht = ClientHookType::Frame;
+            else if (hn == "Shutdown") ht = ClientHookType::Shutdown;
+            else known = false;
+            if (!known) {
+                RemoveHooksAndCommandsForModule(modId);
+                m_pool.DiscardModuleBounded(asName);
+                outError = "Unknown client hook: " + hn;
+                return false;
+            }
+            bool sigOk = fn->GetReturnTypeId() == asTYPEID_VOID;
+            if (ht == ClientHookType::Redraw) {
+                int t0 = 0, t1 = 0;
+                sigOk = sigOk && fn->GetParamCount() == 2 &&
+                    fn->GetParam(0, &t0) >= 0 && t0 == asTYPEID_FLOAT &&
+                    fn->GetParam(1, &t1) >= 0 && t1 == asTYPEID_INT32;
+            } else if (ht == ClientHookType::Frame) {
+                int t0 = 0;
+                sigOk = sigOk && fn->GetParamCount() == 1 &&
+                    fn->GetParam(0, &t0) >= 0 && t0 == asTYPEID_DOUBLE;
+            } else {
+                sigOk = sigOk && fn->GetParamCount() == 0;
+            }
+            if (!sigOk) {
+                RemoveHooksAndCommandsForModule(modId);
+                m_pool.DiscardModuleBounded(asName);
+                outError = std::string("Invalid signature for client hook '") + hn + "' on '" + fn->GetName() + "'";
+                return false;
+            }
+            fn->AddRef();
+            m_hooks[static_cast<std::size_t>(ht)].push_back({modId, fn});
+        }
+        if (pm.commandName.has_value()) {
+            if (fn->GetReturnTypeId() != asTYPEID_VOID || fn->GetParamCount() != 0) {
+                RemoveHooksAndCommandsForModule(modId);
+                m_pool.DiscardModuleBounded(asName);
+                outError = std::string("Client command '") + *pm.commandName + "' must have signature void f()";
+                return false;
+            }
+            for (const auto& existing : m_commands) {
+                if (existing.name == *pm.commandName) {
+                    RemoveHooksAndCommandsForModule(modId);
+                    m_pool.DiscardModuleBounded(asName);
+                    outError = "Duplicate client command: " + *pm.commandName;
+                    return false;
+                }
+            }
+            fn->AddRef();
+            m_commands.push_back({modId, *pm.commandName, fn});
+        }
     }
 
     if (m_jit.IsAttached() && m_host != nullptr) {
