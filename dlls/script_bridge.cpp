@@ -20,6 +20,11 @@ cvar_t g_cvarAsEnable = { const_cast<char*>("hl_as_enable"), const_cast<char*>("
 cvar_t g_cvarAsTraceLifecycle = { const_cast<char*>("hl_as_trace_lifecycle"), const_cast<char*>("0"), FCVAR_SERVER };
 cvar_t g_cvarAsBudgetMs = { const_cast<char*>("hl_as_budget_ms"), const_cast<char*>("10"), FCVAR_SERVER };
 cvar_t g_cvarAsBudgetSteps = { const_cast<char*>("hl_as_budget_steps"), const_cast<char*>("250000"), FCVAR_SERVER };
+#ifdef HL_ENABLE_JIT
+cvar_t g_cvarAsJitMode = { const_cast<char*>("hl_as_jit_mode"), const_cast<char*>("1"), FCVAR_SERVER };
+#else
+cvar_t g_cvarAsJitMode = { const_cast<char*>("hl_as_jit_mode"), const_cast<char*>("0"), FCVAR_SERVER };
+#endif
 
 bool g_cvarsRegistered = false;
 bool g_firstFrameTraced = false;
@@ -308,6 +313,14 @@ public:
         entvars_t* worldVars = world != nullptr ? &world->v : &ent->v;
         return base->TakeDamage(worldVars, worldVars, damage, bitsDamageType);
     }
+
+    int GetJitMode() const noexcept override {
+        if (!g_cvarsRegistered) {
+            return 0;
+        }
+        const int mode = static_cast<int>(g_cvarAsJitMode.value);
+        return mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+    }
 };
 
 using TypedZombieTakeDamageOrigFn = int (*)(void*, entvars_s*, entvars_s*, float, int);
@@ -431,6 +444,22 @@ void Cmd_AsDispatchStatus() {
     ServerPrintLine(g_runtime.FormatDispatchStatus());
 }
 
+void Cmd_AsJitStatus() {
+    ServerPrintLine(g_runtime.FormatJitStatus());
+}
+
+void Cmd_AsProfile() {
+    if (g_engfuncs.pfnCmd_Argc != nullptr && g_engfuncs.pfnCmd_Argv != nullptr && g_engfuncs.pfnCmd_Argc() >= 2) {
+        const char* sub = g_engfuncs.pfnCmd_Argv(1);
+        if (sub != nullptr && std::strcmp(sub, "reset") == 0) {
+            g_runtime.ResetProfileSamples();
+            ServerPrintLine("[hl_as] profile reset");
+            return;
+        }
+    }
+    ServerPrintLine(g_runtime.FormatProfileReport());
+}
+
 #ifdef HL_ENABLE_STAGE3_TEST_COMMANDS
 CBaseEntity* FindOrCreateTestZombie(const char* targetname) {
     edict_t* found = nullptr;
@@ -441,6 +470,11 @@ CBaseEntity* FindOrCreateTestZombie(const char* targetname) {
         found = g_engfuncs.pfnFindEntityByString(nullptr, "classname", "monster_zombie");
     }
     if (FNullEnt(found) || found->free) {
+        if (g_runtime.IsMapActivated()) {
+            const std::string mapName = g_host.GetMapName();
+            ServerPrintLine("[hl_as][stage3] No monster_zombie present on map '" + mapName + "'; load a map with precached monster_zombie (e.g., c1a1b)");
+            return nullptr;
+        }
         found = g_engfuncs.pfnCreateNamedEntity(g_engfuncs.pfnAllocString("monster_zombie"));
         if (FNullEnt(found)) {
             return nullptr;
@@ -583,6 +617,7 @@ void HL_Script_GameDLLInit() {
         CVAR_REGISTER(&g_cvarAsTraceLifecycle);
         CVAR_REGISTER(&g_cvarAsBudgetMs);
         CVAR_REGISTER(&g_cvarAsBudgetSteps);
+        CVAR_REGISTER(&g_cvarAsJitMode);
         g_cvarsRegistered = true;
     }
 
@@ -595,6 +630,8 @@ void HL_Script_GameDLLInit() {
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_map_unload"), Cmd_AsMapUnload);
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_gc"), Cmd_AsGc);
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_dispatch_status"), Cmd_AsDispatchStatus);
+    g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_jit_status"), Cmd_AsJitStatus);
+    g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_profile"), Cmd_AsProfile);
 #ifdef HL_ENABLE_STAGE3_TEST_COMMANDS
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_stage3_test_zombie"), Cmd_AsStage3TestZombie);
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_stage3_gameplay_damage"), Cmd_AsStage3GameplayDamage);

@@ -3,6 +3,7 @@ set(HL_RUNTIME_SOURCES
   "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptDispatchRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptEntityRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptHookRegistry.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptJitManager.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptModuleManager.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptBindings.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptRuntime.cpp"

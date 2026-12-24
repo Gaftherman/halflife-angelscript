@@ -23,6 +23,9 @@ extern "C"
 #include "Exports.h"
 
 #include "vgui_TeamFortressViewport.h"
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "client_script_bridge.h"
+#endif
 
 
 extern int g_iAlive;
@@ -1030,6 +1033,10 @@ void ClearEventList( void );
 void CL_DLLEXPORT HUD_Shutdown( void )
 {
 //	RecClShutdown();
+
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_Shutdown();
+#endif
 
 	ShutdownInput();
 

@@ -14,6 +14,7 @@ namespace hl::scripting {
 class IGoldSrcHost;
 class ScriptDispatchRegistry;
 class ScriptEntityRegistry;
+class ScriptJitManager;
 
 enum class ModuleKind {
     Plugin,
@@ -47,7 +48,8 @@ public:
         ScriptContextPool& pool,
         ScriptHookRegistry& registry,
         ScriptDispatchRegistry* dispatchRegistry = nullptr,
-        ScriptEntityRegistry* entityRegistry = nullptr);
+        ScriptEntityRegistry* entityRegistry = nullptr,
+        ScriptJitManager* jitManager = nullptr);
 
     std::vector<std::string> ReadPluginManifest(const std::string& gameDir) const;
 
@@ -101,6 +103,7 @@ private:
     ScriptHookRegistry* m_registry = nullptr;
     ScriptDispatchRegistry* m_dispatch = nullptr;
     ScriptEntityRegistry* m_entities = nullptr;
+    ScriptJitManager* m_jit = nullptr;
     std::uint64_t m_nextModuleId = 1;
     std::string m_currentMapName;
     std::vector<ModuleRecord> m_modules;

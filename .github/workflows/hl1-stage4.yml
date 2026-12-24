@@ -1,0 +1,326 @@
+name: HL1 Stage 4 JIT Client Mod
+
+on:
+  push:
+    branches:
+      - exp/angelscript-hl1
+  pull_request:
+    branches:
+      - exp/angelscript-hl1
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hl1-stage4-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPECTED_ANGELSCRIPT_SHA: 4857f0b48a3122967478417c1270ecef1f4fe590
+  EXPECTED_ASBIND20_SHA: 345570625e978efc0fe1a6f1536f9450490708a4
+  EXPECTED_ANGELSCRIPT_JIT_SHA: 680351afa50b01563a85c7d5686e13ec1bc88861
+  EXPECTED_FMT_SHA: 407c905e45ad75fc29bf0f9bb7c5c2fd3475976f
+  EXPECTED_MIR_SHA: e317b0455fa22dcf4b75b4cb5dc960465041fa34
+  STAGE3_DOCKER_TAG: hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18
+
+jobs:
+  stage4-win32-server-client-aot:
+    name: stage4-win32-server-client-aot
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository without automatic nested submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize required pinned submodules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $checks = @(
+            @{ Path = "external/angelscript"; Expected = $env:EXPECTED_ANGELSCRIPT_SHA },
+            @{ Path = "external/asbind20"; Expected = $env:EXPECTED_ASBIND20_SHA },
+            @{ Path = "external/angelscript-jit"; Expected = $env:EXPECTED_ANGELSCRIPT_JIT_SHA },
+            @{ Path = "external/angelscript-jit/vendor/fmt"; Expected = $env:EXPECTED_FMT_SHA },
+            @{ Path = "external/angelscript-jit/vendor/mir"; Expected = $env:EXPECTED_MIR_SHA }
+          )
+          foreach ($c in $checks) {
+            $actual = (& git -C $c.Path rev-parse HEAD).Trim()
+            if ($actual -ne $c.Expected) {
+              throw "Submodule SHA mismatch for $($c.Path): got $actual expected $($c.Expected)"
+            }
+          }
+
+      - name: Set up Python 3.12 with pinned libclang
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Stage 3 codegen requirements
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install --upgrade pip
+          python -m pip install -r tools/requirements-stage3.txt
+
+      - name: Build and verify Stage 4 Win32 server, client, and AOT round-trip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:RUNNER_TEMP "stage4-win32"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $effectiveSha = (& git rev-parse HEAD).Trim()
+          $asPatchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "cmake/patches/angelscript-2.39.0-alignment.patch").Hash.ToLowerInvariant()
+          $jitPatchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "cmake/patches/angelscript-jit-hl1.patch").Hash.ToLowerInvariant()
+          $pyExe = (& python -c "import sys; print(sys.executable)").Trim()
+
+          @(
+            "effective_head_sha=$effectiveSha"
+            "angelscript_sha=$env:EXPECTED_ANGELSCRIPT_SHA"
+            "asbind20_sha=$env:EXPECTED_ASBIND20_SHA"
+            "angelscript_jit_sha=$env:EXPECTED_ANGELSCRIPT_JIT_SHA"
+            "fmt_sha=$env:EXPECTED_FMT_SHA"
+            "mir_sha=$env:EXPECTED_MIR_SHA"
+            "angelscript_patch_sha256=$asPatchSha"
+            "angelscript_jit_patch_sha256=$jitPatchSha"
+            "preset=server-stage4-win32"
+          ) | Out-File -FilePath (Join-Path $outDir "manifest.txt") -Encoding utf8
+
+          $buildDir = Join-Path $env:RUNNER_TEMP "build-server-stage4-win32"
+          & cmake --preset server-stage4-win32 -B $buildDir "-DHL_STAGE3_PYTHON=$pyExe" 2>&1 | Tee-Object -FilePath (Join-Path $outDir "cmake-configure.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & cmake --build $buildDir --config Release --parallel 2>&1 | Tee-Object -FilePath (Join-Path $outDir "cmake-build.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & ctest --test-dir $buildDir -C Release --output-on-failure --no-tests=error 2>&1 | Tee-Object -FilePath (Join-Path $outDir "ctest.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $relDir = Join-Path $buildDir "Release"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsInstall = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          $dumpbin = Get-ChildItem -Path (Join-Path $vsInstall "VC\Tools\MSVC") -Recurse -Filter "dumpbin.exe" | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1 -ExpandProperty FullName
+          $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvarsall.bat"
+
+          foreach ($pair in @(
+            @{ Name = "hl.dll"; Syms = @("GiveFnptrsToDll", "GetEntityAPI2", "GetNewDLLFunctions") },
+            @{ Name = "client.dll"; Syms = @("Initialize", "F", "HUD_Init", "HUD_VidInit", "HUD_Redraw", "HUD_Shutdown") }
+          )) {
+            $dllPath = Join-Path $relDir $pair.Name
+            if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing $($pair.Name)" }
+            Copy-Item -LiteralPath $dllPath -Destination (Join-Path $outDir $pair.Name)
+            $headers = (& $dumpbin /headers $dllPath) -join "`n"
+            $exports = (& $dumpbin /exports $dllPath) -join "`n"
+            $headers | Out-File -FilePath (Join-Path $outDir "$($pair.Name).headers.txt") -Encoding utf8
+            $exports | Out-File -FilePath (Join-Path $outDir "$($pair.Name).exports.txt") -Encoding utf8
+            if ($headers -notmatch "14C machine \(x86\)" -or $headers -notmatch "10B magic (?:# )?\(PE32\)") {
+              throw "Unexpected PE architecture in $($pair.Name)"
+            }
+            foreach ($sym in $pair.Syms) {
+              if ($exports -notmatch "\b$sym\b") { throw "Missing export $sym in $($pair.Name)" }
+            }
+          }
+
+          $aotDir = Join-Path $outDir "aot"
+          New-Item -ItemType Directory -Path $aotDir -Force | Out-Null
+          $aotExe = Join-Path $buildDir "tools\Release\hl_as_aot_compiler.exe"
+          $shim = Get-ChildItem -Path (Join-Path $buildDir "external\angelscript-jit-staged") -Recurse -Filter "msvc_shim.h" | Select-Object -First 1 -ExpandProperty FullName
+          if ([string]::IsNullOrWhiteSpace($shim)) { throw "Missing msvc_shim.h in staged angelscript-jit tree" }
+          & $aotExe --script "tests/scripting/stage4_bench/bench_compute.as" --out-base (Join-Path $aotDir "bench_compute") --mode 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmd /c "`"$vcvars`" x86 >nul && cl /nologo /TC /O2 /LD /FI`"$shim`" /DASEA_SUPPORT=1 /Fe:`"$aotDir\bench_compute.aot.dll`" /Fo:`"$aotDir\bench_compute.obj`" `"$aotDir\bench_compute.c`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $aotExe --script "tests/scripting/stage4_bench/bench_compute.as" --verify-load (Join-Path $aotDir "bench_compute") --mode 1 --run-cmd CmdBenchCompute 2>&1 | Tee-Object -FilePath (Join-Path $outDir "aot-verify.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tampered = Join-Path $aotDir "bench_compute_tampered.as"
+          (Get-Content -Raw -LiteralPath "tests/scripting/stage4_bench/bench_compute.as").Replace("200", "201") | Set-Content -NoNewline -LiteralPath $tampered
+          & $aotExe --script $tampered --verify-load (Join-Path $aotDir "bench_compute") --mode 1 --expect-reject 2>&1 | Tee-Object -FilePath (Join-Path $outDir "aot-tamper.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $lines = @()
+          foreach ($n in @("hl.dll", "client.dll")) {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $outDir $n)).Hash.ToLowerInvariant()
+            $lines += "$h  $n"
+          }
+          $lines | Out-File -FilePath (Join-Path $outDir "hashes.sha256") -Encoding utf8
+
+      - name: Upload Stage 4 Win32 artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage4-win32-server-client-aot
+          path: ${{ runner.temp }}/stage4-win32
+
+  stage4-linux-x86-server-client-aot:
+    name: stage4-linux-x86-server-client-aot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository without automatic nested submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize required pinned submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
+          git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+          test "$(git -C external/angelscript rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_SHA}"
+          test "$(git -C external/asbind20 rev-parse HEAD)" = "${EXPECTED_ASBIND20_SHA}"
+          test "$(git -C external/angelscript-jit rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_JIT_SHA}"
+          test "$(git -C external/angelscript-jit/vendor/fmt rev-parse HEAD)" = "${EXPECTED_FMT_SHA}"
+          test "$(git -C external/angelscript-jit/vendor/mir rev-parse HEAD)" = "${EXPECTED_MIR_SHA}"
+
+      - name: Build and verify Stage 4 Linux x86 server, client, and AOT round-trip
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/stage4-linux-x86"
+          mkdir -p "${OUT_DIR}"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_PATCH_SHA="$(sha256sum cmake/patches/angelscript-2.39.0-alignment.patch | awk '{print $1}')"
+          JIT_PATCH_SHA="$(sha256sum cmake/patches/angelscript-jit-hl1.patch | awk '{print $1}')"
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          effective_head_sha=${EFFECTIVE_SHA}
+          angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
+          asbind20_sha=${EXPECTED_ASBIND20_SHA}
+          angelscript_jit_sha=${EXPECTED_ANGELSCRIPT_JIT_SHA}
+          fmt_sha=${EXPECTED_FMT_SHA}
+          mir_sha=${EXPECTED_MIR_SHA}
+          angelscript_patch_sha256=${AS_PATCH_SHA}
+          angelscript_jit_patch_sha256=${JIT_PATCH_SHA}
+          preset=server-stage4-linux-x86
+          EOF
+
+          docker build --platform linux/amd64 -f cmake/stage3-linux.Dockerfile -t "${STAGE3_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+
+          docker run --rm --platform linux/amd64 \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE3_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              cd /src
+              cmake --preset server-stage4-linux-x86 -B /tmp/build-s4-x86 2>&1 | tee /out/cmake-configure.log
+              cmake --build /tmp/build-s4-x86 --parallel 2>&1 | tee /out/cmake-build.log
+              ctest --test-dir /tmp/build-s4-x86 --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
+              cp /tmp/build-s4-x86/hl.so /tmp/build-s4-x86/client.so /out/
+              file /out/hl.so /out/client.so > /out/files.txt
+              readelf -h /out/hl.so > /out/hl.so.headers.txt
+              readelf -h /out/client.so > /out/client.so.headers.txt
+              nm -D --defined-only /out/hl.so > /out/hl.so.exports.txt
+              nm -D --defined-only /out/client.so > /out/client.so.exports.txt
+              readelf -d /out/client.so > /out/client.so.dynamic.txt
+              readelf -V /out/client.so > /out/client.so.versions.txt
+              grep -q "vgui.so" /out/client.so.dynamic.txt
+              grep -q "libSDL2-2.0.so.0" /out/client.so.dynamic.txt
+              nm -C --defined-only /out/hl.so | grep "CZombie::TakeDamage(" > /out/hl.so.zombie_symbols.txt
+              test "$(wc -l < /out/hl.so.zombie_symbols.txt)" -eq 1
+              grep -q "ELF32" /out/hl.so.headers.txt
+              grep -q "Intel 80386" /out/hl.so.headers.txt
+              grep -q "ELF32" /out/client.so.headers.txt
+              grep -q "Intel 80386" /out/client.so.headers.txt
+              for sym in GiveFnptrsToDll GetEntityAPI2 GetNewDLLFunctions; do
+                grep -qE "[[:space:]]${sym}$" /out/hl.so.exports.txt
+              done
+              for sym in Initialize F HUD_Init HUD_VidInit HUD_Redraw HUD_Shutdown; do
+                grep -qE "[[:space:]]${sym}$" /out/client.so.exports.txt
+              done
+              mkdir -p /out/aot
+              /tmp/build-s4-x86/tools/hl_as_aot_compiler --script tests/scripting/stage4_bench/bench_compute.as --out-base /out/aot/bench_compute --mode 1
+              gcc-13 -m32 -shared -O2 -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o /out/aot/bench_compute.aot.so /out/aot/bench_compute.c
+              /tmp/build-s4-x86/tools/hl_as_aot_compiler --script tests/scripting/stage4_bench/bench_compute.as --verify-load /out/aot/bench_compute --mode 1 --run-cmd CmdBenchCompute 2>&1 | tee /out/aot-verify.log
+              sed "s/200/201/g" tests/scripting/stage4_bench/bench_compute.as > /tmp/tampered.as
+              /tmp/build-s4-x86/tools/hl_as_aot_compiler --script /tmp/tampered.as --verify-load /out/aot/bench_compute --mode 1 --expect-reject 2>&1 | tee /out/aot-tamper.log
+              (cd /out && sha256sum hl.so client.so > hashes.sha256)
+            '
+
+      - name: Upload Stage 4 Linux x86 artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage4-linux-x86-server-client-aot
+          path: ${{ runner.temp }}/stage4-linux-x86
+
+  stage4-linux-x64-jit-sanitizers:
+    name: stage4-linux-x64-jit-sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository without automatic nested submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize required pinned submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
+          git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+          test "$(git -C external/angelscript rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_SHA}"
+          test "$(git -C external/asbind20 rev-parse HEAD)" = "${EXPECTED_ASBIND20_SHA}"
+          test "$(git -C external/angelscript-jit rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_JIT_SHA}"
+          test "$(git -C external/angelscript-jit/vendor/fmt rev-parse HEAD)" = "${EXPECTED_FMT_SHA}"
+          test "$(git -C external/angelscript-jit/vendor/mir rev-parse HEAD)" = "${EXPECTED_MIR_SHA}"
+
+      - name: Build and test Stage 4 MIR JIT with strict ASan/LSan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/stage4-linux-x64-jit-san"
+          mkdir -p "${OUT_DIR}"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_PATCH_SHA="$(sha256sum cmake/patches/angelscript-2.39.0-alignment.patch | awk '{print $1}')"
+          JIT_PATCH_SHA="$(sha256sum cmake/patches/angelscript-jit-hl1.patch | awk '{print $1}')"
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          effective_head_sha=${EFFECTIVE_SHA}
+          angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
+          asbind20_sha=${EXPECTED_ASBIND20_SHA}
+          angelscript_jit_sha=${EXPECTED_ANGELSCRIPT_JIT_SHA}
+          fmt_sha=${EXPECTED_FMT_SHA}
+          mir_sha=${EXPECTED_MIR_SHA}
+          angelscript_patch_sha256=${AS_PATCH_SHA}
+          angelscript_jit_patch_sha256=${JIT_PATCH_SHA}
+          preset=stage4-linux-x64-jit-sanitizers
+          EOF
+
+          docker build --platform linux/amd64 -f cmake/stage3-linux.Dockerfile -t "${STAGE3_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+
+          docker run --rm --platform linux/amd64 --security-opt seccomp=unconfined \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE3_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              cd /src
+              cmake --preset stage4-linux-x64-jit-sanitizers -B /tmp/build-s4-jit-san 2>&1 | tee /out/cmake-configure.log
+              cmake --build /tmp/build-s4-jit-san --parallel 2>&1 | tee /out/cmake-build.log
+              ctest --test-dir /tmp/build-s4-jit-san --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
+              cp /tmp/build-s4-jit-san/tests/scripting/stage4_jit_tests /out/
+              cp /tmp/build-s4-jit-san/tests/scripting/client_runtime_tests /out/
+              cp /tmp/build-s4-jit-san/tools/hl_as_aot_compiler /out/
+              (cd /out && sha256sum stage4_jit_tests client_runtime_tests hl_as_aot_compiler > hashes.sha256)
+            '
+
+      - name: Upload Stage 4 Linux x64 JIT sanitizer artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage4-linux-x64-jit-sanitizers
+          path: ${{ runner.temp }}/stage4-linux-x64-jit-san

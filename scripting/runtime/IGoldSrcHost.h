@@ -48,6 +48,7 @@ public:
     virtual bool CanWeaponDeploy(int index) const noexcept { return IsEdictSlotLive(index); }
     virtual bool IsWeaponUseable(int index) const noexcept { return IsEdictSlotLive(index); }
     virtual int ApplyEntityTakeDamage(int, float, int) { return 0; }
+    virtual int GetJitMode() const noexcept { return 1; }
 };
 
 }

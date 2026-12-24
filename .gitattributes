@@ -6,3 +6,4 @@
 *.vcxproj text eol=crlf
 *.vcxproj.filters text eol=crlf
 cmake/patches/angelscript-2.39.0-alignment.patch text eol=lf
+cmake/patches/angelscript-jit-hl1.patch text eol=lf

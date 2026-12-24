@@ -217,6 +217,85 @@
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
       }
+    },
+    {
+      "name": "server-stage4-win32",
+      "displayName": "Stage 4 Server+Client+AOT Win32 Release (VS 2022 v143 /MT)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "toolset": "v143",
+      "binaryDir": "${sourceDir}/build/server-stage4-win32",
+      "cacheVariables": {
+        "HL_BUILD_SERVER": "ON",
+        "HL_BUILD_CLIENT": "ON",
+        "HL_ENABLE_SCRIPTING": "ON",
+        "HL_ENABLE_CLIENT_SCRIPTING": "ON",
+        "HL_ENABLE_STAGE3_CODEGEN": "ON",
+        "HL_ENABLE_STAGE3_TEST_COMMANDS": "OFF",
+        "HL_ENABLE_JIT": "ON",
+        "HL_BUILD_STAGE4_TESTS": "ON",
+        "HL_BUILD_CODEGEN_TESTS": "ON",
+        "HL_BUILD_RUNTIME_TESTS": "ON",
+        "HL_BUILD_SCRIPT_TESTS": "OFF",
+        "HL_SCRIPT_SANITIZERS": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "server-stage4-linux-x86",
+      "displayName": "Stage 4 Server+Client+AOT Linux x86 Release (Ninja GCC 13 -m32)",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-linux-x86.cmake",
+      "binaryDir": "${sourceDir}/build/server-stage4-linux-x86",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "HL_BUILD_SERVER": "ON",
+        "HL_BUILD_CLIENT": "ON",
+        "HL_ENABLE_SCRIPTING": "ON",
+        "HL_ENABLE_CLIENT_SCRIPTING": "ON",
+        "HL_ENABLE_STAGE3_CODEGEN": "ON",
+        "HL_ENABLE_STAGE3_TEST_COMMANDS": "OFF",
+        "HL_ENABLE_JIT": "ON",
+        "HL_BUILD_STAGE4_TESTS": "ON",
+        "HL_BUILD_CODEGEN_TESTS": "ON",
+        "HL_BUILD_RUNTIME_TESTS": "ON",
+        "HL_BUILD_SCRIPT_TESTS": "OFF",
+        "HL_SCRIPT_SANITIZERS": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "stage4-linux-x64-jit-sanitizers",
+      "displayName": "Stage 4 Full Tests + MIR JIT Linux x64 Sanitizers (Ninja RelWithDebInfo ASan+UBSan+LSan)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/stage4-linux-x64-jit-sanitizers",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "HL_BUILD_SERVER": "OFF",
+        "HL_BUILD_CLIENT": "OFF",
+        "HL_ENABLE_SCRIPTING": "OFF",
+        "HL_ENABLE_CLIENT_SCRIPTING": "OFF",
+        "HL_ENABLE_STAGE3_CODEGEN": "OFF",
+        "HL_ENABLE_JIT": "ON",
+        "HL_BUILD_SCRIPT_TESTS": "ON",
+        "HL_BUILD_RUNTIME_TESTS": "ON",
+        "HL_BUILD_CODEGEN_TESTS": "ON",
+        "HL_BUILD_STAGE4_TESTS": "ON",
+        "HL_SCRIPT_SANITIZERS": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
     }
   ],
   "buildPresets": [
@@ -271,6 +350,19 @@
     {
       "name": "stage3-linux-x64-sanitizers",
       "configurePreset": "stage3-linux-x64-sanitizers"
+    },
+    {
+      "name": "server-stage4-win32",
+      "configurePreset": "server-stage4-win32",
+      "configuration": "Release"
+    },
+    {
+      "name": "server-stage4-linux-x86",
+      "configurePreset": "server-stage4-linux-x86"
+    },
+    {
+      "name": "stage4-linux-x64-jit-sanitizers",
+      "configurePreset": "stage4-linux-x64-jit-sanitizers"
     }
   ],
   "testPresets": [
@@ -318,6 +410,16 @@
     {
       "name": "stage3-linux-x64-sanitizers",
       "configurePreset": "stage3-linux-x64-sanitizers",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "stage4-linux-x64-jit-sanitizers",
+      "configurePreset": "stage4-linux-x64-jit-sanitizers",
       "output": {
         "outputOnFailure": true
       },

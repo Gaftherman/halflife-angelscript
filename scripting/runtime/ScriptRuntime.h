@@ -10,6 +10,7 @@
 #include "scripting/runtime/ScriptDispatchRegistry.h"
 #include "scripting/runtime/ScriptEntityRegistry.h"
 #include "scripting/runtime/ScriptHookRegistry.h"
+#include "scripting/runtime/ScriptJitManager.h"
 #include "scripting/runtime/ScriptModuleManager.h"
 
 namespace hl::scripting {
@@ -87,6 +88,9 @@ public:
 
     std::string FormatStatus() const;
     std::string FormatDispatchStatus() const;
+    std::string FormatJitStatus() const;
+    std::string FormatProfileReport() const;
+    void ResetProfileSamples() noexcept;
 
     IGoldSrcHost& GetHost() noexcept;
     const IGoldSrcHost& GetHost() const noexcept;
@@ -96,11 +100,13 @@ public:
     ScriptModuleManager& GetModuleManager() noexcept;
     ScriptDispatchRegistry& GetDispatchRegistry() noexcept;
     ScriptEntityRegistry& GetEntityRegistry() noexcept;
+    ScriptJitManager& GetJitManager() noexcept;
     const ScriptContextPool& GetContextPool() const noexcept;
     const ScriptHookRegistry& GetHookRegistry() const noexcept;
     const ScriptModuleManager& GetModuleManager() const noexcept;
     const ScriptDispatchRegistry& GetDispatchRegistry() const noexcept;
     const ScriptEntityRegistry& GetEntityRegistry() const noexcept;
+    const ScriptJitManager& GetJitManager() const noexcept;
 
 private:
     static void EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept;
@@ -121,6 +127,7 @@ private:
     ScriptHookRegistry m_hooks;
     ScriptDispatchRegistry m_dispatch;
     ScriptEntityRegistry m_entities;
+    ScriptJitManager m_jit;
     ScriptModuleManager m_modules;
 
     std::vector<std::uint32_t> m_slotGenerations;

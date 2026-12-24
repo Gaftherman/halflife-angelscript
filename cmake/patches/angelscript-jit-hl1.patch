@@ -1,0 +1,180 @@
+diff --git a/include/angelsea/config.hpp b/include/angelsea/config.hpp
+index d33b785..dfbf747 100644
+--- a/include/angelsea/config.hpp
++++ b/include/angelsea/config.hpp
+@@ -27,11 +27,11 @@ enum class AbiMask {
+ 
+ struct JitConfig {
+ 	struct LogTargets {
+-		asEMsgType verbose          = asEMsgType(-1);
+-		asEMsgType info             = asMSGTYPE_INFORMATION;
+-		asEMsgType performance_hint = asMSGTYPE_INFORMATION;
+-		asEMsgType warning          = asMSGTYPE_WARNING;
+-		asEMsgType error            = asMSGTYPE_ERROR;
++		int verbose          = -1;
++		int info             = asMSGTYPE_INFORMATION;
++		int performance_hint = asMSGTYPE_INFORMATION;
++		int warning          = asMSGTYPE_WARNING;
++		int error            = asMSGTYPE_ERROR;
+ 	};
+ 
+ 	/// Logging configuration for different severities.
+@@ -87,7 +87,7 @@ struct JitConfig {
+ 		/// `blacklist_instructions` may prevent some instructions from ever
+ 		/// being reached.
+ 		/// Might not be valid for all handlers.
+-		asEBCInstr fallback_after_instruction = asEBCInstr(-1);
++		asEBCInstr fallback_after_instruction = asBC_MAXBYTECODE;
+ 	};
+ #ifndef ASEA_NO_DEBUG
+ 	Debug debug;
+@@ -102,7 +102,7 @@ struct JitConfig {
+ 	       .mir_debug_level               = -1,
+ 	       .mir_diagnostic_file           = nullptr,
+ 	       .trace_functions               = false,
+-	       .fallback_after_instruction    = asEBCInstr(255)};
++	       .fallback_after_instruction    = asBC_MAXBYTECODE};
+ #endif
+ 
+ 	struct CompileTriggers {
+diff --git a/include/angelsea/detail/bytecodeinstruction.hpp b/include/angelsea/detail/bytecodeinstruction.hpp
+index 518c0a5..4174ef8 100644
+--- a/include/angelsea/detail/bytecodeinstruction.hpp
++++ b/include/angelsea/detail/bytecodeinstruction.hpp
+@@ -12,6 +12,7 @@
+ #include <as_scriptfunction.h>
+ #include <bit>
+ #include <cstddef>
++#include <cstring>
+ #include <fmt/format.h>
+ #include <optional>
+ #include <string>
+@@ -30,9 +31,21 @@ struct InsRef {
+ 
+ 	asDWORD& dword0(std::size_t offset = 0) const { return asBC_DWORDARG(pointer + offset); }
+ 	int&     int0(std::size_t offset = 0) const { return asBC_INTARG(pointer + offset); }
+-	asQWORD& qword0(std::size_t offset = 0) const { return asBC_QWORDARG(pointer + offset); }
++	asQWORD  qword0(std::size_t offset = 0) const {
++		asQWORD value;
++		std::memcpy(&value, pointer + offset + 1, sizeof(value));
++		return value;
++	}
+ 	float&   float0(std::size_t offset = 0) const { return asBC_FLOATARG(pointer + offset); }
+-	asPWORD& pword0(std::size_t offset = 0) const { return asBC_PTRARG(pointer + offset); }
++	asPWORD  pword0(std::size_t offset = 0) const {
++		asPWORD value;
++		std::memcpy(&value, pointer + offset + 1, sizeof(value));
++		return value;
++	}
++	void     set_pword0(asPWORD value, std::size_t offset = 0) const {
++		std::memcpy(pointer + offset + 1, &value, sizeof(value));
++	}
++	asDWORD* pword0_slot(std::size_t offset = 0) const { return pointer + offset + 1; }
+ 	asWORD&  word0(std::size_t offset = 0) const { return asBC_WORDARG0(pointer + offset); }
+ 	asWORD&  word1(std::size_t offset = 0) const { return asBC_WORDARG1(pointer + offset); }
+ 	short&   sword0(std::size_t offset = 0) const { return asBC_SWORDARG0(pointer + offset); }
+diff --git a/include/angelsea/detail/mirjit.hpp b/include/angelsea/detail/mirjit.hpp
+index 6aa970f..f460d8c 100644
+--- a/include/angelsea/detail/mirjit.hpp
++++ b/include/angelsea/detail/mirjit.hpp
+@@ -80,7 +80,7 @@ struct LazyMirFunction {
+ struct AsyncMirFunction {
+ 	AsyncMirBatch*                            batch;
+ 	asIScriptFunction*                        script_function;
+-	std::vector<std::pair<asPWORD*, asPWORD>> jit_entry_args;
++	std::vector<std::pair<asDWORD*, asPWORD>> jit_entry_args;
+ 	std::string                               c_name;
+ 	asJITFunction                            jit_function = nullptr;
+ };
+diff --git a/src/angelsea/detail/bytecode2c.cpp b/src/angelsea/detail/bytecode2c.cpp
+index f4720b6..b891436 100644
+--- a/src/angelsea/detail/bytecode2c.cpp
++++ b/src/angelsea/detail/bytecode2c.cpp
+@@ -300,11 +300,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+ 
+ 		if (ins.opcode() == asBC_JitEntry) {
+ 			if (it == bytecode.begin() || !is_trace_supported) {
+-				ins.pword0() = jit_entry_id;
++				ins.set_pword0(jit_entry_id);
+ 				++jit_entry_id;
+ 			} else {
+ 				// neutralize jit entry point
+-				ins.pword0() = 0;
++				ins.set_pword0(0);
+ 			}
+ 
+ 			is_trace_supported = true;
+diff --git a/src/angelsea/detail/mirjit.cpp b/src/angelsea/detail/mirjit.cpp
+index ffe8c94..af956ee 100644
+--- a/src/angelsea/detail/mirjit.cpp
++++ b/src/angelsea/detail/mirjit.cpp
+@@ -19,6 +19,7 @@
+ #include <charconv>
+ #include <cmath>
+ #include <cstdlib>
++#include <cstring>
+ #include <fstream>
+ #include <iterator>
+ #if !ASEA_NO_MIR
+@@ -993,7 +994,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+ 		std::size_t k = 0;
+ 		for (InsRef ins : get_bytecode(*install.fn)) {
+ 			if (ins.opcode() == asBC_JitEntry && k < install.entries.size()) {
+-				ins.pword0() = install.entries[k++];
++				ins.set_pword0(install.entries[k++]);
+ 			}
+ 		}
+ 		m_ignore_unregister = install.fn;
+@@ -1110,10 +1111,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+ 		function_externs.clear();
+ 		std::vector<std::string> direct_callees;
+ 		// translation renumbers the JitEntry arguments of the live bytecode: put them back so the function still runs
+-		std::vector<std::pair<asPWORD*, asPWORD>> jit_entry_args;
++		std::vector<std::pair<asDWORD*, asPWORD>> jit_entry_args;
+ 		for (InsRef ins : get_bytecode(*fn)) {
+ 			if (ins.opcode() == asBC_JitEntry) {
+-				jit_entry_args.emplace_back(&ins.pword0(), ins.pword0());
++				jit_entry_args.emplace_back(ins.pword0_slot(), ins.pword0());
+ 			}
+ 		}
+ 		auto c_name = generator.translate_function(module.GetName(), *fn, FnConfig{}, &module, &direct_callees);
+@@ -1125,7 +1126,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+ 			}
+ 		}
+ 		for (const auto& [slot, value] : jit_entry_args) {
+-			*slot = value;
++			std::memcpy(slot, &value, sizeof(value));
+ 		}
+ 		const auto fingerprint = bytecode_fingerprint(*fn, m_config);
+ 		functions_manifest += c_name + "\tfunction\t" + fn->GetDeclaration(true, true, true) + '\t'
+@@ -1222,10 +1223,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
+ 	for (auto* fn : functions) {
+ 		const auto fn_config = m_lazy_functions.at(fn).fn_config.value_or(FnConfig{});
+ 		auto c_name = m_c_generator.translate_function(batch->pretty_name, *fn, fn_config, nullptr, &direct_callees);
+-		std::vector<std::pair<asPWORD*, asPWORD>> jit_entry_args;
++		std::vector<std::pair<asDWORD*, asPWORD>> jit_entry_args;
+ 		for (InsRef ins : get_bytecode(*fn)) {
+ 			if (ins.opcode() == asBC_JitEntry) {
+-				jit_entry_args.emplace_back(&ins.pword0(), ins.pword0());
++				jit_entry_args.emplace_back(ins.pword0_slot(), ins.pword0());
+ 			}
+ 		}
+ 		batch->functions.push_back({batch.get(), fn, std::move(jit_entry_args), std::move(c_name)});
+@@ -1437,7 +1438,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
+ 		return;
+ 	}
+ 	for (auto [ptr, arg] : fn.jit_entry_args) {
+-		*ptr = arg;
++		std::memcpy(ptr, &arg, sizeof(arg));
+ 	}
+ 
+ 	m_ignore_unregister             = fn.script_function;
+@@ -1452,7 +1453,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
+ 	}
+ 	for (InsRef ins : get_bytecode(function)) {
+ 		if (ins.opcode() == asBC_JitEntry) {
+-			ins.pword0() = std::bit_cast<asPWORD>(ud);
++			ins.set_pword0(std::bit_cast<asPWORD>(ud));
+ 		}
+ 	}
+ 

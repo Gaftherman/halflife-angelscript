@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "id": "my-hl1-as-mod",
+  "name": "My HL1 AngelScript Mod",
+  "version": "0.1.0",
+  "engine": {
+    "target": "goldsrc",
+    "base_game": "valve",
+    "angelscript": "2.39.0",
+    "jit_backend": {
+      "x86": "aot",
+      "x64": "mir-jit"
+    }
+  },
+  "runtime": {
+    "server": {
+      "cvar_enable": "hl_as_enable",
+      "cvar_jit_mode": "hl_as_jit_mode",
+      "default_jit_mode": 1,
+      "plugins_manifest": "scripts/plugins.cfg",
+      "aot_dir": "scripts/aot"
+    },
+    "client": {
+      "cvar_enable": "cl_as_enable",
+      "cvar_jit_mode": "cl_as_jit_mode",
+      "default_jit_mode": 1,
+      "plugins_manifest": "scripts/client/plugins.json",
+      "map_scripts_dir": "scripts/client/maps",
+      "aot_dir": "scripts/client/aot"
+    }
+  },
+  "policies": {
+    "packaging": "directory",
+    "allow_valve_assets": false,
+    "blocked_extensions": [".bsp", ".wad", ".mdl", ".wav", ".spr"]
+  }
+}

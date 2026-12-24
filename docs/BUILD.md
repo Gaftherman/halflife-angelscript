@@ -232,7 +232,31 @@ Stage 3 adds `cmake/Stage3Codegen.cmake`, `codegen/pilot_manifest.json`, `tools/
   - Linux x64 sanitizers: `cmake --preset stage3-linux-x64-sanitizers -B <build-dir>`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
 - **GitHub Actions CI:** `.github/workflows/hl1-stage3.yml` runs `server-stage3-win32-release`, `server-stage3-linux-x86-release`, and `stage3-linux-x64-sanitizers`, verifying pinned submodules, patch SHA-256, `pilot_manifest.json` SHA-256, single `CZombie::TakeDamage` symbol on Linux, exports/architecture, CTest pass counts, and binary hashes.
 
-## Stage 4. Packaging and Variants
+## Stage 4. `angelscript-jit`, Client Scripting, and Modern Mod Packaging
 
-- Prepare a reproducible Game/Mod package with project-owned files, licenses, SHA, hashes, profile metadata, and install/rollback instructions. Keep stock assets provided by Steam outside the artifact.
-- Keep VPK, packaged-module, client, template, x64 JIT, and x86 AOT prototypes in distinguishable builds or configurations. For each promoted prototype, record profile, version, inputs, commands, and differences from the Game/Mod candidate. An x64 JIT prototype runs on a suitable x64 host; x86 AOT produces artifacts for each evaluated x86 ABI.
+Stage 4 adds `cmake/Stage4Jit.cmake`, `cmake/Stage4Client.cmake`, `cmake/patches/angelscript-jit-hl1.patch`, `tools/hl_as_aot_compiler.cpp`, `tools/package_mod.py`, `mod/half-life-angelscript/`, and `templates/hl1-as-mod/`. Default root options remain opt-in (`HL_ENABLE_JIT=OFF`, `HL_BUILD_STAGE4_TESTS=OFF`, `HL_BUILD_CLIENT=OFF`, `HL_ENABLE_CLIENT_SCRIPTING=OFF`).
+
+- **Submodules required for Stage 4 (do not initialize `external/angelscript-jit`'s unused `vendor/angelscript` or `tests/vendor/*`):**
+  ```bash
+  git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
+  git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+  ```
+  Pins: `angelscript-jit` `680351afa50b01563a85c7d5686e13ec1bc88861`, `vendor/fmt` `407c905e45ad75fc29bf0f9bb7c5c2fd3475976f` (`12.1.0`), `vendor/mir` `e317b0455fa22dcf4b75b4cb5dc960465041fa34` (`asea-1`).
+- **Stage 4 patch:** `cmake/patches/angelscript-jit-hl1.patch` (LF, SHA-256 `95caa354ff15eddd7afc63b043a59e0d3015c1f4b61ef569add3783e5e982e38`) applied to a staged build-tree copy with `git -c core.autocrlf=false apply --ignore-whitespace --whitespace=nowarn`. See [JIT_ISSUES.md](JIT_ISSUES.md).
+- **Presets:**
+  - `server-stage4-win32` (VS 2022 `v143` `/MT`, `Release`): builds `hl.dll`, `client.dll`, `hl_as_aot_compiler.exe`, and `6` CTests.
+  - `server-stage4-linux-x86` (Docker `hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18`, GCC 13 `-m32`, `Release`): builds `hl.so`, `client.so` (linked via `-l:vgui.so -l:libSDL2-2.0.so.0`), `hl_as_aot_compiler`, and `6` CTests.
+  - `stage4-linux-x64-jit-sanitizers` (Docker x64, `RelWithDebInfo`, strict ASan/LSan/UBSan): builds `mir-jit-x64` backend and runs `9` CTests (`script_smoke`, `script_native_abi`, `test_feature`, `script_runtime_tests`, `stage4_jit_tests`, `stage3_codegen_tests`, `stage3_dispatch_tests`, `client_runtime_tests`, `stage4_template_tests`).
+- **AOT compilation commands (exported by `hl_as_aot_compiler`):**
+  - Win32 MSVC x86: `cl /TC /O2 /LD /FI<staged-jit>/tests/aot/msvc_shim.h /DASEA_SUPPORT=1 /Fe:<name>.aot.dll <name>.c` (do **not** define `ASEA_ABI_MSVC` on 32-bit x86).
+  - Linux x86 GCC 13: `gcc-13 -m32 -shared -O2 -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o <name>.aot.so <name>.c`.
+- **Mod packaging, install, verify, and rollback:**
+  ```bash
+  python tools/package_mod.py --source mod/half-life-angelscript --server-bin <hl.dll|hl.so> --client-bin <client.dll|client.so> --out <archive.zip|archive.tar.gz>
+  python tools/package_mod.py --source mod/half-life-angelscript --server-bin <hl.dll|hl.so> --client-bin <client.dll|client.so> --install <mod-dir> --backup <backup-dir> --verify-install
+  python tools/package_mod.py --rollback <mod-dir> --backup <backup-dir>
+  ```
+- **Runtime cvars and commands:**
+  - Server: `hl_as_jit_mode` (`0`=interp, `1`=safe+fast default, `2`=max-perf), `as_jit_status`, `as_profile [reset]`.
+  - Client: `cl_as_enable` (`0` default), `cl_as_jit_mode` (`1` default), `cl_as_budget_ms` (`5`), `cl_as_budget_steps` (`100000`), `cl_as_status`, `cl_as_reload`, `cl_as_defs`, `cl_as_profile [reset]`.
+- **GitHub Actions CI:** `.github/workflows/hl1-stage4.yml` runs `stage4-win32-server-client-aot`, `stage4-linux-x86-server-client-aot`, and `stage4-linux-x64-jit-sanitizers`.

@@ -1,5 +1,7 @@
 #include "scripting/runtime/ScriptContextPool.h"
 
+#include <algorithm>
+#include <limits>
 #include <sstream>
 
 #include "scripting/runtime/IGoldSrcHost.h"
@@ -146,6 +148,110 @@ void ScriptContextPool::RecordFrameDispatch(std::uint64_t elapsedUs) noexcept {
     if (elapsedUs > m_stats.maxFrameDispatchUs) {
         m_stats.maxFrameDispatchUs = elapsedUs;
     }
+    const auto clamped = static_cast<std::uint32_t>(
+        elapsedUs > std::numeric_limits<std::uint32_t>::max()
+            ? std::numeric_limits<std::uint32_t>::max()
+            : elapsedUs);
+    m_frameSamples[m_frameSampleWrite] = clamped;
+    m_frameSampleWrite = (m_frameSampleWrite + 1) % kProfileCapacity;
+    if (m_frameSampleCount < kProfileCapacity) {
+        ++m_frameSampleCount;
+    }
+}
+
+void ScriptContextPool::RecordInvocationSample(std::uint64_t elapsedUs) noexcept {
+    if (elapsedUs > m_stats.maxInvocationUs) {
+        m_stats.maxInvocationUs = elapsedUs;
+    }
+    const auto clamped = static_cast<std::uint32_t>(
+        elapsedUs > std::numeric_limits<std::uint32_t>::max()
+            ? std::numeric_limits<std::uint32_t>::max()
+            : elapsedUs);
+    m_invSamples[m_invSampleWrite] = clamped;
+    m_invSampleWrite = (m_invSampleWrite + 1) % kProfileCapacity;
+    if (m_invSampleCount < kProfileCapacity) {
+        ++m_invSampleCount;
+    }
+}
+
+namespace {
+
+ProfilePercentiles SummarizeRing(
+    const std::array<std::uint32_t, 4096>& ring,
+    std::size_t count) noexcept {
+    ProfilePercentiles out;
+    out.samples = count;
+    if (count == 0) {
+        return out;
+    }
+    std::array<std::uint32_t, 4096> sorted{};
+    std::uint64_t sum = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        sorted[i] = ring[i];
+        sum += ring[i];
+    }
+    std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count));
+    auto pick = [&](std::size_t pct) -> std::uint64_t {
+        const std::size_t idx = ((count - 1) * pct) / 100;
+        return sorted[idx];
+    };
+    out.avgUs = sum / count;
+    out.p50Us = pick(50);
+    out.p95Us = pick(95);
+    out.p99Us = pick(99);
+    out.maxUs = sorted[count - 1];
+    return out;
+}
+
+}
+
+ProfilePercentiles ScriptContextPool::ComputeFramePercentiles() const noexcept {
+    return SummarizeRing(m_frameSamples, m_frameSampleCount);
+}
+
+ProfilePercentiles ScriptContextPool::ComputeInvocationPercentiles() const noexcept {
+    return SummarizeRing(m_invSamples, m_invSampleCount);
+}
+
+void ScriptContextPool::ResetProfileSamples() noexcept {
+    m_frameSampleWrite = 0;
+    m_frameSampleCount = 0;
+    m_invSampleWrite = 0;
+    m_invSampleCount = 0;
+    m_stats.maxInvocationUs = 0;
+    m_stats.lastFrameDispatchUs = 0;
+    m_stats.maxFrameDispatchUs = 0;
+    m_stats.totalFrameDispatchUs = 0;
+    m_stats.frameCount = 0;
+    m_stats.gcRuns = 0;
+    m_stats.totalGcUs = 0;
+    m_stats.maxGcUs = 0;
+}
+
+std::string ScriptContextPool::FormatProfileReport(const char* prefix) const {
+    const ProfilePercentiles f = ComputeFramePercentiles();
+    const ProfilePercentiles inv = ComputeInvocationPercentiles();
+    std::ostringstream oss;
+    oss << prefix << " profile"
+        << " frame_n=" << f.samples
+        << " frame_avg_us=" << f.avgUs
+        << " frame_p50_us=" << f.p50Us
+        << " frame_p95_us=" << f.p95Us
+        << " frame_p99_us=" << f.p99Us
+        << " frame_max_us=" << f.maxUs
+        << " inv_n=" << inv.samples
+        << " inv_avg_us=" << inv.avgUs
+        << " inv_p50_us=" << inv.p50Us
+        << " inv_p95_us=" << inv.p95Us
+        << " inv_p99_us=" << inv.p99Us
+        << " inv_max_us=" << inv.maxUs
+        << " gc_runs=" << m_stats.gcRuns
+        << " gc_total_us=" << m_stats.totalGcUs
+        << " gc_max_us=" << m_stats.maxGcUs
+        << " ctx_peak=" << m_stats.peakActiveContexts
+        << " exceptions=" << m_stats.exceptionCount
+        << " timeouts=" << m_stats.timeoutCount;
+    return oss.str();
 }
 
 std::uint64_t ScriptContextPool::GetCurrentModuleId() const noexcept {
@@ -265,9 +371,7 @@ ExecutionResult ScriptContextPool::ExecuteFunction(
 
     const auto invUs = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - invStart).count());
-    if (invUs > m_stats.maxInvocationUs) {
-        m_stats.maxInvocationUs = invUs;
-    }
+    RecordInvocationSample(invUs);
 
     return result;
 }
@@ -347,6 +451,7 @@ std::uint32_t ScriptContextPool::RunBoundedGC(std::uint32_t maxPasses) {
         m_activeBudget = &b;
     }
 
+    const auto gcStart = std::chrono::steady_clock::now();
     asUINT currentSize = 0;
     for (std::uint32_t i = 0; i < maxPasses; ++i) {
         m_engine->GarbageCollect(asGC_FULL_CYCLE);
@@ -354,6 +459,13 @@ std::uint32_t ScriptContextPool::RunBoundedGC(std::uint32_t maxPasses) {
         if (currentSize == 0 || m_activeBudget->timedOut) {
             break;
         }
+    }
+    const auto gcUs = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - gcStart).count());
+    ++m_stats.gcRuns;
+    m_stats.totalGcUs += gcUs;
+    if (gcUs > m_stats.maxGcUs) {
+        m_stats.maxGcUs = gcUs;
     }
 
     if (ownsBudget) {

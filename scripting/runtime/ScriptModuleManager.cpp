@@ -10,6 +10,7 @@
 #include "scripting/runtime/IGoldSrcHost.h"
 #include "scripting/runtime/ScriptDispatchRegistry.h"
 #include "scripting/runtime/ScriptEntityRegistry.h"
+#include "scripting/runtime/ScriptJitManager.h"
 
 namespace hl::scripting {
 
@@ -89,13 +90,15 @@ bool ScriptModuleManager::Attach(
     ScriptContextPool& pool,
     ScriptHookRegistry& registry,
     ScriptDispatchRegistry* dispatchRegistry,
-    ScriptEntityRegistry* entityRegistry) {
+    ScriptEntityRegistry* entityRegistry,
+    ScriptJitManager* jitManager) {
     m_engine = &engine;
     m_host = &host;
     m_pool = &pool;
     m_registry = &registry;
     m_dispatch = dispatchRegistry;
     m_entities = entityRegistry;
+    m_jit = jitManager;
     return true;
 }
 
@@ -516,6 +519,23 @@ bool ScriptModuleManager::LoadModuleInternal(
         return failAndRollback("Module missing after build: " + logicalName);
     }
     FindById(moduleId)->asModule = mod;
+
+    if (m_jit != nullptr && m_jit->IsAttached()) {
+        const bool safeName = !logicalName.empty() &&
+            logicalName.find('/') == std::string::npos &&
+            logicalName.find('\\') == std::string::npos &&
+            logicalName.find("..") == std::string::npos &&
+            logicalName.find(':') == std::string::npos;
+        if (safeName) {
+            const std::string aotStem = (kind == ModuleKind::Map) ? ("map_" + logicalName) : logicalName;
+            const std::filesystem::path aotBase = std::filesystem::path(scriptsRoot) / "aot" / aotStem;
+            std::string aotDiag;
+            m_jit->TryLoadAot(*mod, aotBase.string(), aotDiag);
+            if (!aotDiag.empty() && m_host != nullptr) {
+                m_host->LogInfo("[hl_as][jit] " + logicalName + ": " + aotDiag);
+            }
+        }
+    }
 
     ExecutionResult initGlobals = m_pool->ResetGlobalVars(*mod, moduleId, true);
     if (initGlobals.status != ExecutionStatus::Ok) {

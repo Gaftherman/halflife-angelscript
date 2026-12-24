@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -51,6 +52,18 @@ struct PoolStats {
     std::uint64_t maxFrameDispatchUs = 0;
     std::uint64_t totalFrameDispatchUs = 0;
     std::uint64_t frameCount = 0;
+    std::uint64_t gcRuns = 0;
+    std::uint64_t totalGcUs = 0;
+    std::uint64_t maxGcUs = 0;
+};
+
+struct ProfilePercentiles {
+    std::size_t samples = 0;
+    std::uint64_t avgUs = 0;
+    std::uint64_t p50Us = 0;
+    std::uint64_t p95Us = 0;
+    std::uint64_t p99Us = 0;
+    std::uint64_t maxUs = 0;
 };
 
 struct ActiveBudgetState {
@@ -98,6 +111,11 @@ public:
     std::size_t GetMaxReentryDepth() const noexcept;
     const PoolStats& GetStats() const noexcept;
     void RecordFrameDispatch(std::uint64_t elapsedUs) noexcept;
+    void RecordInvocationSample(std::uint64_t elapsedUs) noexcept;
+    ProfilePercentiles ComputeFramePercentiles() const noexcept;
+    ProfilePercentiles ComputeInvocationPercentiles() const noexcept;
+    void ResetProfileSamples() noexcept;
+    std::string FormatProfileReport(const char* prefix = "[hl_as]") const;
 
     std::uint64_t GetCurrentModuleId() const noexcept;
     bool IsCurrentModuleLoading() const noexcept;
@@ -146,6 +164,14 @@ private:
     bool m_internalOwnsBudget = false;
     bool m_rejectContextRequests = false;
     bool m_callbacksInstalled = false;
+
+    static constexpr std::size_t kProfileCapacity = 4096;
+    std::array<std::uint32_t, kProfileCapacity> m_frameSamples{};
+    std::size_t m_frameSampleWrite = 0;
+    std::size_t m_frameSampleCount = 0;
+    std::array<std::uint32_t, kProfileCapacity> m_invSamples{};
+    std::size_t m_invSampleWrite = 0;
+    std::size_t m_invSampleCount = 0;
 };
 
 }

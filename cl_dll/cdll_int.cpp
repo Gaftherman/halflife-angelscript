@@ -52,6 +52,9 @@ TeamFortressViewport *gViewPort = NULL;
 
 
 #include "particleman.h"
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "client_script_bridge.h"
+#endif
 CSysModule *g_hParticleManModule = NULL;
 IParticleMan *g_pParticleMan = NULL;
 
@@ -155,6 +158,9 @@ int CL_DLLEXPORT Initialize( cl_enginefunc_t *pEnginefuncs, int iVersion )
 
 	EV_HookEvents();
 	CL_LoadParticleMan();
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_Initialize();
+#endif
 
 	// get tracker interface, if any
 	return 1;
@@ -177,6 +183,9 @@ int CL_DLLEXPORT HUD_VidInit( void )
 	gHUD.VidInit();
 
 	VGui_Startup();
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_VidInit();
+#endif
 
 	return 1;
 }
@@ -197,6 +206,9 @@ void CL_DLLEXPORT HUD_Init( void )
 	InitInput();
 	gHUD.Init();
 	Scheme_Init();
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_HudInit();
+#endif
 }
 
 
@@ -214,6 +226,9 @@ int CL_DLLEXPORT HUD_Redraw( float time, int intermission )
 //	RecClHudRedraw(time, intermission);
 
 	gHUD.Redraw( time, intermission );
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_Redraw( time, intermission );
+#endif
 
 	return 1;
 }
@@ -271,6 +286,9 @@ void CL_DLLEXPORT HUD_Frame( double time )
 	ServersThink( time );
 
 	GetClientVoiceMgr()->Frame(time);
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_Frame(time);
+#endif
 }
 
 

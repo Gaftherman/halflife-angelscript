@@ -54,7 +54,17 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
         return false;
     }
 
-    m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities);
+    const int rawJitMode = m_host->GetJitMode();
+    const JitMode jitMode = (rawJitMode <= 0) ? JitMode::Off
+        : (rawJitMode >= 2 ? JitMode::MaxPerf : JitMode::SafeFast);
+    std::string jitErr;
+    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jitMode), jitErr)) {
+        m_host->LogError("[hl_as][jit] Attach failed (continuing with interpreter): " + jitErr);
+    } else if (!jitErr.empty()) {
+        m_host->LogWarning("[hl_as][jit] " + jitErr);
+    }
+
+    m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit);
     m_initialized = true;
     m_pluginsLoaded = false;
 
@@ -86,6 +96,10 @@ int ScriptRuntime::Shutdown() noexcept {
     m_pool.EnterShutdownMode();
     m_pool.DrainAndRelease();
     m_lastRemainingRefs = m_engine.Shutdown();
+    if (m_lastRemainingRefs != 0) {
+        m_jit.DetachBeforeEngineShutdown();
+    }
+    m_jit.ResetAfterEngineShutdown();
     m_pool.ResetAfterEngineShutdown();
     m_initialized = false;
     m_pluginsLoaded = false;
@@ -539,6 +553,18 @@ std::string ScriptRuntime::FormatDispatchStatus() const {
         " instances=" + std::to_string(m_entities.GetInstanceCount());
 }
 
+std::string ScriptRuntime::FormatJitStatus() const {
+    return m_jit.FormatStatus();
+}
+
+std::string ScriptRuntime::FormatProfileReport() const {
+    return m_pool.FormatProfileReport("[hl_as]");
+}
+
+void ScriptRuntime::ResetProfileSamples() noexcept {
+    m_pool.ResetProfileSamples();
+}
+
 IGoldSrcHost& ScriptRuntime::GetHost() noexcept { return *m_host; }
 const IGoldSrcHost& ScriptRuntime::GetHost() const noexcept { return *m_host; }
 ScriptEngine& ScriptRuntime::GetEngine() noexcept { return m_engine; }
@@ -547,11 +573,13 @@ ScriptHookRegistry& ScriptRuntime::GetHookRegistry() noexcept { return m_hooks; 
 ScriptModuleManager& ScriptRuntime::GetModuleManager() noexcept { return m_modules; }
 ScriptDispatchRegistry& ScriptRuntime::GetDispatchRegistry() noexcept { return m_dispatch; }
 ScriptEntityRegistry& ScriptRuntime::GetEntityRegistry() noexcept { return m_entities; }
+ScriptJitManager& ScriptRuntime::GetJitManager() noexcept { return m_jit; }
 const ScriptContextPool& ScriptRuntime::GetContextPool() const noexcept { return m_pool; }
 const ScriptHookRegistry& ScriptRuntime::GetHookRegistry() const noexcept { return m_hooks; }
 const ScriptModuleManager& ScriptRuntime::GetModuleManager() const noexcept { return m_modules; }
 const ScriptDispatchRegistry& ScriptRuntime::GetDispatchRegistry() const noexcept { return m_dispatch; }
 const ScriptEntityRegistry& ScriptRuntime::GetEntityRegistry() const noexcept { return m_entities; }
+const ScriptJitManager& ScriptRuntime::GetJitManager() const noexcept { return m_jit; }
 
 void ScriptRuntime::EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept {
     auto* self = static_cast<ScriptRuntime*>(userData);
