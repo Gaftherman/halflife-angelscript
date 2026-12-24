@@ -6,10 +6,7 @@
 
 namespace hl::scripting::client {
 
-enum class DefScope {
-    Global = 0,
-    Map = 1
-};
+enum class DefScope { Global = 0, Map = 1 };
 
 class ClientDefsStore {
 public:
@@ -43,4 +40,4 @@ private:
     Bucket m_map;
 };
 
-}
+} // namespace hl::scripting::client

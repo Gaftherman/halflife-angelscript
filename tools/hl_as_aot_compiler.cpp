@@ -5,10 +5,10 @@
 
 #include <scriptbuilder/scriptbuilder.h>
 
-#include "scripting/runtime/IGoldSrcHost.h"
-#include "scripting/runtime/ScriptBindings.h"
-#include "scripting/runtime/ScriptJitManager.h"
-#include "scripting/runtime/ScriptRuntime.h"
+#include "scripting/core/ScriptJitManager.h"
+#include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/hl1/ScriptBindings.h"
+#include "scripting/hl1/ScriptRuntime.h"
 
 namespace {
 
@@ -18,34 +18,81 @@ public:
         : m_gameDir(std::move(gameDir)), m_genDir(std::move(genDir)), m_jitMode(jitMode) {}
 
     void LogInfo(const std::string& msg) noexcept override {
-        try { std::cout << msg << "\n"; } catch (...) {}
+        try {
+            std::cout << msg << "\n";
+        } catch (...) {
+        }
     }
     void LogWarning(const std::string& msg) noexcept override {
-        try { std::cerr << msg << "\n"; } catch (...) {}
+        try {
+            std::cerr << msg << "\n";
+        } catch (...) {
+        }
     }
     void LogError(const std::string& msg) noexcept override {
-        try { std::cerr << msg << "\n"; } catch (...) {}
+        try {
+            std::cerr << msg << "\n";
+        } catch (...) {
+        }
     }
-    std::string GetGameDir() const override { return m_gameDir; }
-    std::string GetMapName() const override { return "c1a1b"; }
-    float GetTime() const noexcept override { return 1.0f; }
-    int GetMaxEntities() const noexcept override { return 1024; }
-    bool IsRuntimeEnabled() const noexcept override { return true; }
-    int GetBudgetMs() const noexcept override { return 1000; }
-    std::uint64_t GetBudgetSteps() const noexcept override { return 10000000; }
-    bool IsEdictSlotLive(int) const noexcept override { return false; }
-    int GetEdictSerial(int) const noexcept override { return 0; }
-    std::string GetEntityClassname(int) const override { return ""; }
-    std::string GetEntityTargetname(int) const override { return ""; }
-    hl::scripting::Vec3Value GetEntityOrigin(int) const noexcept override { return {}; }
-    float GetEntityHealth(int) const noexcept override { return 0.0f; }
-    bool SetEntityHealth(int, float) noexcept override { return false; }
-    int CreateNamedEntity(const std::string&) override { return -1; }
-    bool RemoveEntity(int) noexcept override { return false; }
-    int FindEntityByClassname(int, const std::string&) const override { return -1; }
+    std::string GetGameDir() const override {
+        return m_gameDir;
+    }
+    std::string GetMapName() const override {
+        return "c1a1b";
+    }
+    float GetTime() const noexcept override {
+        return 1.0f;
+    }
+    int GetMaxEntities() const noexcept override {
+        return 1024;
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return true;
+    }
+    int GetBudgetMs() const noexcept override {
+        return 1000;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return 10000000;
+    }
+    bool IsEdictSlotLive(int) const noexcept override {
+        return false;
+    }
+    int GetEdictSerial(int) const noexcept override {
+        return 0;
+    }
+    std::string GetEntityClassname(int) const override {
+        return "";
+    }
+    std::string GetEntityTargetname(int) const override {
+        return "";
+    }
+    hl::scripting::Vec3Value GetEntityOrigin(int) const noexcept override {
+        return {};
+    }
+    float GetEntityHealth(int) const noexcept override {
+        return 0.0f;
+    }
+    bool SetEntityHealth(int, float) noexcept override {
+        return false;
+    }
+    int CreateNamedEntity(const std::string&) override {
+        return -1;
+    }
+    bool RemoveEntity(int) noexcept override {
+        return false;
+    }
+    int FindEntityByClassname(int, const std::string&) const override {
+        return -1;
+    }
     void ClientPrint(int, const std::string&) noexcept override {}
-    std::string GetGeneratedScriptsDir() const override { return m_genDir; }
-    int GetJitMode() const noexcept override { return m_jitMode; }
+    std::string GetGeneratedScriptsDir() const override {
+        return m_genDir;
+    }
+    int GetJitMode() const noexcept override {
+        return m_jitMode;
+    }
 
 private:
     std::string m_gameDir;
@@ -53,7 +100,7 @@ private:
     int m_jitMode = 1;
 };
 
-}
+} // namespace
 
 int main(int argc, char** argv) {
     std::string scriptPath;
@@ -68,32 +115,45 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--script" && i + 1 < argc) scriptPath = argv[++i];
-        else if (arg == "--out-base" && i + 1 < argc) outBase = argv[++i];
-        else if (arg == "--verify-load" && i + 1 < argc) verifyLoadBase = argv[++i];
-        else if (arg == "--expect-reject") expectReject = true;
-        else if (arg == "--run-cmd" && i + 1 < argc) runCmd = argv[++i];
-        else if (arg == "--repeat" && i + 1 < argc) repeatCount = std::stoi(argv[++i]);
-        else if (arg == "--game-dir" && i + 1 < argc) gameDir = argv[++i];
-        else if (arg == "--gen-dir" && i + 1 < argc) genDir = argv[++i];
-        else if (arg == "--mode" && i + 1 < argc) jitMode = std::stoi(argv[++i]);
+        if (arg == "--script" && i + 1 < argc)
+            scriptPath = argv[++i];
+        else if (arg == "--out-base" && i + 1 < argc)
+            outBase = argv[++i];
+        else if (arg == "--verify-load" && i + 1 < argc)
+            verifyLoadBase = argv[++i];
+        else if (arg == "--expect-reject")
+            expectReject = true;
+        else if (arg == "--run-cmd" && i + 1 < argc)
+            runCmd = argv[++i];
+        else if (arg == "--repeat" && i + 1 < argc)
+            repeatCount = std::stoi(argv[++i]);
+        else if (arg == "--game-dir" && i + 1 < argc)
+            gameDir = argv[++i];
+        else if (arg == "--gen-dir" && i + 1 < argc)
+            genDir = argv[++i];
+        else if (arg == "--mode" && i + 1 < argc)
+            jitMode = std::stoi(argv[++i]);
         else {
             std::cerr << "Unknown or incomplete argument: " << arg << "\n";
             return 2;
         }
     }
-    if (repeatCount < 1) repeatCount = 1;
+    if (repeatCount < 1)
+        repeatCount = 1;
 
     if (scriptPath.empty() || (outBase.empty() && verifyLoadBase.empty())) {
-        std::cerr << "Usage: hl_as_aot_compiler --script <file.as> (--out-base <base> | --verify-load <base> [--expect-reject] [--run-cmd <name>]) [--game-dir <dir>] [--gen-dir <dir>] [--mode 0|1|2]\n";
+        std::cerr << "Usage: hl_as_aot_compiler --script <file.as> (--out-base <base> | --verify-load <base> "
+                     "[--expect-reject] [--run-cmd <name>]) [--game-dir <dir>] [--gen-dir <dir>] [--mode 0|1|2]\n";
         return 2;
     }
 
     if (gameDir.empty()) {
         gameDir = std::filesystem::path(scriptPath).parent_path().string();
     }
-    if (jitMode < 0) jitMode = 0;
-    if (jitMode > 2) jitMode = 2;
+    if (jitMode < 0)
+        jitMode = 0;
+    if (jitMode > 2)
+        jitMode = 2;
 
     ExportHost host(gameDir, genDir, jitMode);
     hl::scripting::ScriptRuntime rt;
@@ -155,19 +215,25 @@ int main(int argc, char** argv) {
             std::cerr << "Export failed: " << err << "\n";
             exitCode = 1;
         } else {
-            std::cout << "[hl_as_aot_compiler] exported " << outBase << ".c and " << outBase << ".externs (mode=" << jitMode << " backend=" << hl::scripting::ScriptJitManager::BackendName() << ")\n";
+            std::cout << "[hl_as_aot_compiler] exported " << outBase << ".c and " << outBase
+                      << ".externs (mode=" << jitMode << " backend=" << hl::scripting::ScriptJitManager::BackendName()
+                      << ")\n";
         }
     }
 
     if (exitCode == 0 && !verifyLoadBase.empty()) {
         std::string diag;
         const std::size_t loaded = rt.GetJitManager().TryLoadAot(*mod, verifyLoadBase, diag);
-        const std::size_t moduleFuncs = static_cast<std::size_t>(mod->GetFunctionCount());
+        std::size_t moduleFuncs = static_cast<std::size_t>(mod->GetFunctionCount());
+        const asUINT typeCount = mod->GetObjectTypeCount();
+        for (asUINT ti = 0; ti < typeCount; ++ti) {
+            if (asITypeInfo* objType = mod->GetObjectTypeByIndex(ti)) {
+                moduleFuncs += static_cast<std::size_t>(objType->GetMethodCount());
+            }
+        }
         const auto& stats = rt.GetJitManager().GetStats();
-        std::cout << "[hl_as_aot_compiler] verify-load loaded=" << loaded
-                  << " module_funcs=" << moduleFuncs
-                  << " fallbacks=" << stats.aotFallbacks
-                  << " diag=" << diag << "\n";
+        std::cout << "[hl_as_aot_compiler] verify-load loaded=" << loaded << " module_funcs=" << moduleFuncs
+                  << " fallbacks=" << stats.aotFallbacks << " diag=" << diag << "\n";
         if (expectReject) {
             if (loaded >= moduleFuncs && stats.aotFallbacks == 0) {
                 std::cerr << "Expected AOT rejection/fallback on modified script\n";
@@ -194,10 +260,7 @@ int main(int argc, char** argv) {
                     const auto t0 = std::chrono::steady_clock::now();
                     for (int rep = 0; rep < repeatCount; ++rep) {
                         const auto er = rt.GetContextPool().ExecuteFunction(
-                            *fn,
-                            1,
-                            false,
-                            [argcCount, &cmdArg](asIScriptContext& ctx) {
+                            *fn, 1, false, [argcCount, &cmdArg](asIScriptContext& ctx) {
                                 if (argcCount >= 1) {
                                     ctx.SetArgObject(0, &cmdArg);
                                 }
@@ -212,21 +275,16 @@ int main(int argc, char** argv) {
                         }
                     }
                     const auto totalUs = static_cast<std::uint64_t>(
-                        std::chrono::duration_cast<std::chrono::microseconds>(
-                            std::chrono::steady_clock::now() - t0).count());
+                        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+                            .count());
                     if (exitCode == 0 && repeatCount > 1) {
                         const auto prof = rt.GetContextPool().ComputeInvocationPercentiles();
                         std::cout << "[hl_as_aot_compiler] bench"
                                   << " backend=" << hl::scripting::ScriptJitManager::BackendName()
-                                  << " mode=" << jitMode
-                                  << " repeat=" << repeatCount
-                                  << " total_us=" << totalUs
+                                  << " mode=" << jitMode << " repeat=" << repeatCount << " total_us=" << totalUs
                                   << " avg_us=" << (totalUs / static_cast<std::uint64_t>(repeatCount))
-                                  << " p50_us=" << prof.p50Us
-                                  << " p95_us=" << prof.p95Us
-                                  << " p99_us=" << prof.p99Us
-                                  << " max_us=" << prof.maxUs
-                                  << "\n";
+                                  << " p50_us=" << prof.p50Us << " p95_us=" << prof.p95Us << " p99_us=" << prof.p99Us
+                                  << " max_us=" << prof.maxUs << "\n";
                     }
                 }
             }

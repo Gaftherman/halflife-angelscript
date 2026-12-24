@@ -58,7 +58,7 @@ jobs:
           $asbindSha = (& git -C external/asbind20 rev-parse HEAD).Trim()
           $patchPath = "cmake/patches/angelscript-2.39.0-alignment.patch"
           $patchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $patchPath).Hash.ToLowerInvariant()
-          $manifestSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "codegen/pilot_manifest.json").Hash.ToLowerInvariant()
+          $manifestSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "codegen/hl1_types.json").Hash.ToLowerInvariant()
           $pyExe = (& python -c "import sys; print(sys.executable)").Trim()
 
           if ($asSha -ne $env:EXPECTED_ANGELSCRIPT_SHA) { throw "AngelScript SHA mismatch: $asSha" }
@@ -69,7 +69,7 @@ jobs:
             "angelscript_sha=$asSha"
             "asbind20_sha=$asbindSha"
             "angelscript_patch_sha256=$patchSha"
-            "pilot_manifest_sha256=$manifestSha"
+            "types_config_sha256=$manifestSha"
             "preset=server-stage3-win32"
           ) | Out-File -FilePath (Join-Path $outDir "manifest.txt") -Encoding utf8
 
@@ -138,7 +138,7 @@ jobs:
           PATCH_PATH="cmake/patches/angelscript-2.39.0-alignment.patch"
           sha256sum "${PATCH_PATH}" > "${OUT_DIR}/patch.sha256"
           PATCH_SHA="$(awk '{print $1}' "${OUT_DIR}/patch.sha256")"
-          MANIFEST_SHA="$(sha256sum codegen/pilot_manifest.json | awk '{print $1}')"
+          MANIFEST_SHA="$(sha256sum codegen/hl1_types.json | awk '{print $1}')"
 
           if [[ "${AS_SHA}" != "${EXPECTED_ANGELSCRIPT_SHA}" ]]; then exit 1; fi
           if [[ "${ASBIND_SHA}" != "${EXPECTED_ASBIND20_SHA}" ]]; then exit 1; fi
@@ -148,7 +148,7 @@ jobs:
           angelscript_sha=${AS_SHA}
           asbind20_sha=${ASBIND_SHA}
           angelscript_patch_sha256=${PATCH_SHA}
-          pilot_manifest_sha256=${MANIFEST_SHA}
+          types_config_sha256=${MANIFEST_SHA}
           preset=server-stage3-linux-x86
           EOF
 
@@ -211,7 +211,7 @@ jobs:
           PATCH_PATH="cmake/patches/angelscript-2.39.0-alignment.patch"
           sha256sum "${PATCH_PATH}" > "${OUT_DIR}/patch.sha256"
           PATCH_SHA="$(awk '{print $1}' "${OUT_DIR}/patch.sha256")"
-          MANIFEST_SHA="$(sha256sum codegen/pilot_manifest.json | awk '{print $1}')"
+          MANIFEST_SHA="$(sha256sum codegen/hl1_types.json | awk '{print $1}')"
 
           if [[ "${AS_SHA}" != "${EXPECTED_ANGELSCRIPT_SHA}" ]]; then exit 1; fi
           if [[ "${ASBIND_SHA}" != "${EXPECTED_ASBIND20_SHA}" ]]; then exit 1; fi
@@ -221,7 +221,7 @@ jobs:
           angelscript_sha=${AS_SHA}
           asbind20_sha=${ASBIND_SHA}
           angelscript_patch_sha256=${PATCH_SHA}
-          pilot_manifest_sha256=${MANIFEST_SHA}
+          types_config_sha256=${MANIFEST_SHA}
           preset=stage3-linux-x64-sanitizers
           EOF
 

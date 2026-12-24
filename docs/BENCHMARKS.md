@@ -63,3 +63,23 @@ Across **all three platforms** (Win32 AOT, Linux x86 AOT, Linux x64 MIR JIT), Mo
 - `halflife-angelscript-stage4-evidence/builds/x64-mir-bench/benchmarks-linux-x64-mir.txt`
 - `halflife-angelscript-stage4-evidence/hlds-win32-aot-success.log`
 - `halflife-angelscript-stage4-evidence/hlds-linux-x86/hlds-linux-x86-aot.log`
+
+## Stage 6A Update: `JIT-003` (`backedge_suspend_poll`) + `JIT-004` (`LINUX_GCC_X86`) + `JIT-005`
+
+With `angelscript-jit-hl1.patch` SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a13e837800f9afe7f22b9de95967`, Mode 1 (`SafeFast`) keeps compiled traces intact across `asBC_SUSPEND`, direct calls, and `array_access` fast paths while polling `asea_poll_suspend` every 256 backward branches. Runaway loops still abort cleanly with `ExecutionStatus::Timeout` (`stage6_generic_tests`: `timeout_status=5`).
+
+### Steady-State Results (50x Repeat, Release, Stage 6A)
+
+| Platform & Workload | Mode 0 p50 (µs) | Mode 1 Pre-6A p50 (µs) | Mode 1 Stage 6A p50 / p95 (µs) | Mode 2 p50 (µs) | M1 vs M0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Win32 AOT** `bench_compute` | 683 | 971–1001 | **15 / 16** | 15 | **45.5×** |
+| **Win32 AOT** `bench_arrays` | 2536 | 3231–3307 | **133 / 137** | 129 | **19.1×** |
+| **Win32 AOT** `bench_native` | 644 | 663–666 | **504 / 510** | 495 | **1.28×** |
+| **Linux x86 AOT** `bench_compute` | 787 | 1049–1062 | **14 / 14** | 18 | **56.2×** |
+| **Linux x86 AOT** `bench_arrays` | 2677 | 3610–3716 | **62 / 77** | 65 | **43.2×** |
+| **Linux x86 AOT** `bench_native` | 184 | 1021–1036 | **49 / 61** | 48 | **3.76×** |
+| **Linux x64 MIR** `bench_compute` | 402 | 700–706 | **14 / 15** | 14 | **28.7×** |
+| **Linux x64 MIR** `bench_arrays` | 1779 | 2657–2724 | **122 / 134** | 102 | **14.6×** |
+| **Linux x64 MIR** `bench_native` | 132 | 157–161 | **22 / 23** | 29 | **6.0×** |
+
+Note: Linux x64 MIR Mode 1 triggers lazy JIT compilation once at `hits_before_compile=250`, producing a one-time compile spike in `max_us` (`9353–21353 µs`); steady-state `p50`/`p95` match Mode 2 while preserving `TIMEOUT` safety. Linux x64 strict sanitizer `stage6_generic_tests` (`TightLoop`): Mode 0 `45149 µs` vs Mode 1 `156 µs` (**289.4×**, `timeout_status=5`, `0` sanitizer findings).

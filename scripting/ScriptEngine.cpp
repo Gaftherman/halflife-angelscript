@@ -32,10 +32,7 @@ bool ScriptEngine::Initialize(const ScriptEngineConfig& config, std::string& out
         return Fail(outError, "asCreateScriptEngine failed");
     }
 
-    const int msgRc = m_engine->SetMessageCallback(
-        asFUNCTION(MessageCallbackTrampoline),
-        this,
-        asCALL_CDECL_OBJLAST);
+    const int msgRc = m_engine->SetMessageCallback(asFUNCTION(MessageCallbackTrampoline), this, asCALL_CDECL_OBJLAST);
     if (msgRc < 0) {
         Shutdown();
         return Fail(outError, "SetMessageCallback failed with code " + std::to_string(msgRc));
@@ -198,4 +195,4 @@ bool ScriptEngine::Fail(std::string& outError, std::string_view reason) {
     return false;
 }
 
-}
+} // namespace hl::scripting

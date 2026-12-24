@@ -7,10 +7,10 @@
 #include "scripting/client/ClientScriptRuntime.h"
 #include "scripting/client/IClientHost.h"
 
-#include "hud.h"
 #include "cl_util.h"
-#include "cvardef.h"
 #include "client_script_bridge.h"
+#include "cvardef.h"
+#include "hud.h"
 
 #ifdef FillRGBA
 #undef FillRGBA
@@ -195,7 +195,7 @@ void CmdClAsCmd() {
     }
 }
 
-}
+} // namespace
 
 void HL_ClientScript_Initialize() {
     g_clientRuntime.AttachHost(g_clientHost);
@@ -204,7 +204,8 @@ void HL_ClientScript_Initialize() {
         g_clAsEnable = gEngfuncs.pfnRegisterVariable(const_cast<char*>("cl_as_enable"), const_cast<char*>("0"), 0);
         g_clAsJitMode = gEngfuncs.pfnRegisterVariable(const_cast<char*>("cl_as_jit_mode"), const_cast<char*>("1"), 0);
         g_clAsBudgetMs = gEngfuncs.pfnRegisterVariable(const_cast<char*>("cl_as_budget_ms"), const_cast<char*>("5"), 0);
-        g_clAsBudgetSteps = gEngfuncs.pfnRegisterVariable(const_cast<char*>("cl_as_budget_steps"), const_cast<char*>("100000"), 0);
+        g_clAsBudgetSteps =
+            gEngfuncs.pfnRegisterVariable(const_cast<char*>("cl_as_budget_steps"), const_cast<char*>("100000"), 0);
         if (gEngfuncs.pfnAddCommand != nullptr) {
             gEngfuncs.pfnAddCommand(const_cast<char*>("cl_as_status"), CmdClAsStatus);
             gEngfuncs.pfnAddCommand(const_cast<char*>("cl_as_reload"), CmdClAsReload);

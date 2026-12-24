@@ -7,21 +7,15 @@
 
 #include "scripting/ScriptEngine.h"
 #include "scripting/client/ClientDefsStore.h"
-#include "scripting/runtime/IGoldSrcHost.h"
-#include "scripting/runtime/ScriptContextPool.h"
-#include "scripting/runtime/ScriptJitManager.h"
+#include "scripting/core/ScriptContextPool.h"
+#include "scripting/core/ScriptJitManager.h"
+#include "scripting/hl1/IGoldSrcHost.h"
 
 namespace hl::scripting::client {
 
 class IClientHost;
 
-enum class ClientHookType {
-    VidInit = 0,
-    MapLoad = 1,
-    Redraw = 2,
-    Frame = 3,
-    Shutdown = 4
-};
+enum class ClientHookType { VidInit = 0, MapLoad = 1, Redraw = 2, Frame = 3, Shutdown = 4 };
 
 struct ClientHookEntry {
     std::uint64_t moduleId = 0;
@@ -88,7 +82,8 @@ private:
     void LoadPersistentPlugins();
     bool LoadMapScript(const std::string& mapName, std::string& outError);
     void UnloadMapScript();
-    bool LoadScriptFile(const std::string& logicalName, const std::string& absPath, bool isMapModule, std::string& outError);
+    bool LoadScriptFile(const std::string& logicalName, const std::string& absPath, bool isMapModule,
+                        std::string& outError);
     void RemoveHooksAndCommandsForModule(std::uint64_t moduleId) noexcept;
     void DispatchSimpleHook(ClientHookType type);
     void DispatchRedrawHook(float time, int intermission);
@@ -113,4 +108,4 @@ private:
     int m_lastRemainingRefs = 0;
 };
 
-}
+} // namespace hl::scripting::client

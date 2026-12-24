@@ -2,7 +2,7 @@
 
 This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`).
 
-All upstream fixes live strictly on the local branch `fix/hl1-stage4-compat` (never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `95caa354ff15eddd7afc63b043a59e0d3015c1f4b61ef569add3783e5e982e38`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
+All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a13e837800f9afe7f22b9de95967`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
 
 ## Summary of Patched Upstream Issues
 
@@ -10,6 +10,9 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage4-compat` (ne
 | --- | --- | --- | --- | --- |
 | JIT-001 | `f7fe1f5` | Blocker (UBSan) | `include/angelsea/config.hpp` (`JitConfig::LogTargets`, `fallback_after_instruction`) | Fixed in patch |
 | JIT-002 | `2da41ad` | Blocker (UBSan) | `include/angelsea/detail/bytecodeinstruction.hpp`, `mirjit.hpp/.cpp`, `bytecode2c.cpp` | Fixed in patch |
+| JIT-003 | `8505a4b` | Performance (`PERF-001`) | `config.hpp`, `runtime.{hpp,cpp}`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` | Fixed in patch (`backedge_suspend_poll`) |
+| JIT-004 | `8505a4b` | Portability / ABI | `config.hpp`, `bytecode2c.cpp`, `runtime.{hpp,cpp}` (`LINUX_GCC_X86`, MSVC guards) | Fixed in patch |
+| JIT-005 | `f7b1a92` | Blocker (AOT `/TC`) | `include/angelsea/detail/bytecode2c.hpp` (`emitted_forward_decls`) | Fixed in patch |
 
 ## JIT-001: Invalid Enum Values in `JitConfig` Defaults Under UBSan
 
@@ -48,6 +51,18 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage4-compat` (ne
 2. **Large unused vendored test trees during staging:** `vendor/mir/c-tests` alone holds 1,381 files (out of ~1,857 total in `external/angelscript-jit`), which slows bind-mounted Docker `file(COPY)`. `cmake/Stage4Jit.cmake` excludes `vendor/mir/{c-tests,c-benchmarks,mir-tests,adt-tests}` and `vendor/fmt/{test,doc}` while preserving `tests/aot/msvc_shim.h`.
 3. **Consumer ODR/layout guard (`HL_ENABLE_JIT`):** Previously, `HL_ENABLE_JIT=1` was `PRIVATE` on `hl_script_runtime` while `ScriptJitManager` guarded `m_jit` with `#ifdef HL_ENABLE_JIT`, causing an 8-byte `sizeof(ScriptRuntime)` mismatch caught by ASan/UBSan in `script_runtime_tests` and `stage3_dispatch_tests`. Fixed by using an opaque `void* m_jitHandle` in `ScriptJitManager` and exporting `HL_ENABLE_JIT=1` / `ASEA_NO_MIR=1` as `PUBLIC`.
 4. **Per-function AOT bytecode fingerprinting:** `Jit::LoadAot` validates fingerprints per function rather than all-or-nothing per module. Modifying a single function (`bench_compute_tampered.as`: `200` -> `201` in `CmdBenchCompute`) still loads the 3 unchanged functions (`loaded=3`, `module_funcs=4`) and falls back to the VM only for the modified function. This is safe and expected, though consumers expecting strict whole-module invalidation should additionally hash the `.as` source bundle.
+
+## JIT-003: Backedge Suspend Polling for SafeFast Mode (`PERF-001`)
+
+- **Fix (`8505a4b`):** Added `JitConfig::backedge_suspend_poll` and `asea_poll_suspend(asSVMRegisters*)`. When `backedge_suspend_poll` is enabled in Mode 1 (`SafeFast`), compiled traces stay intact across `asBC_SUSPEND`, direct script calls, direct system calls, and `array_access` fast paths, while backward branches poll `asea_poll_suspend` every 256 iterations with full register spill/reload.
+
+## JIT-004: Linux x86 (`-m32`) Direct Call ABI and MSVC Attribute Guards
+
+- **Fix (`8505a4b`):** Added `AbiMask::LINUX_GCC_X86` (SysV i386: `this` passed as first stack argument with no dummy `EDX`; complex `sret` returns safely fall back to avoid `ret $4` callee-pop mismatch) and replaced bare `[[gnu::hot]]`/`[[gnu::always_inline]]` with `ASEA_HOT`/`ASEA_ALWAYS_INLINE` macros guarded for MSVC.
+
+## JIT-005: Duplicate Module-Wide Typedefs in AOT C Output
+
+- **Fix (`f7b1a92`):** `emit_forward_declaration` previously deduplicated against per-function `FnState::emitted_symbols` while appending to module-wide `forward_declarations`, emitting duplicate `typedef struct { ... } asea_aot_abi<id>;` declarations across functions returning `Vector` or `EHANDLE` (rejected by MSVC `/TC`). Added `ModuleState::emitted_forward_decls` so each module-wide declaration is emitted once.
 
 ## Mode 1 (`SafeFast`) vs Mode 2 (`MaxPerf`) Caveats and Open Issues
 

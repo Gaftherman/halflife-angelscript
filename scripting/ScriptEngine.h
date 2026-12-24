@@ -62,4 +62,4 @@ private:
     std::vector<ScriptMessage> m_messages;
 };
 
-}
+} // namespace hl::scripting

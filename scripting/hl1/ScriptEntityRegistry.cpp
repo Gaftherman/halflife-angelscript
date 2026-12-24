@@ -1,0 +1,574 @@
+#include "scripting/hl1/ScriptEntityRegistry.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+#include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/hl1/ScriptRuntime.h"
+
+namespace hl::scripting {
+
+namespace {
+
+bool ParseDoubleStrict(const std::string& raw, double& outVal) noexcept {
+    if (raw.empty()) {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const double v = std::strtod(raw.c_str(), &end);
+    if (errno == ERANGE || end == raw.c_str() || *end != '\0' || !std::isfinite(v)) {
+        return false;
+    }
+    outVal = v;
+    return true;
+}
+
+} // namespace
+
+void PendingEntityClasses::Clear() noexcept {
+    for (EntityClassEntry& e : entries) {
+        if (e.factory != nullptr) {
+            e.factory->Release();
+            e.factory = nullptr;
+        }
+        if (e.typeInfo != nullptr) {
+            e.typeInfo->Release();
+            e.typeInfo = nullptr;
+        }
+    }
+    entries.clear();
+}
+
+ScriptEntityRegistry::~ScriptEntityRegistry() {
+    ClearAll();
+}
+
+void ScriptEntityRegistry::BeginStaging(std::uint64_t moduleId, std::uint64_t replaceModuleId) {
+    AbortStaging(moduleId);
+    PendingEntityClasses pending;
+    pending.moduleId = moduleId;
+    pending.replaceModuleId = replaceModuleId;
+    m_staging.push_back(std::move(pending));
+}
+
+void ScriptEntityRegistry::AbortStaging(std::uint64_t moduleId) noexcept {
+    for (auto it = m_staging.begin(); it != m_staging.end(); ++it) {
+        if (it->moduleId == moduleId) {
+            it->Clear();
+            m_staging.erase(it);
+            return;
+        }
+    }
+}
+
+void ScriptEntityRegistry::CommitStaging(std::uint64_t stagingModuleId, std::uint64_t replaceModuleId) {
+    if (replaceModuleId != 0) {
+        RemoveModule(replaceModuleId);
+    }
+
+    for (auto it = m_staging.begin(); it != m_staging.end(); ++it) {
+        if (it->moduleId != stagingModuleId) {
+            continue;
+        }
+        for (EntityClassEntry& entry : it->entries) {
+            if (entry.removed || entry.typeInfo == nullptr || entry.factory == nullptr) {
+                continue;
+            }
+            bool conflict = false;
+            for (const EntityClassEntry& existing : m_classes) {
+                if (!existing.removed && existing.classname == entry.classname &&
+                    existing.moduleId != stagingModuleId && existing.moduleId != replaceModuleId) {
+                    conflict = true;
+                    break;
+                }
+            }
+            if (conflict) {
+                entry.factory->Release();
+                entry.factory = nullptr;
+                entry.typeInfo->Release();
+                entry.typeInfo = nullptr;
+                continue;
+            }
+            for (EntityClassEntry& existing : m_classes) {
+                if (!existing.removed && existing.classname == entry.classname) {
+                    existing.removed = true;
+                }
+            }
+            m_classes.push_back(std::move(entry));
+            entry.factory = nullptr;
+            entry.typeInfo = nullptr;
+        }
+        it->Clear();
+        m_staging.erase(it);
+        break;
+    }
+
+    CompactClasses();
+}
+
+bool ScriptEntityRegistry::RegisterEntityClass(std::uint64_t moduleId, bool isLoading, const std::string& classname,
+                                               asITypeInfo* typeInfo, asIScriptFunction* factory,
+                                               std::vector<KeyValuePropertySpec> keyValues, std::string& outError) {
+    outError.clear();
+    if (moduleId == 0 || classname.empty() || typeInfo == nullptr || factory == nullptr) {
+        outError = "Invalid entity class registration";
+        return false;
+    }
+
+    std::vector<EntityClassEntry>* list = &m_classes;
+    std::uint64_t allowedOwnerId = moduleId;
+    if (isLoading) {
+        PendingEntityClasses* st = FindStaging(moduleId);
+        if (st == nullptr) {
+            BeginStaging(moduleId);
+            st = FindStaging(moduleId);
+        }
+        allowedOwnerId = st->replaceModuleId;
+        list = &st->entries;
+    }
+
+    for (const EntityClassEntry& existing : m_classes) {
+        if (!existing.removed && existing.classname == classname && existing.moduleId != moduleId &&
+            existing.moduleId != allowedOwnerId) {
+            outError = "Entity classname collision: '" + classname + "'";
+            return false;
+        }
+    }
+
+    for (const EntityClassEntry& existing : *list) {
+        if (!existing.removed && existing.classname == classname) {
+            outError = "Duplicate entity classname in module: '" + classname + "'";
+            return false;
+        }
+    }
+
+    typeInfo->AddRef();
+    factory->AddRef();
+    EntityClassEntry entry;
+    entry.moduleId = moduleId;
+    entry.classname = classname;
+    entry.typeInfo = typeInfo;
+    entry.factory = factory;
+    entry.keyValues = std::move(keyValues);
+    entry.removed = false;
+    list->push_back(std::move(entry));
+    return true;
+}
+
+bool ScriptEntityRegistry::InjectEdictHandle(asIScriptEngine& engine, asIScriptObject* obj,
+                                             EntityHandle handle) noexcept {
+    if (obj == nullptr) {
+        return false;
+    }
+    asITypeInfo* ti = obj->GetObjectType();
+    if (ti == nullptr) {
+        return false;
+    }
+    const int expectedTid = engine.GetTypeIdByDecl("EHANDLE");
+    if (expectedTid < 0) {
+        return false;
+    }
+    const asUINT count = ti->GetPropertyCount();
+    for (asUINT i = 0; i < count; ++i) {
+        const char* name = nullptr;
+        int propTid = 0;
+        if (ti->GetProperty(i, &name, &propTid) >= 0 && name != nullptr && std::string(name) == "m_edict" &&
+            propTid == expectedTid) {
+            void* addr = obj->GetAddressOfProperty(i);
+            if (addr == nullptr) {
+                return false;
+            }
+            std::memcpy(addr, &handle, sizeof(handle));
+            return true;
+        }
+    }
+    return false;
+}
+
+asIScriptObject* ScriptEntityRegistry::CreateEntityInstance(ScriptRuntime& runtime, const std::string& classname,
+                                                            EntityHandle handle) {
+    if (!runtime.IsHandleValid(handle)) {
+        return nullptr;
+    }
+
+    EntityClassEntry* chosen = FindActiveClass(classname);
+    if (chosen == nullptr || chosen->factory == nullptr || chosen->typeInfo == nullptr ||
+        !runtime.GetModuleManager().IsModuleCallable(chosen->moduleId)) {
+        return nullptr;
+    }
+
+    const std::uint64_t modId = chosen->moduleId;
+    asIScriptFunction* factory = chosen->factory;
+    asITypeInfo* ti = chosen->typeInfo;
+    factory->AddRef();
+    ti->AddRef();
+
+    asIScriptObject* created = nullptr;
+    runtime.GetModuleManager().EnterModuleInvocation(modId);
+    ExecutionResult res =
+        runtime.GetContextPool().ExecuteFunction(*factory, modId, false, nullptr, [&created](asIScriptContext& ctx) {
+            auto* raw = static_cast<asIScriptObject*>(ctx.GetReturnObject());
+            if (raw != nullptr) {
+                raw->AddRef();
+                created = raw;
+            }
+        });
+    runtime.GetModuleManager().ExitModuleInvocation(modId);
+    factory->Release();
+
+    const bool stillValid = res.status == ExecutionStatus::Ok && created != nullptr &&
+                            InjectEdictHandle(runtime.GetEngine().Ref(), created, handle) &&
+                            runtime.IsHandleValid(handle) && runtime.GetModuleManager().IsModuleCallable(modId);
+
+    if (!stillValid) {
+        if (created != nullptr) {
+            created->Release();
+        }
+        ti->Release();
+        runtime.GetModuleManager().FlushPendingUnloads();
+        runtime.GetHost().LogError("[hl_as][entity] Failed to create '" + classname + "': " + res.diagnostic);
+        return nullptr;
+    }
+
+    ReleaseInstanceByHandle(handle);
+    ScriptEntityInstance rec;
+    rec.id = m_nextInstanceId++;
+    rec.moduleId = modId;
+    rec.handle = handle;
+    rec.typeInfo = ti;
+    rec.scriptObj = created;
+    rec.isOverrideReceiver = false;
+    m_instances.push_back(rec);
+    created->AddRef();
+    runtime.GetModuleManager().FlushPendingUnloads();
+    return created;
+}
+
+asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntime& runtime, std::uint64_t moduleId,
+                                                                    asITypeInfo* overrideType,
+                                                                    asIScriptFunction* factory, EntityHandle handle) {
+    if (overrideType == nullptr || factory == nullptr || !runtime.IsHandleValid(handle)) {
+        return nullptr;
+    }
+
+    for (const ScriptEntityInstance& rec : m_instances) {
+        if (rec.isOverrideReceiver && rec.moduleId == moduleId && rec.typeInfo == overrideType &&
+            rec.handle == handle && rec.scriptObj != nullptr) {
+            rec.scriptObj->AddRef();
+            return rec.scriptObj;
+        }
+    }
+
+    overrideType->AddRef();
+    factory->AddRef();
+    asIScriptObject* created = nullptr;
+    runtime.GetModuleManager().EnterModuleInvocation(moduleId);
+    ExecutionResult res =
+        runtime.GetContextPool().ExecuteFunction(*factory, moduleId, false, nullptr, [&created](asIScriptContext& ctx) {
+            auto* raw = static_cast<asIScriptObject*>(ctx.GetReturnObject());
+            if (raw != nullptr) {
+                raw->AddRef();
+                created = raw;
+            }
+        });
+    runtime.GetModuleManager().ExitModuleInvocation(moduleId);
+    factory->Release();
+
+    if (res.status != ExecutionStatus::Ok || created == nullptr ||
+        !runtime.GetModuleManager().IsModuleCallable(moduleId) || !runtime.IsHandleValid(handle) ||
+        !InjectEdictHandle(runtime.GetEngine().Ref(), created, handle)) {
+        if (created != nullptr) {
+            created->Release();
+        }
+        overrideType->Release();
+        runtime.GetModuleManager().FlushPendingUnloads();
+        return nullptr;
+    }
+
+    ScriptEntityInstance rec;
+    rec.id = m_nextInstanceId++;
+    rec.moduleId = moduleId;
+    rec.handle = handle;
+    rec.typeInfo = overrideType;
+    rec.scriptObj = created;
+    rec.isOverrideReceiver = true;
+    m_instances.push_back(rec);
+    created->AddRef();
+    return created;
+}
+
+bool ScriptEntityRegistry::ApplyKeyValue(ScriptRuntime& runtime, EntityHandle handle, const std::string& key,
+                                         const std::string& value, std::string& outError) {
+    outError.clear();
+    if (!runtime.IsHandleValid(handle)) {
+        outError = "Invalid entity handle for KeyValue";
+        return false;
+    }
+
+    ScriptEntityInstance* target = nullptr;
+    for (ScriptEntityInstance& rec : m_instances) {
+        if (!rec.isOverrideReceiver && rec.handle == handle && rec.scriptObj != nullptr) {
+            target = &rec;
+            break;
+        }
+    }
+    if (target == nullptr) {
+        outError = "No script entity instance attached to handle";
+        return false;
+    }
+
+    const EntityClassEntry* cls = nullptr;
+    for (const EntityClassEntry& entry : m_classes) {
+        if (!entry.removed && entry.moduleId == target->moduleId && entry.typeInfo == target->typeInfo) {
+            cls = &entry;
+            break;
+        }
+    }
+    if (cls == nullptr) {
+        outError = "Entity class metadata missing for instance";
+        return false;
+    }
+
+    const KeyValuePropertySpec* spec = nullptr;
+    for (const KeyValuePropertySpec& kv : cls->keyValues) {
+        if (kv.keyName == key) {
+            spec = &kv;
+            break;
+        }
+    }
+    if (spec == nullptr) {
+        outError = "Unknown KeyValue '" + key + "' on class '" + cls->classname + "'";
+        return false;
+    }
+
+    void* addr = target->scriptObj->GetAddressOfProperty(static_cast<asUINT>(spec->propIndex));
+    if (addr == nullptr) {
+        outError = "Failed to locate KeyValue property address";
+        return false;
+    }
+
+    const int strTypeId = runtime.GetEngine().Ref().GetTypeIdByDecl("string");
+    if (spec->typeId == asTYPEID_INT32) {
+        double parsed = 0.0;
+        if (!ParseDoubleStrict(value, parsed)) {
+            outError = "Invalid numeric value for KeyValue '" + key + "': " + value;
+            return false;
+        }
+        if (spec->hasRange) {
+            parsed = std::clamp(parsed, spec->minVal, spec->maxVal);
+        }
+        constexpr double kMinI32 = static_cast<double>(std::numeric_limits<std::int32_t>::min());
+        constexpr double kMaxI32 = static_cast<double>(std::numeric_limits<std::int32_t>::max());
+        if (parsed < kMinI32 || parsed > kMaxI32) {
+            outError = "Integer KeyValue out of int32 range for '" + key + "': " + value;
+            return false;
+        }
+        *static_cast<std::int32_t*>(addr) = static_cast<std::int32_t>(std::llround(parsed));
+        return true;
+    }
+    if (spec->typeId == asTYPEID_FLOAT) {
+        double parsed = 0.0;
+        if (!ParseDoubleStrict(value, parsed)) {
+            outError = "Invalid float value for KeyValue '" + key + "': " + value;
+            return false;
+        }
+        if (spec->hasRange) {
+            parsed = std::clamp(parsed, spec->minVal, spec->maxVal);
+        }
+        *static_cast<float*>(addr) = static_cast<float>(parsed);
+        return true;
+    }
+    if (spec->typeId == asTYPEID_BOOL) {
+        if (value == "1" || value == "true") {
+            *static_cast<bool*>(addr) = true;
+            return true;
+        }
+        if (value == "0" || value == "false") {
+            *static_cast<bool*>(addr) = false;
+            return true;
+        }
+        outError = "Invalid bool value for KeyValue '" + key + "': " + value;
+        return false;
+    }
+    if (spec->typeId == strTypeId) {
+        *static_cast<std::string*>(addr) = value;
+        return true;
+    }
+
+    outError = "Unsupported KeyValue property type for '" + key + "'";
+    return false;
+}
+
+bool ScriptEntityRegistry::ReleaseInstanceByHandle(EntityHandle handle) noexcept {
+    std::vector<ScriptEntityInstance> doomed;
+    auto it = m_instances.begin();
+    while (it != m_instances.end()) {
+        if (it->handle == handle) {
+            doomed.push_back(*it);
+            it = m_instances.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (ScriptEntityInstance& rec : doomed) {
+        ReleaseRecord(rec);
+    }
+    return !doomed.empty();
+}
+
+void ScriptEntityRegistry::InvalidateEdict(int edictIndex) noexcept {
+    if (edictIndex < 0) {
+        return;
+    }
+    std::vector<ScriptEntityInstance> doomed;
+    auto it = m_instances.begin();
+    while (it != m_instances.end()) {
+        if (it->handle.edictIndex == edictIndex) {
+            doomed.push_back(*it);
+            it = m_instances.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (ScriptEntityInstance& rec : doomed) {
+        ReleaseRecord(rec);
+    }
+}
+
+void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
+    if (moduleId == 0) {
+        return;
+    }
+    AbortStaging(moduleId);
+    for (EntityClassEntry& entry : m_classes) {
+        if (entry.moduleId == moduleId) {
+            entry.removed = true;
+        }
+    }
+    std::vector<ScriptEntityInstance> doomed;
+    auto it = m_instances.begin();
+    while (it != m_instances.end()) {
+        if (it->moduleId == moduleId) {
+            doomed.push_back(*it);
+            it = m_instances.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    CompactClasses();
+    for (ScriptEntityInstance& rec : doomed) {
+        ReleaseRecord(rec);
+    }
+}
+
+void ScriptEntityRegistry::ClearInstances() noexcept {
+    std::vector<ScriptEntityInstance> doomed;
+    doomed.swap(m_instances);
+    for (ScriptEntityInstance& rec : doomed) {
+        ReleaseRecord(rec);
+    }
+}
+
+void ScriptEntityRegistry::ClearAll() noexcept {
+    ClearInstances();
+    for (PendingEntityClasses& st : m_staging) {
+        st.Clear();
+    }
+    m_staging.clear();
+    for (EntityClassEntry& entry : m_classes) {
+        if (entry.factory != nullptr) {
+            entry.factory->Release();
+            entry.factory = nullptr;
+        }
+        if (entry.typeInfo != nullptr) {
+            entry.typeInfo->Release();
+            entry.typeInfo = nullptr;
+        }
+    }
+    m_classes.clear();
+}
+
+bool ScriptEntityRegistry::HasEntityClass(const std::string& classname) const noexcept {
+    return FindActiveClass(classname) != nullptr;
+}
+
+std::size_t ScriptEntityRegistry::GetClassCount() const noexcept {
+    std::size_t n = 0;
+    for (const EntityClassEntry& entry : m_classes) {
+        if (!entry.removed) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+std::size_t ScriptEntityRegistry::GetInstanceCount() const noexcept {
+    return m_instances.size();
+}
+
+PendingEntityClasses* ScriptEntityRegistry::FindStaging(std::uint64_t moduleId) noexcept {
+    for (PendingEntityClasses& st : m_staging) {
+        if (st.moduleId == moduleId) {
+            return &st;
+        }
+    }
+    return nullptr;
+}
+
+EntityClassEntry* ScriptEntityRegistry::FindActiveClass(const std::string& classname) noexcept {
+    for (EntityClassEntry& entry : m_classes) {
+        if (!entry.removed && entry.classname == classname) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+const EntityClassEntry* ScriptEntityRegistry::FindActiveClass(const std::string& classname) const noexcept {
+    for (const EntityClassEntry& entry : m_classes) {
+        if (!entry.removed && entry.classname == classname) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void ScriptEntityRegistry::ReleaseRecord(ScriptEntityInstance& rec) noexcept {
+    if (rec.scriptObj != nullptr) {
+        rec.scriptObj->Release();
+        rec.scriptObj = nullptr;
+    }
+    if (rec.typeInfo != nullptr) {
+        rec.typeInfo->Release();
+        rec.typeInfo = nullptr;
+    }
+}
+
+void ScriptEntityRegistry::CompactClasses() noexcept {
+    auto writeIt = m_classes.begin();
+    for (auto it = m_classes.begin(); it != m_classes.end(); ++it) {
+        if (it->removed) {
+            if (it->factory != nullptr) {
+                it->factory->Release();
+                it->factory = nullptr;
+            }
+            if (it->typeInfo != nullptr) {
+                it->typeInfo->Release();
+                it->typeInfo = nullptr;
+            }
+        } else {
+            if (writeIt != it) {
+                *writeIt = std::move(*it);
+            }
+            ++writeIt;
+        }
+    }
+    m_classes.erase(writeIt, m_classes.end());
+}
+
+} // namespace hl::scripting

@@ -20,7 +20,9 @@ public:
     virtual int GetScreenHeight() const noexcept = 0;
 
     virtual bool IsRuntimeEnabled() const noexcept = 0;
-    virtual int GetJitMode() const noexcept { return 1; }
+    virtual int GetJitMode() const noexcept {
+        return 1;
+    }
     virtual int GetBudgetMs() const noexcept = 0;
     virtual std::uint64_t GetBudgetSteps() const noexcept = 0;
 
@@ -32,4 +34,4 @@ public:
     virtual void FillRGBA(int x, int y, int w, int h, int r, int g, int b, int a) noexcept = 0;
 };
 
-}
+} // namespace hl::scripting::client

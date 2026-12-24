@@ -1,0 +1,82 @@
+{
+  "schema_version": 3,
+  "root_base_class": "CBaseEntity",
+  "factory_macro": "LINK_ENTITY_TO_CLASS",
+  "compat_pilot_hook": "CZombie::TakeDamage",
+  "type_mappings": {
+    "string_t": { "as_type": "string", "cpp_kind": "String", "cpp_type": "string_t" },
+    "BOOL": { "as_type": "bool", "cpp_kind": "Bool", "cpp_type": "BOOL" },
+    "EHANDLE": { "as_type": "EHANDLE", "cpp_kind": "Edict", "cpp_type": "EHANDLE" },
+    "Vector": { "as_type": "Vector", "cpp_kind": "Vec", "cpp_type": "Vector" },
+    "bool": { "as_type": "bool", "cpp_kind": "Bool", "cpp_type": "bool" },
+    "float": { "as_type": "float", "cpp_kind": "Float", "cpp_type": "float" },
+    "int": { "as_type": "int", "cpp_kind": "Int", "cpp_type": "int" },
+    "unsigned int": { "as_type": "int", "cpp_kind": "Int", "cpp_type": "unsigned int" },
+    "short": { "as_type": "int", "cpp_kind": "Int", "cpp_type": "short" },
+    "unsigned short": { "as_type": "int", "cpp_kind": "Int", "cpp_type": "unsigned short" },
+    "entvars_s *": { "as_type": "entvars_t@", "cpp_kind": "EntVarsPtr", "cpp_type": "entvars_t*" }
+  },
+  "excluded_field_patterns": [
+    "m_SaveData",
+    "m_pfn*",
+    "pev",
+    "m_pGoalEnt",
+    "m_pLink"
+  ],
+  "expected_calling_convention": {
+    "win32_msvc": "X86ThisCall",
+    "linux_gcc_x86": "C"
+  },
+  "base_method_bindings": {
+    "CBaseEntity": [
+      { "name": "Classify", "return_type": "int", "params": [], "const": true, "body": "return __hl_native::CallBase_Classify(this.edict);" },
+      { "name": "IsAlive", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::CallBase_IsAlive(this.edict);" },
+      { "name": "Spawn", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_Spawn(this.edict, {base_id});" },
+      { "name": "Precache", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_Precache(this.edict, {base_id});" },
+      { "name": "TakeDamage", "return_type": "int", "params": ["entvars_t@ pevInflictor", "entvars_t@ pevAttacker", "float flDamage", "int bitsDamageType"], "const": false, "body": "return __hl_native::CallBase_TakeDamage(this.edict, {base_id}, pevInflictor, pevAttacker, flDamage, bitsDamageType);" }
+    ],
+    "CBaseMonster": [
+      { "name": "TakeDamage", "return_type": "int", "params": ["entvars_t@ pevInflictor", "entvars_t@ pevAttacker", "float flDamage", "int bitsDamageType"], "const": false, "body": "return __hl_native::CallBase_TakeDamage(this.edict, {base_id}, pevInflictor, pevAttacker, flDamage, bitsDamageType);" }
+    ],
+    "CBasePlayerItem": [
+      { "name": "iItemSlot", "return_type": "int", "params": [], "const": true, "body": "return __hl_native::CallWeapon_ItemSlot(this.edict);" }
+    ],
+    "CBasePlayerWeapon": [
+      { "name": "PrimaryAmmoIndex", "return_type": "int", "params": [], "const": true, "body": "return __hl_native::CallWeapon_PrimaryAmmoIndex(this.edict);" },
+      { "name": "CanDeploy", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::CallWeapon_CanDeploy(this.edict);" },
+      { "name": "IsUseable", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::CallWeapon_IsUseable(this.edict);" },
+      { "name": "PrimaryAttack", "return_type": "void", "params": [], "const": false, "body": "" },
+      { "name": "SecondaryAttack", "return_type": "void", "params": [], "const": false, "body": "" },
+      { "name": "Reload", "return_type": "void", "params": [], "const": false, "body": "" }
+    ]
+  },
+  "class_id_order": [
+    "CBaseEntity",
+    "CBaseDelay",
+    "CBaseAnimating",
+    "CBaseToggle",
+    "CBaseMonster",
+    "CBasePlayerItem",
+    "CBasePlayerWeapon",
+    "CZombie",
+    "CSquadMonster",
+    "CHGrunt"
+  ],
+  "abstract_classes": ["CBaseEntity"],
+  "dispatch_overrides": {
+    "CZombie::TakeDamage": {
+      "original_symbol_suffix": "__hl_as_orig_TakeDamage",
+      "bridge_function": "HL_Script_Dispatch_CZombie_TakeDamage",
+      "as_body": "return __hl_native::CallOriginal_CZombie_TakeDamage(this.edict, pevInflictor, pevAttacker, flDamage, bitsDamageType);"
+    }
+  },
+  "header_includes": [
+    "extdll.h",
+    "util.h",
+    "cbase.h",
+    "weapons.h",
+    "monsters.h",
+    "schedule.h",
+    "squadmonster.h"
+  ]
+}

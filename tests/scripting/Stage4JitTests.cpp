@@ -4,9 +4,9 @@
 #include <iostream>
 #include <string>
 
-#include "scripting/runtime/IGoldSrcHost.h"
-#include "scripting/runtime/ScriptJitManager.h"
-#include "scripting/runtime/ScriptRuntime.h"
+#include "scripting/core/ScriptJitManager.h"
+#include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/hl1/ScriptRuntime.h"
 
 using namespace hl::scripting;
 
@@ -14,8 +14,7 @@ namespace {
 
 class JitTestHost final : public IGoldSrcHost {
 public:
-    JitTestHost(std::string gameDir, int jitMode)
-        : m_gameDir(std::move(gameDir)), m_jitMode(jitMode) {}
+    JitTestHost(std::string gameDir, int jitMode) : m_gameDir(std::move(gameDir)), m_jitMode(jitMode) {}
 
     int budgetMs = 50;
     std::uint64_t budgetSteps = 100000;
@@ -28,31 +27,71 @@ public:
                 lastScore = std::stoi(msg.substr(6));
                 lastResult = msg;
             }
-        } catch (...) {}
+        } catch (...) {
+        }
     }
     void LogWarning(const std::string&) noexcept override {}
     void LogError(const std::string& msg) noexcept override {
-        try { std::cerr << "[err] " << msg << "\n"; } catch (...) {}
+        try {
+            std::cerr << "[err] " << msg << "\n";
+        } catch (...) {
+        }
     }
-    std::string GetGameDir() const override { return m_gameDir; }
-    std::string GetMapName() const override { return "crossfire"; }
-    float GetTime() const noexcept override { return 1.0f; }
-    int GetMaxEntities() const noexcept override { return 64; }
-    bool IsRuntimeEnabled() const noexcept override { return true; }
-    int GetBudgetMs() const noexcept override { return budgetMs; }
-    std::uint64_t GetBudgetSteps() const noexcept override { return budgetSteps; }
-    bool IsEdictSlotLive(int) const noexcept override { return false; }
-    int GetEdictSerial(int) const noexcept override { return 0; }
-    std::string GetEntityClassname(int) const override { return ""; }
-    std::string GetEntityTargetname(int) const override { return ""; }
-    Vec3Value GetEntityOrigin(int) const noexcept override { return {}; }
-    float GetEntityHealth(int) const noexcept override { return 0.0f; }
-    bool SetEntityHealth(int, float) noexcept override { return false; }
-    int CreateNamedEntity(const std::string&) override { return -1; }
-    bool RemoveEntity(int) noexcept override { return false; }
-    int FindEntityByClassname(int, const std::string&) const override { return -1; }
+    std::string GetGameDir() const override {
+        return m_gameDir;
+    }
+    std::string GetMapName() const override {
+        return "crossfire";
+    }
+    float GetTime() const noexcept override {
+        return 1.0f;
+    }
+    int GetMaxEntities() const noexcept override {
+        return 64;
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return true;
+    }
+    int GetBudgetMs() const noexcept override {
+        return budgetMs;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return budgetSteps;
+    }
+    bool IsEdictSlotLive(int) const noexcept override {
+        return false;
+    }
+    int GetEdictSerial(int) const noexcept override {
+        return 0;
+    }
+    std::string GetEntityClassname(int) const override {
+        return "";
+    }
+    std::string GetEntityTargetname(int) const override {
+        return "";
+    }
+    Vec3Value GetEntityOrigin(int) const noexcept override {
+        return {};
+    }
+    float GetEntityHealth(int) const noexcept override {
+        return 0.0f;
+    }
+    bool SetEntityHealth(int, float) noexcept override {
+        return false;
+    }
+    int CreateNamedEntity(const std::string&) override {
+        return -1;
+    }
+    bool RemoveEntity(int) noexcept override {
+        return false;
+    }
+    int FindEntityByClassname(int, const std::string&) const override {
+        return -1;
+    }
     void ClientPrint(int, const std::string&) noexcept override {}
-    int GetJitMode() const noexcept override { return m_jitMode; }
+    int GetJitMode() const noexcept override {
+        return m_jitMode;
+    }
 
 private:
     std::string m_gameDir;
@@ -136,13 +175,9 @@ int RunMode(const std::string& gameDir, int mode, bool testTimeout, std::uint64_
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
 
     const auto prof = rt.GetContextPool().ComputeInvocationPercentiles();
-    std::cout << "[stage4_jit] mode=" << mode
-              << " backend=" << ScriptJitManager::BackendName()
-              << " score=" << host.lastScore
-              << " total_us=" << outUs
-              << " inv_p50=" << prof.p50Us
-              << " inv_p99=" << prof.p99Us
-              << "\n";
+    std::cout << "[stage4_jit] mode=" << mode << " backend=" << ScriptJitManager::BackendName()
+              << " score=" << host.lastScore << " total_us=" << outUs << " inv_p50=" << prof.p50Us
+              << " inv_p99=" << prof.p99Us << "\n";
 
     const int rem = rt.Shutdown();
     if (rem != 0) {
@@ -157,7 +192,8 @@ bool TestAotExport(const std::string& gameDir, const std::filesystem::path& tmpD
     ScriptRuntime rt;
     rt.AttachHost(host);
     std::string err;
-    if (!Require(rt.EnsureInitialized(err), "AOT export EnsureInitialized")) return false;
+    if (!Require(rt.EnsureInitialized(err), "AOT export EnsureInitialized"))
+        return false;
     asIScriptModule* mod = nullptr;
     for (const auto& name : rt.GetModuleManager().GetLoadedPluginNames()) {
         if (name == "jit_bench") {
@@ -165,21 +201,21 @@ bool TestAotExport(const std::string& gameDir, const std::filesystem::path& tmpD
             break;
         }
     }
-    if (!Require(mod != nullptr, "AOT export plugin module found")) return false;
+    if (!Require(mod != nullptr, "AOT export plugin module found"))
+        return false;
     const std::string outBase = (tmpDir / "jit_bench_export").string();
     if (!Require(rt.GetJitManager().ExportModuleC(*mod, outBase, err), "AOT ExportModuleC succeeded")) {
         std::cerr << "Export error: " << err << "\n";
         rt.Shutdown();
         return false;
     }
-    const bool hasFiles = std::filesystem::exists(outBase + ".c") &&
-        std::filesystem::exists(outBase + ".externs") &&
-        std::filesystem::file_size(outBase + ".c") > 0;
+    const bool hasFiles = std::filesystem::exists(outBase + ".c") && std::filesystem::exists(outBase + ".externs") &&
+                          std::filesystem::file_size(outBase + ".c") > 0;
     const int rem = rt.Shutdown();
     return Require(hasFiles && rem == 0, "AOT export produced .c and .externs cleanly");
 }
 
-}
+} // namespace
 
 int main() {
     const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "hl_stage4_jit_test";

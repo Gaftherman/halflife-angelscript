@@ -82,57 +82,46 @@ struct StrictListener {
         }
     }
 
-    template <typename G>
-    void on_function(G&&, int id) const noexcept {
+    template <typename G> void on_function(G&&, int id) const noexcept {
         Record("function", id);
     }
 
-    template <typename G>
-    void on_global_property(G&&, int id) const noexcept {
+    template <typename G> void on_global_property(G&&, int id) const noexcept {
         Record("global_property", id);
     }
 
-    template <typename G>
-    void on_funcdef(G&&, int id) const noexcept {
+    template <typename G> void on_funcdef(G&&, int id) const noexcept {
         Record("funcdef", id);
     }
 
-    template <typename G>
-    void on_typedef(G&&, int id) const noexcept {
+    template <typename G> void on_typedef(G&&, int id) const noexcept {
         Record("typedef", id);
     }
 
-    template <typename G>
-    void on_method(G&&, int id) const noexcept {
+    template <typename G> void on_method(G&&, int id) const noexcept {
         Record("method", id);
     }
 
-    template <typename G>
-    void on_enum(G&&, int id) const noexcept {
+    template <typename G> void on_enum(G&&, int id) const noexcept {
         Record("enum", id);
     }
 
-    template <typename G>
-    void on_class(G&&, int id) const noexcept {
+    template <typename G> void on_class(G&&, int id) const noexcept {
         Record("class", id);
     }
 
-    template <typename G>
-    void on_interface(G&&, int id) const noexcept {
+    template <typename G> void on_interface(G&&, int id) const noexcept {
         Record("interface", id);
     }
 
-    template <typename G>
-    void on_enum_value(G&&, int id) const noexcept {
+    template <typename G> void on_enum_value(G&&, int id) const noexcept {
         Record("enum_value", id);
     }
 };
 
 using NativeGlobal = asbind20::global<false, StrictListener>;
-template <typename T>
-using NativeValueClass = asbind20::basic_value_class<T, false, false, StrictListener>;
-template <typename T>
-using NativeRefClass = asbind20::basic_ref_class<T, false, false, StrictListener>;
+template <typename T> using NativeValueClass = asbind20::basic_value_class<T, false, false, StrictListener>;
+template <typename T> using NativeRefClass = asbind20::basic_ref_class<T, false, false, StrictListener>;
 
 void CollectMessage(const ScriptMessage& message, void* userData) noexcept {
     if (userData == nullptr) {
@@ -159,15 +148,10 @@ std::string PathToUtf8(const std::filesystem::path& path) {
 }
 
 std::filesystem::path Utf8ToPath(std::string_view utf8) {
-    return std::filesystem::path(
-        std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
 }
 
-int ResolveIncludeCallback(
-    const char* include,
-    const char* from,
-    CScriptBuilder* builder,
-    void* userParam) {
+int ResolveIncludeCallback(const char* include, const char* from, CScriptBuilder* builder, void* userParam) {
     if (include == nullptr || builder == nullptr || userParam == nullptr) {
         return -1;
     }
@@ -203,19 +187,14 @@ void SmokeLogCallback(const std::string& line) {
 }
 
 int FailingRegistrar(asIScriptEngine& engine, void*, std::string& error) noexcept {
-    const int okRc = engine.RegisterGlobalFunction(
-        "int valid_before_fail()",
-        asFUNCTION(ValidProbeFunction),
-        asCALL_CDECL);
+    const int okRc =
+        engine.RegisterGlobalFunction("int valid_before_fail()", asFUNCTION(ValidProbeFunction), asCALL_CDECL);
     if (okRc < 0) {
         error = "Initial valid registration failed with code " + std::to_string(okRc);
         return okRc;
     }
 
-    const int badRc = engine.RegisterGlobalFunction(
-        "int (invalid_decl",
-        asFUNCTION(ValidProbeFunction),
-        asCALL_CDECL);
+    const int badRc = engine.RegisterGlobalFunction("int (invalid_decl", asFUNCTION(ValidProbeFunction), asCALL_CDECL);
     if (badRc < 0) {
         error = "Intentional invalid registration failed with code " + std::to_string(badRc);
         return badRc;
@@ -233,10 +212,8 @@ bool CheckNativeEnvironment(std::string_view tag) {
         return false;
     }
 
-    std::cout << "[" << tag << "] ptr-width=" << (sizeof(void*) * 8)
-              << " angelscript=" << version
-              << " options=" << options
-              << " asbind20=" << asbind20::library_version() << "\n";
+    std::cout << "[" << tag << "] ptr-width=" << (sizeof(void*) * 8) << " angelscript=" << version
+              << " options=" << options << " asbind20=" << asbind20::library_version() << "\n";
 
     if (sizeof(void*) != 4 && sizeof(void*) != 8) {
         std::cerr << "[" << tag << "] FAIL: unexpected pointer size " << sizeof(void*) << "\n";
@@ -263,11 +240,8 @@ bool CheckNativeEnvironment(std::string_view tag) {
 
 void PrintMessages(std::string_view tag, const std::vector<ScriptMessage>& messages) {
     for (const ScriptMessage& msg : messages) {
-        std::cerr << "[" << tag << "] msg section=" << msg.section
-                  << " row=" << msg.row
-                  << " col=" << msg.column
-                  << " type=" << static_cast<int>(msg.type)
-                  << " text=" << msg.text << "\n";
+        std::cerr << "[" << tag << "] msg section=" << msg.section << " row=" << msg.row << " col=" << msg.column
+                  << " type=" << static_cast<int>(msg.type) << " text=" << msg.text << "\n";
     }
 }
 
@@ -307,10 +281,8 @@ bool RunInvalidRegistrationCheck() {
 }
 
 int RegisterSmokeHostFunctions(asIScriptEngine& engine, void*, std::string& error) noexcept {
-    const int rc = engine.RegisterGlobalFunction(
-        "void smoke_log(const string &in)",
-        asFUNCTION(SmokeLogCallback),
-        asCALL_CDECL);
+    const int rc =
+        engine.RegisterGlobalFunction("void smoke_log(const string &in)", asFUNCTION(SmokeLogCallback), asCALL_CDECL);
     if (rc < 0) {
         error = "Failed to register smoke_log with code " + std::to_string(rc);
         return rc;
@@ -507,7 +479,8 @@ bool RunSmokeCase(const std::filesystem::path& scriptPath) {
         return false;
     }
 
-    std::cout << "[smoke] script-execution: PASS (marker=" << expected << " sections=" << builder.GetSectionCount() << ")\n";
+    std::cout << "[smoke] script-execution: PASS (marker=" << expected << " sections=" << builder.GetSectionCount()
+              << ")\n";
 
     ResetCollector(collector);
     CScriptBuilder invalidBuilder;
@@ -526,11 +499,8 @@ bool RunSmokeCase(const std::filesystem::path& scriptPath) {
 
     const ScriptMessage* diag = nullptr;
     for (const ScriptMessage& msg : collector.messages) {
-        if (msg.type == asMSGTYPE_ERROR &&
-            msg.section.find("invalid_script.as") != std::string::npos &&
-            msg.row == 2 &&
-            msg.column > 0 &&
-            !msg.text.empty()) {
+        if (msg.type == asMSGTYPE_ERROR && msg.section.find("invalid_script.as") != std::string::npos && msg.row == 2 &&
+            msg.column > 0 && !msg.text.empty()) {
             diag = &msg;
             break;
         }
@@ -547,8 +517,7 @@ bool RunSmokeCase(const std::filesystem::path& scriptPath) {
     }
     engine.Ref().GarbageCollect(asGC_FULL_CYCLE);
 
-    std::cout << "[smoke] invalid-script-diagnostic: PASS (section=" << diag->section
-              << " row=" << diag->row
+    std::cout << "[smoke] invalid-script-diagnostic: PASS (section=" << diag->section << " row=" << diag->row
               << " col=" << diag->column << ")\n";
 
     const int remainingRefs = engine.Shutdown();
@@ -734,23 +703,10 @@ struct AbiHandle {
     }
 };
 
-double MixedScalars(
-    int a,
-    float b,
-    double c,
-    std::int64_t d,
-    std::uint32_t e,
-    bool f,
-    std::int8_t g,
-    std::uint16_t h) {
+double MixedScalars(int a, float b, double c, std::int64_t d, std::uint32_t e, bool f, std::int8_t g, std::uint16_t h) {
     const double signedTerm = f ? static_cast<double>(d) : -static_cast<double>(d);
-    return static_cast<double>(a) +
-           static_cast<double>(b) +
-           c +
-           signedTerm +
-           static_cast<double>(e) +
-           static_cast<double>(g) +
-           static_cast<double>(h);
+    return static_cast<double>(a) + static_cast<double>(b) + c + signedTerm + static_cast<double>(e) +
+           static_cast<double>(g) + static_cast<double>(h);
 }
 
 void RefRoundtrip(const int& inVal, const int& baseVal, int& outAcc, int& outDoubled) {
@@ -802,12 +758,8 @@ int RegisterNativeAbiBindings(asIScriptEngine& engine, void*, std::string& error
     g_bindState = BindingCheckState{};
     try {
         NativeGlobal(engine)
-            .function(
-                "double mixed_scalars(int, float, double, int64, uint, bool, int8, uint16)",
-                &MixedScalars)
-            .function(
-                "void ref_roundtrip(const int &in, const int &in, int &out, int &out)",
-                &RefRoundtrip);
+            .function("double mixed_scalars(int, float, double, int64, uint, bool, int8, uint16)", &MixedScalars)
+            .function("void ref_roundtrip(const int &in, const int &in, int &out, int &out)", &RefRoundtrip);
 
         NativeValueClass<Vec3>(engine, "Vec3", asOBJ_POD | asOBJ_APP_CLASS_ALLFLOATS)
             .constructor_function("float x, float y, float z", &ConstructVec3)
@@ -817,10 +769,8 @@ int RegisterNativeAbiBindings(asIScriptEngine& engine, void*, std::string& error
             .method("Vec3 scaled_copy(float s) const", &Vec3::ScaledCopy)
             .method("float dot(const Vec3 &in) const", &Vec3::Dot);
 
-        NativeValueClass<TrackedVec3>(
-            engine,
-            "TrackedVec3",
-            asOBJ_APP_CLASS_ALLFLOATS | asOBJ_APP_CLASS_MORE_CONSTRUCTORS)
+        NativeValueClass<TrackedVec3>(engine, "TrackedVec3",
+                                      asOBJ_APP_CLASS_ALLFLOATS | asOBJ_APP_CLASS_MORE_CONSTRUCTORS)
             .behaviours_by_traits()
             .constructor<float, float, float>("float x, float y, float z")
             .property("float x", asOFFSET(TrackedVec3, x))
@@ -842,7 +792,8 @@ int RegisterNativeAbiBindings(asIScriptEngine& engine, void*, std::string& error
             .method("int get_ref_count() const", &AbiHandle::GetRefCount);
 
         NativeGlobal(engine)
-            .function("void vec3_ref_roundtrip(const Vec3 &in, const Vec3 &in, Vec3 &out, Vec3 &out)", &Vec3RefRoundtrip)
+            .function("void vec3_ref_roundtrip(const Vec3 &in, const Vec3 &in, Vec3 &out, Vec3 &out)",
+                      &Vec3RefRoundtrip)
             .function("Vec3 add_vec3_value(Vec3, Vec3)", &AddVec3Value)
             .function("TrackedVec3 add_tracked_vec3_value(TrackedVec3, TrackedVec3)", &AddTrackedVec3Value)
             .function("AbiHandle@ maybe_make_handle(int, bool)", &MaybeMakeHandle)
@@ -864,12 +815,8 @@ int RegisterNativeAbiBindings(asIScriptEngine& engine, void*, std::string& error
     return asSUCCESS;
 }
 
-bool ExecuteAbiFunction(
-    asIScriptContext& ctx,
-    asIScriptModule& mod,
-    const char* decl,
-    int& outResult,
-    AbiBase* baseArg = nullptr) {
+bool ExecuteAbiFunction(asIScriptContext& ctx, asIScriptModule& mod, const char* decl, int& outResult,
+                        AbiBase* baseArg = nullptr) {
     asIScriptFunction* fn = mod.GetFunctionByDecl(decl);
     if (fn == nullptr) {
         std::cerr << "[native-abi] FAIL: missing script function '" << decl << "'\n";
@@ -1047,40 +994,31 @@ int test_handles() {
         std::cerr << "[native-abi] tracked-vec3-by-value: FAIL (code=" << rc << ")\n";
         return false;
     }
-    if (TrackedVec3::s_live != 0 ||
-        TrackedVec3::s_ctors + TrackedVec3::s_copyCtors != TrackedVec3::s_dtors ||
+    if (TrackedVec3::s_live != 0 || TrackedVec3::s_ctors + TrackedVec3::s_copyCtors != TrackedVec3::s_dtors ||
         TrackedVec3::s_copyCtors <= 0) {
         std::cerr << "[native-abi] tracked-vec3-by-value: FAIL (ctors=" << TrackedVec3::s_ctors
-                  << " copies=" << TrackedVec3::s_copyCtors
-                  << " assigns=" << TrackedVec3::s_assigns
-                  << " dtors=" << TrackedVec3::s_dtors
-                  << " live=" << TrackedVec3::s_live << ")\n";
+                  << " copies=" << TrackedVec3::s_copyCtors << " assigns=" << TrackedVec3::s_assigns
+                  << " dtors=" << TrackedVec3::s_dtors << " live=" << TrackedVec3::s_live << ")\n";
         return false;
     }
     std::cout << "[native-abi] tracked-vec3-by-value: PASS (ctors=" << TrackedVec3::s_ctors
-              << " copies=" << TrackedVec3::s_copyCtors
-              << " assigns=" << TrackedVec3::s_assigns
-              << " dtors=" << TrackedVec3::s_dtors
-              << " live=" << TrackedVec3::s_live << ")\n";
+              << " copies=" << TrackedVec3::s_copyCtors << " assigns=" << TrackedVec3::s_assigns
+              << " dtors=" << TrackedVec3::s_dtors << " live=" << TrackedVec3::s_live << ")\n";
 
     AbiHandle::ResetCounters();
     if (!ExecuteAbiFunction(*ctx, *mod, "int test_handles()", rc) || rc != 0) {
         std::cerr << "[native-abi] handles-refcount-null: FAIL (code=" << rc << ")\n";
         return false;
     }
-    if (AbiHandle::s_created <= 0 ||
-        AbiHandle::s_created != AbiHandle::s_destroyed ||
-        AbiHandle::s_created + AbiHandle::s_addRefs != AbiHandle::s_releases ||
-        AbiHandle::s_addRefs <= 0) {
+    if (AbiHandle::s_created <= 0 || AbiHandle::s_created != AbiHandle::s_destroyed ||
+        AbiHandle::s_created + AbiHandle::s_addRefs != AbiHandle::s_releases || AbiHandle::s_addRefs <= 0) {
         std::cerr << "[native-abi] handles-refcount-null: FAIL (created=" << AbiHandle::s_created
-                  << " destroyed=" << AbiHandle::s_destroyed
-                  << " addref=" << AbiHandle::s_addRefs
+                  << " destroyed=" << AbiHandle::s_destroyed << " addref=" << AbiHandle::s_addRefs
                   << " release=" << AbiHandle::s_releases << ")\n";
         return false;
     }
     std::cout << "[native-abi] handles-refcount-null: PASS (created=" << AbiHandle::s_created
-              << " destroyed=" << AbiHandle::s_destroyed
-              << " addref=" << AbiHandle::s_addRefs
+              << " destroyed=" << AbiHandle::s_destroyed << " addref=" << AbiHandle::s_addRefs
               << " release=" << AbiHandle::s_releases << ")\n";
 
     ctx.reset();
@@ -1100,7 +1038,7 @@ int test_handles() {
     return true;
 }
 
-}
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3 || std::strcmp(argv[1], "--case") != 0) {

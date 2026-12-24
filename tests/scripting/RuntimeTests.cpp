@@ -1,4 +1,4 @@
-#include "scripting/runtime/IGoldSrcHost.h"
+#include "scripting/hl1/IGoldSrcHost.h"
 
 #include <chrono>
 #include <filesystem>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "scripting/runtime/ScriptRuntime.h"
+#include "scripting/hl1/ScriptRuntime.h"
 
 using namespace hl::scripting;
 
@@ -26,8 +26,7 @@ struct MockEntity {
 
 class MockGoldSrcHost : public IGoldSrcHost {
 public:
-    explicit MockGoldSrcHost(std::string gameDir)
-        : m_gameDir(std::move(gameDir)) {
+    explicit MockGoldSrcHost(std::string gameDir) : m_gameDir(std::move(gameDir)) {
         m_entities.resize(64);
         m_entities[0].live = true;
         m_entities[0].serial = 1;
@@ -83,27 +82,50 @@ public:
     }
 
     void LogInfo(const std::string& message) noexcept override {
-        try { infoLogs.push_back(message); } catch (...) {}
+        try {
+            infoLogs.push_back(message);
+        } catch (...) {
+        }
     }
     void LogWarning(const std::string& message) noexcept override {
-        try { warnLogs.push_back(message); } catch (...) {}
+        try {
+            warnLogs.push_back(message);
+        } catch (...) {
+        }
     }
     void LogError(const std::string& message) noexcept override {
-        try { errorLogs.push_back(message); } catch (...) {}
+        try {
+            errorLogs.push_back(message);
+        } catch (...) {
+        }
     }
 
-    std::string GetGameDir() const override { return m_gameDir; }
-    std::string GetMapName() const override { return mapName; }
-    float GetTime() const noexcept override { return time; }
-    int GetMaxEntities() const noexcept override { return static_cast<int>(m_entities.size()); }
+    std::string GetGameDir() const override {
+        return m_gameDir;
+    }
+    std::string GetMapName() const override {
+        return mapName;
+    }
+    float GetTime() const noexcept override {
+        return time;
+    }
+    int GetMaxEntities() const noexcept override {
+        return static_cast<int>(m_entities.size());
+    }
 
-    bool IsRuntimeEnabled() const noexcept override { return enabled; }
-    int GetBudgetMs() const noexcept override { return budgetMs; }
-    std::uint64_t GetBudgetSteps() const noexcept override { return budgetSteps; }
+    bool IsRuntimeEnabled() const noexcept override {
+        return enabled;
+    }
+    int GetBudgetMs() const noexcept override {
+        return budgetMs;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return budgetSteps;
+    }
 
     bool IsEdictSlotLive(int index) const noexcept override {
         return index >= 0 && static_cast<std::size_t>(index) < m_entities.size() &&
-            m_entities[static_cast<std::size_t>(index)].live;
+               m_entities[static_cast<std::size_t>(index)].live;
     }
 
     int GetEdictSerial(int index) const noexcept override {
@@ -476,7 +498,9 @@ void OnOk(const string &in c, int i) {
     Check(err.find("TIMEOUT") != std::string::npos, "budget.timeout_classified", err);
 
     const bool pushOk = rt.ExecuteCommand("do_dtor_push", CommandScope::ServerOnly, 0, err);
-    Check(!pushOk, "budget.pushstate_dtor_aborted", err + " dtor_entered=" + (ContainsText(host.infoLogs, "dtor_sync_entered") ? "1" : "0") + " after=" + (ContainsText(host.infoLogs, "after_dtor_sync") ? "1" : "0"));
+    Check(!pushOk, "budget.pushstate_dtor_aborted",
+          err + " dtor_entered=" + (ContainsText(host.infoLogs, "dtor_sync_entered") ? "1" : "0") +
+              " after=" + (ContainsText(host.infoLogs, "after_dtor_sync") ? "1" : "0"));
     Check(err.find("TIMEOUT") != std::string::npos, "budget.pushstate_dtor_timeout", err);
 
     Check(rt.ExecuteCommand("do_ok", CommandScope::ServerOnly, 0, err), "budget.recovery_ok", err);
@@ -485,7 +509,8 @@ void OnOk(const string &in c, int i) {
     Check(rt.ExecuteCommand("do_gc_dtor", CommandScope::ServerOnly, 0, err), "budget.setup_gc_dtor", err);
     const auto t0 = std::chrono::steady_clock::now();
     const int refs = rt.Shutdown();
-    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     Check(refs == 0, "budget.shutdown_refs_zero_after_gc_dtor", std::to_string(refs));
     Check(elapsedMs < 3000, "budget.shutdown_bounded_time", std::to_string(elapsedMs) + "ms");
     std::cout << "[runtime-test] budgets-and-destructors: PASS (shutdown_ms=" << elapsedMs << ")\n";
@@ -639,7 +664,7 @@ void CmdShared(const string &in c, int i) {
     std::cout << "[runtime-test] nested-calls-and-depth-cap: PASS\n";
 }
 
-}
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {

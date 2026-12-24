@@ -9,7 +9,7 @@
 #include <scriptbuilder/scriptbuilder.h>
 
 #include "scripting/client/IClientHost.h"
-#include "scripting/runtime/ScriptMetadata.h"
+#include "scripting/core/ScriptMetadata.h"
 
 namespace hl::scripting::client {
 
@@ -19,28 +19,72 @@ class ClientScriptRuntime::HostAdapter final : public IGoldSrcHost {
 public:
     explicit HostAdapter(IClientHost& host) : m_client(host) {}
 
-    void LogInfo(const std::string& m) noexcept override { m_client.LogInfo(m); }
-    void LogWarning(const std::string& m) noexcept override { m_client.LogWarning(m); }
-    void LogError(const std::string& m) noexcept override { m_client.LogError(m); }
-    std::string GetGameDir() const override { return m_client.GetGameDir(); }
-    std::string GetMapName() const override { return m_client.GetMapName(); }
-    float GetTime() const noexcept override { return m_client.GetTime(); }
-    int GetMaxEntities() const noexcept override { return 0; }
-    bool IsRuntimeEnabled() const noexcept override { return m_client.IsRuntimeEnabled(); }
-    int GetBudgetMs() const noexcept override { return m_client.GetBudgetMs(); }
-    std::uint64_t GetBudgetSteps() const noexcept override { return m_client.GetBudgetSteps(); }
-    bool IsEdictSlotLive(int) const noexcept override { return false; }
-    int GetEdictSerial(int) const noexcept override { return 0; }
-    std::string GetEntityClassname(int) const override { return ""; }
-    std::string GetEntityTargetname(int) const override { return ""; }
-    Vec3Value GetEntityOrigin(int) const noexcept override { return {}; }
-    float GetEntityHealth(int) const noexcept override { return 0.0f; }
-    bool SetEntityHealth(int, float) noexcept override { return false; }
-    int CreateNamedEntity(const std::string&) override { return -1; }
-    bool RemoveEntity(int) noexcept override { return false; }
-    int FindEntityByClassname(int, const std::string&) const override { return -1; }
-    void ClientPrint(int, const std::string& msg) noexcept override { m_client.ConsolePrint(msg); }
-    int GetJitMode() const noexcept override { return m_client.GetJitMode(); }
+    void LogInfo(const std::string& m) noexcept override {
+        m_client.LogInfo(m);
+    }
+    void LogWarning(const std::string& m) noexcept override {
+        m_client.LogWarning(m);
+    }
+    void LogError(const std::string& m) noexcept override {
+        m_client.LogError(m);
+    }
+    std::string GetGameDir() const override {
+        return m_client.GetGameDir();
+    }
+    std::string GetMapName() const override {
+        return m_client.GetMapName();
+    }
+    float GetTime() const noexcept override {
+        return m_client.GetTime();
+    }
+    int GetMaxEntities() const noexcept override {
+        return 0;
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return m_client.IsRuntimeEnabled();
+    }
+    int GetBudgetMs() const noexcept override {
+        return m_client.GetBudgetMs();
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return m_client.GetBudgetSteps();
+    }
+    bool IsEdictSlotLive(int) const noexcept override {
+        return false;
+    }
+    int GetEdictSerial(int) const noexcept override {
+        return 0;
+    }
+    std::string GetEntityClassname(int) const override {
+        return "";
+    }
+    std::string GetEntityTargetname(int) const override {
+        return "";
+    }
+    Vec3Value GetEntityOrigin(int) const noexcept override {
+        return {};
+    }
+    float GetEntityHealth(int) const noexcept override {
+        return 0.0f;
+    }
+    bool SetEntityHealth(int, float) noexcept override {
+        return false;
+    }
+    int CreateNamedEntity(const std::string&) override {
+        return -1;
+    }
+    bool RemoveEntity(int) noexcept override {
+        return false;
+    }
+    int FindEntityByClassname(int, const std::string&) const override {
+        return -1;
+    }
+    void ClientPrint(int, const std::string& msg) noexcept override {
+        m_client.ConsolePrint(msg);
+    }
+    int GetJitMode() const noexcept override {
+        return m_client.GetJitMode();
+    }
 
 private:
     IClientHost& m_client;
@@ -58,8 +102,12 @@ ClientScriptRuntime* ActiveClientRuntime() noexcept {
 
 struct ScopedNs {
     asIScriptEngine& e;
-    ScopedNs(asIScriptEngine& eng, const char* ns) : e(eng) { e.SetDefaultNamespace(ns); }
-    ~ScopedNs() { e.SetDefaultNamespace(""); }
+    ScopedNs(asIScriptEngine& eng, const char* ns) : e(eng) {
+        e.SetDefaultNamespace(ns);
+    }
+    ~ScopedNs() {
+        e.SetDefaultNamespace("");
+    }
 };
 
 int RcCheck(int rc, const char* label, std::string& err) {
@@ -69,34 +117,93 @@ int RcCheck(int rc, const char* label, std::string& err) {
     return rc;
 }
 
-void ClLogInfo(const std::string& m) { if (auto* r = ActiveClientRuntime()) r->GetHost().LogInfo(m); }
-void ClLogWarn(const std::string& m) { if (auto* r = ActiveClientRuntime()) r->GetHost().LogWarning(m); }
-void ClLogErr(const std::string& m) { if (auto* r = ActiveClientRuntime()) r->GetHost().LogError(m); }
+void ClLogInfo(const std::string& m) {
+    if (auto* r = ActiveClientRuntime())
+        r->GetHost().LogInfo(m);
+}
+void ClLogWarn(const std::string& m) {
+    if (auto* r = ActiveClientRuntime())
+        r->GetHost().LogWarning(m);
+}
+void ClLogErr(const std::string& m) {
+    if (auto* r = ActiveClientRuntime())
+        r->GetHost().LogError(m);
+}
 
-std::string ClGetMapName() { auto* r = ActiveClientRuntime(); return r ? r->GetCurrentMap() : ""; }
-float ClGetTime() { auto* r = ActiveClientRuntime(); return r ? r->GetHost().GetTime() : 0.0f; }
-int ClGetWidth() { auto* r = ActiveClientRuntime(); return r ? r->GetHost().GetScreenWidth() : 0; }
-int ClGetHeight() { auto* r = ActiveClientRuntime(); return r ? r->GetHost().GetScreenHeight() : 0; }
-float ClGetCvarFloat(const std::string& name) { auto* r = ActiveClientRuntime(); return r ? r->GetHost().GetCvarFloat(name) : 0.0f; }
-std::string ClGetCvarString(const std::string& name) { auto* r = ActiveClientRuntime(); return r ? r->GetHost().GetCvarString(name) : ""; }
-void ClConsolePrint(const std::string& msg) { if (auto* r = ActiveClientRuntime()) r->GetHost().ConsolePrint(msg); }
-void ClPlaySound(const std::string& path, float vol) { if (auto* r = ActiveClientRuntime()) r->GetHost().PlaySound(path, vol); }
+std::string ClGetMapName() {
+    auto* r = ActiveClientRuntime();
+    return r ? r->GetCurrentMap() : "";
+}
+float ClGetTime() {
+    auto* r = ActiveClientRuntime();
+    return r ? r->GetHost().GetTime() : 0.0f;
+}
+int ClGetWidth() {
+    auto* r = ActiveClientRuntime();
+    return r ? r->GetHost().GetScreenWidth() : 0;
+}
+int ClGetHeight() {
+    auto* r = ActiveClientRuntime();
+    return r ? r->GetHost().GetScreenHeight() : 0;
+}
+float ClGetCvarFloat(const std::string& name) {
+    auto* r = ActiveClientRuntime();
+    return r ? r->GetHost().GetCvarFloat(name) : 0.0f;
+}
+std::string ClGetCvarString(const std::string& name) {
+    auto* r = ActiveClientRuntime();
+    return r ? r->GetHost().GetCvarString(name) : "";
+}
+void ClConsolePrint(const std::string& msg) {
+    if (auto* r = ActiveClientRuntime())
+        r->GetHost().ConsolePrint(msg);
+}
+void ClPlaySound(const std::string& path, float vol) {
+    if (auto* r = ActiveClientRuntime())
+        r->GetHost().PlaySound(path, vol);
+}
 
 void HudDrawString(int x, int y, const std::string& text, int r, int g, int b) {
-    if (auto* rt = ActiveClientRuntime()) rt->GetHost().DrawString(x, y, text, r, g, b);
+    if (auto* rt = ActiveClientRuntime())
+        rt->GetHost().DrawString(x, y, text, r, g, b);
 }
 void HudFillRGBA(int x, int y, int w, int h, int r, int g, int b, int a) {
-    if (auto* rt = ActiveClientRuntime()) rt->GetHost().FillRGBA(x, y, w, h, r, g, b, a);
+    if (auto* rt = ActiveClientRuntime())
+        rt->GetHost().FillRGBA(x, y, w, h, r, g, b, a);
 }
 
-void DefSetStr(const std::string& k, const std::string& v) { if (auto* rt = ActiveClientRuntime()) rt->GetDefs().SetString(k, v, DefScope::Map); }
-void DefSetFloat(const std::string& k, float v) { if (auto* rt = ActiveClientRuntime()) rt->GetDefs().SetFloat(k, v, DefScope::Map); }
-void DefSetInt(const std::string& k, int v) { if (auto* rt = ActiveClientRuntime()) rt->GetDefs().SetInt(k, v, DefScope::Map); }
-void DefSetGlobalStr(const std::string& k, const std::string& v) { if (auto* rt = ActiveClientRuntime()) rt->GetDefs().SetString(k, v, DefScope::Global); }
-std::string DefGetStr(const std::string& k, const std::string& fb) { auto* rt = ActiveClientRuntime(); return rt ? rt->GetDefs().GetString(k, fb) : fb; }
-float DefGetFloat(const std::string& k, float fb) { auto* rt = ActiveClientRuntime(); return rt ? rt->GetDefs().GetFloat(k, fb) : fb; }
-int DefGetInt(const std::string& k, int fb) { auto* rt = ActiveClientRuntime(); return rt ? rt->GetDefs().GetInt(k, fb) : fb; }
-bool DefHas(const std::string& k) { auto* rt = ActiveClientRuntime(); return rt && rt->GetDefs().Has(k); }
+void DefSetStr(const std::string& k, const std::string& v) {
+    if (auto* rt = ActiveClientRuntime())
+        rt->GetDefs().SetString(k, v, DefScope::Map);
+}
+void DefSetFloat(const std::string& k, float v) {
+    if (auto* rt = ActiveClientRuntime())
+        rt->GetDefs().SetFloat(k, v, DefScope::Map);
+}
+void DefSetInt(const std::string& k, int v) {
+    if (auto* rt = ActiveClientRuntime())
+        rt->GetDefs().SetInt(k, v, DefScope::Map);
+}
+void DefSetGlobalStr(const std::string& k, const std::string& v) {
+    if (auto* rt = ActiveClientRuntime())
+        rt->GetDefs().SetString(k, v, DefScope::Global);
+}
+std::string DefGetStr(const std::string& k, const std::string& fb) {
+    auto* rt = ActiveClientRuntime();
+    return rt ? rt->GetDefs().GetString(k, fb) : fb;
+}
+float DefGetFloat(const std::string& k, float fb) {
+    auto* rt = ActiveClientRuntime();
+    return rt ? rt->GetDefs().GetFloat(k, fb) : fb;
+}
+int DefGetInt(const std::string& k, int fb) {
+    auto* rt = ActiveClientRuntime();
+    return rt ? rt->GetDefs().GetInt(k, fb) : fb;
+}
+bool DefHas(const std::string& k) {
+    auto* rt = ActiveClientRuntime();
+    return rt && rt->GetDefs().Has(k);
+}
 
 bool IsSafeBasename(const std::string& name) noexcept {
     if (name.empty() || name == "." || name == "..") {
@@ -133,10 +240,8 @@ bool IsPathUnderRoot(const std::filesystem::path& candidate, const std::filesyst
     return cIt != canonCand.end();
 }
 
-bool ResolveConfinedPath(
-    const std::filesystem::path& root,
-    const std::string& relPath,
-    std::filesystem::path& outPath) {
+bool ResolveConfinedPath(const std::filesystem::path& root, const std::string& relPath,
+                         std::filesystem::path& outPath) {
     if (relPath.empty() || relPath.find('\0') != std::string::npos || relPath.find(':') != std::string::npos) {
         return false;
     }
@@ -179,8 +284,7 @@ int ClientIncludeCallback(const char* include, const char* from, CScriptBuilder*
         const std::filesystem::path fromDir = std::filesystem::path(from).parent_path();
         if (IsPathUnderRoot(fromDir, incCtx->scriptsRoot) || fromDir == incCtx->scriptsRoot) {
             std::filesystem::path relCand;
-            if (ResolveConfinedPath(fromDir, incStr, relCand) &&
-                IsPathUnderRoot(relCand, incCtx->scriptsRoot) &&
+            if (ResolveConfinedPath(fromDir, incStr, relCand) && IsPathUnderRoot(relCand, incCtx->scriptsRoot) &&
                 std::filesystem::exists(relCand, ec)) {
                 candidate = relCand;
                 ok = true;
@@ -200,96 +304,222 @@ int ClientIncludeCallback(const char* include, const char* from, CScriptBuilder*
 }
 
 bool ClRegHookSimple(ClientHookType type, asIScriptFunction* fn) {
-    if (!fn) return false;
+    if (!fn)
+        return false;
     bool ok = false;
     if (type == ClientHookType::VidInit || type == ClientHookType::MapLoad || type == ClientHookType::Shutdown) {
-        if (auto* rt = ActiveClientRuntime()) ok = rt->RegisterHook(type, fn);
+        if (auto* rt = ActiveClientRuntime())
+            ok = rt->RegisterHook(type, fn);
     }
     fn->Release();
     return ok;
 }
 bool ClRegHookRedraw(ClientHookType type, asIScriptFunction* fn) {
-    if (!fn) return false;
+    if (!fn)
+        return false;
     bool ok = false;
     if (type == ClientHookType::Redraw) {
-        if (auto* rt = ActiveClientRuntime()) ok = rt->RegisterHook(type, fn);
+        if (auto* rt = ActiveClientRuntime())
+            ok = rt->RegisterHook(type, fn);
     }
     fn->Release();
     return ok;
 }
 bool ClRegHookFrame(ClientHookType type, asIScriptFunction* fn) {
-    if (!fn) return false;
+    if (!fn)
+        return false;
     bool ok = false;
     if (type == ClientHookType::Frame) {
-        if (auto* rt = ActiveClientRuntime()) ok = rt->RegisterHook(type, fn);
+        if (auto* rt = ActiveClientRuntime())
+            ok = rt->RegisterHook(type, fn);
     }
     fn->Release();
     return ok;
 }
 bool ClRegCmd(const std::string& name, asIScriptFunction* fn) {
-    if (!fn) return false;
+    if (!fn)
+        return false;
     bool ok = false;
-    if (auto* rt = ActiveClientRuntime()) ok = rt->RegisterCommand(name, fn);
+    if (auto* rt = ActiveClientRuntime())
+        ok = rt->RegisterCommand(name, fn);
     fn->Release();
     return ok;
 }
 
 int RegisterClientBindings(asIScriptEngine& engine, ClientScriptRuntime& rt, std::string& outError) {
     engine.SetUserData(&rt, kClientRuntimeUserDataId);
-    int rc = RcCheck(engine.RegisterEnum("ClientHookType"), "enum ClientHookType", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "VidInit", static_cast<int>(ClientHookType::VidInit)), "VidInit", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "MapLoad", static_cast<int>(ClientHookType::MapLoad)), "MapLoad", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "Redraw", static_cast<int>(ClientHookType::Redraw)), "Redraw", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "Frame", static_cast<int>(ClientHookType::Frame)), "Frame", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "Shutdown", static_cast<int>(ClientHookType::Shutdown)), "Shutdown", outError); if (rc < 0) return rc;
+    int rc = RcCheck(engine.RegisterEnum("ClientHookType"), "enum ClientHookType", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "VidInit", static_cast<int>(ClientHookType::VidInit)),
+                 "VidInit", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "MapLoad", static_cast<int>(ClientHookType::MapLoad)),
+                 "MapLoad", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "Redraw", static_cast<int>(ClientHookType::Redraw)),
+                 "Redraw", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "Frame", static_cast<int>(ClientHookType::Frame)), "Frame",
+                 outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterEnumValue("ClientHookType", "Shutdown", static_cast<int>(ClientHookType::Shutdown)),
+                 "Shutdown", outError);
+    if (rc < 0)
+        return rc;
 
-    rc = RcCheck(engine.RegisterFuncdef("void ClientSimpleHook()"), "funcdef ClientSimpleHook", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterFuncdef("void ClientRedrawHook(float, int)"), "funcdef ClientRedrawHook", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterFuncdef("void ClientFrameHook(double)"), "funcdef ClientFrameHook", outError); if (rc < 0) return rc;
-    rc = RcCheck(engine.RegisterFuncdef("void ClientCmdHook()"), "funcdef ClientCmdHook", outError); if (rc < 0) return rc;
+    rc = RcCheck(engine.RegisterFuncdef("void ClientSimpleHook()"), "funcdef ClientSimpleHook", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterFuncdef("void ClientRedrawHook(float, int)"), "funcdef ClientRedrawHook", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterFuncdef("void ClientFrameHook(double)"), "funcdef ClientFrameHook", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterFuncdef("void ClientCmdHook()"), "funcdef ClientCmdHook", outError);
+    if (rc < 0)
+        return rc;
 
     {
         ScopedNs ns(engine, "Log");
-        rc = RcCheck(engine.RegisterGlobalFunction("void Info(const string &in)", asFUNCTION(ClLogInfo), asCALL_CDECL), "Log::Info", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void Warning(const string &in)", asFUNCTION(ClLogWarn), asCALL_CDECL), "Log::Warning", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void Error(const string &in)", asFUNCTION(ClLogErr), asCALL_CDECL), "Log::Error", outError); if (rc < 0) return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void Info(const string &in)", asFUNCTION(ClLogInfo), asCALL_CDECL),
+                     "Log::Info", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(
+            engine.RegisterGlobalFunction("void Warning(const string &in)", asFUNCTION(ClLogWarn), asCALL_CDECL),
+            "Log::Warning", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void Error(const string &in)", asFUNCTION(ClLogErr), asCALL_CDECL),
+                     "Log::Error", outError);
+        if (rc < 0)
+            return rc;
     }
     {
         ScopedNs ns(engine, "Client");
-        rc = RcCheck(engine.RegisterGlobalFunction("string GetMapName()", asFUNCTION(ClGetMapName), asCALL_CDECL), "Client::GetMapName", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("float GetTime()", asFUNCTION(ClGetTime), asCALL_CDECL), "Client::GetTime", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("int GetScreenWidth()", asFUNCTION(ClGetWidth), asCALL_CDECL), "Client::GetScreenWidth", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("int GetScreenHeight()", asFUNCTION(ClGetHeight), asCALL_CDECL), "Client::GetScreenHeight", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("float GetCvarFloat(const string &in)", asFUNCTION(ClGetCvarFloat), asCALL_CDECL), "Client::GetCvarFloat", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("string GetCvarString(const string &in)", asFUNCTION(ClGetCvarString), asCALL_CDECL), "Client::GetCvarString", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void ConsolePrint(const string &in)", asFUNCTION(ClConsolePrint), asCALL_CDECL), "Client::ConsolePrint", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void PlaySound(const string &in, float vol = 1.0f)", asFUNCTION(ClPlaySound), asCALL_CDECL), "Client::PlaySound", outError); if (rc < 0) return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("string GetMapName()", asFUNCTION(ClGetMapName), asCALL_CDECL),
+                     "Client::GetMapName", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("float GetTime()", asFUNCTION(ClGetTime), asCALL_CDECL),
+                     "Client::GetTime", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("int GetScreenWidth()", asFUNCTION(ClGetWidth), asCALL_CDECL),
+                     "Client::GetScreenWidth", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("int GetScreenHeight()", asFUNCTION(ClGetHeight), asCALL_CDECL),
+                     "Client::GetScreenHeight", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("float GetCvarFloat(const string &in)", asFUNCTION(ClGetCvarFloat),
+                                                   asCALL_CDECL),
+                     "Client::GetCvarFloat", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("string GetCvarString(const string &in)",
+                                                   asFUNCTION(ClGetCvarString), asCALL_CDECL),
+                     "Client::GetCvarString", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void ConsolePrint(const string &in)", asFUNCTION(ClConsolePrint),
+                                                   asCALL_CDECL),
+                     "Client::ConsolePrint", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void PlaySound(const string &in, float vol = 1.0f)",
+                                                   asFUNCTION(ClPlaySound), asCALL_CDECL),
+                     "Client::PlaySound", outError);
+        if (rc < 0)
+            return rc;
     }
     {
         ScopedNs ns(engine, "Hud");
-        rc = RcCheck(engine.RegisterGlobalFunction("void DrawString(int, int, const string &in, int, int, int)", asFUNCTION(HudDrawString), asCALL_CDECL), "Hud::DrawString", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void FillRGBA(int, int, int, int, int, int, int, int)", asFUNCTION(HudFillRGBA), asCALL_CDECL), "Hud::FillRGBA", outError); if (rc < 0) return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void DrawString(int, int, const string &in, int, int, int)",
+                                                   asFUNCTION(HudDrawString), asCALL_CDECL),
+                     "Hud::DrawString", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void FillRGBA(int, int, int, int, int, int, int, int)",
+                                                   asFUNCTION(HudFillRGBA), asCALL_CDECL),
+                     "Hud::FillRGBA", outError);
+        if (rc < 0)
+            return rc;
     }
     {
         ScopedNs ns(engine, "ClientDefs");
-        rc = RcCheck(engine.RegisterGlobalFunction("void SetString(const string &in, const string &in)", asFUNCTION(DefSetStr), asCALL_CDECL), "ClientDefs::SetString", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void SetFloat(const string &in, float)", asFUNCTION(DefSetFloat), asCALL_CDECL), "ClientDefs::SetFloat", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void SetInt(const string &in, int)", asFUNCTION(DefSetInt), asCALL_CDECL), "ClientDefs::SetInt", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("void SetGlobalString(const string &in, const string &in)", asFUNCTION(DefSetGlobalStr), asCALL_CDECL), "ClientDefs::SetGlobalString", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("string GetString(const string &in, const string &in = \"\")", asFUNCTION(DefGetStr), asCALL_CDECL), "ClientDefs::GetString", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("float GetFloat(const string &in, float = 0.0f)", asFUNCTION(DefGetFloat), asCALL_CDECL), "ClientDefs::GetFloat", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("int GetInt(const string &in, int = 0)", asFUNCTION(DefGetInt), asCALL_CDECL), "ClientDefs::GetInt", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("bool Has(const string &in)", asFUNCTION(DefHas), asCALL_CDECL), "ClientDefs::Has", outError); if (rc < 0) return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void SetString(const string &in, const string &in)",
+                                                   asFUNCTION(DefSetStr), asCALL_CDECL),
+                     "ClientDefs::SetString", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void SetFloat(const string &in, float)", asFUNCTION(DefSetFloat),
+                                                   asCALL_CDECL),
+                     "ClientDefs::SetFloat", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(
+            engine.RegisterGlobalFunction("void SetInt(const string &in, int)", asFUNCTION(DefSetInt), asCALL_CDECL),
+            "ClientDefs::SetInt", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("void SetGlobalString(const string &in, const string &in)",
+                                                   asFUNCTION(DefSetGlobalStr), asCALL_CDECL),
+                     "ClientDefs::SetGlobalString", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("string GetString(const string &in, const string &in = \"\")",
+                                                   asFUNCTION(DefGetStr), asCALL_CDECL),
+                     "ClientDefs::GetString", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("float GetFloat(const string &in, float = 0.0f)",
+                                                   asFUNCTION(DefGetFloat), asCALL_CDECL),
+                     "ClientDefs::GetFloat", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(
+            engine.RegisterGlobalFunction("int GetInt(const string &in, int = 0)", asFUNCTION(DefGetInt), asCALL_CDECL),
+            "ClientDefs::GetInt", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("bool Has(const string &in)", asFUNCTION(DefHas), asCALL_CDECL),
+                     "ClientDefs::Has", outError);
+        if (rc < 0)
+            return rc;
     }
     {
         ScopedNs ns(engine, "ClientHooks");
-        rc = RcCheck(engine.RegisterGlobalFunction("bool Register(ClientHookType, ClientSimpleHook@)", asFUNCTION(ClRegHookSimple), asCALL_CDECL), "ClientHooks::Register", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("bool RegisterRedraw(ClientHookType, ClientRedrawHook@)", asFUNCTION(ClRegHookRedraw), asCALL_CDECL), "ClientHooks::RegisterRedraw", outError); if (rc < 0) return rc;
-        rc = RcCheck(engine.RegisterGlobalFunction("bool RegisterFrame(ClientHookType, ClientFrameHook@)", asFUNCTION(ClRegHookFrame), asCALL_CDECL), "ClientHooks::RegisterFrame", outError); if (rc < 0) return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("bool Register(ClientHookType, ClientSimpleHook@)",
+                                                   asFUNCTION(ClRegHookSimple), asCALL_CDECL),
+                     "ClientHooks::Register", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("bool RegisterRedraw(ClientHookType, ClientRedrawHook@)",
+                                                   asFUNCTION(ClRegHookRedraw), asCALL_CDECL),
+                     "ClientHooks::RegisterRedraw", outError);
+        if (rc < 0)
+            return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("bool RegisterFrame(ClientHookType, ClientFrameHook@)",
+                                                   asFUNCTION(ClRegHookFrame), asCALL_CDECL),
+                     "ClientHooks::RegisterFrame", outError);
+        if (rc < 0)
+            return rc;
     }
     {
         ScopedNs ns(engine, "ClientCommands");
-        rc = RcCheck(engine.RegisterGlobalFunction("bool Register(const string &in, ClientCmdHook@)", asFUNCTION(ClRegCmd), asCALL_CDECL), "ClientCommands::Register", outError); if (rc < 0) return rc;
+        rc = RcCheck(engine.RegisterGlobalFunction("bool Register(const string &in, ClientCmdHook@)",
+                                                   asFUNCTION(ClRegCmd), asCALL_CDECL),
+                     "ClientCommands::Register", outError);
+        if (rc < 0)
+            return rc;
     }
     return asSUCCESS;
 }
@@ -314,17 +544,20 @@ std::vector<std::string> ParsePluginsList(const std::filesystem::path& clientDir
     std::size_t cur = pos + 1;
     while (cur < end) {
         const std::size_t q1 = text.find('"', cur);
-        if (q1 == std::string::npos || q1 >= end) break;
+        if (q1 == std::string::npos || q1 >= end)
+            break;
         const std::size_t q2 = text.find('"', q1 + 1);
-        if (q2 == std::string::npos || q2 >= end) break;
+        if (q2 == std::string::npos || q2 >= end)
+            break;
         const std::string entry = text.substr(q1 + 1, q2 - q1 - 1);
-        if (!entry.empty()) out.push_back(entry);
+        if (!entry.empty())
+            out.push_back(entry);
         cur = q2 + 1;
     }
     return out;
 }
 
-}
+} // namespace
 
 ClientScriptRuntime::ClientScriptRuntime() = default;
 
@@ -395,12 +628,14 @@ int ClientScriptRuntime::Shutdown() noexcept {
         DispatchSimpleHook(ClientHookType::Shutdown);
         for (auto& vec : m_hooks) {
             for (auto& h : vec) {
-                if (h.func != nullptr) h.func->Release();
+                if (h.func != nullptr)
+                    h.func->Release();
             }
             vec.clear();
         }
         for (auto& c : m_commands) {
-            if (c.func != nullptr) c.func->Release();
+            if (c.func != nullptr)
+                c.func->Release();
         }
         m_commands.clear();
         for (const auto& mod : m_modules) {
@@ -539,31 +774,45 @@ bool ClientScriptRuntime::RegisterCommand(const std::string& name, asIScriptFunc
     return true;
 }
 
-bool ClientScriptRuntime::IsInitialized() const noexcept { return m_initialized; }
-const std::string& ClientScriptRuntime::GetCurrentMap() const noexcept { return m_currentMap; }
-int ClientScriptRuntime::GetLastRemainingRefs() const noexcept { return m_lastRemainingRefs; }
-ClientDefsStore& ClientScriptRuntime::GetDefs() noexcept { return m_defs; }
-const ClientDefsStore& ClientScriptRuntime::GetDefs() const noexcept { return m_defs; }
-IClientHost& ClientScriptRuntime::GetHost() noexcept { return *m_host; }
-const IClientHost& ClientScriptRuntime::GetHost() const noexcept { return *m_host; }
-ScriptJitManager& ClientScriptRuntime::GetJitManager() noexcept { return m_jit; }
-const ScriptContextPool& ClientScriptRuntime::GetContextPool() const noexcept { return m_pool; }
+bool ClientScriptRuntime::IsInitialized() const noexcept {
+    return m_initialized;
+}
+const std::string& ClientScriptRuntime::GetCurrentMap() const noexcept {
+    return m_currentMap;
+}
+int ClientScriptRuntime::GetLastRemainingRefs() const noexcept {
+    return m_lastRemainingRefs;
+}
+ClientDefsStore& ClientScriptRuntime::GetDefs() noexcept {
+    return m_defs;
+}
+const ClientDefsStore& ClientScriptRuntime::GetDefs() const noexcept {
+    return m_defs;
+}
+IClientHost& ClientScriptRuntime::GetHost() noexcept {
+    return *m_host;
+}
+const IClientHost& ClientScriptRuntime::GetHost() const noexcept {
+    return *m_host;
+}
+ScriptJitManager& ClientScriptRuntime::GetJitManager() noexcept {
+    return m_jit;
+}
+const ScriptContextPool& ClientScriptRuntime::GetContextPool() const noexcept {
+    return m_pool;
+}
 
 std::string ClientScriptRuntime::FormatStatus() const {
     std::size_t hookCount = 0;
-    for (const auto& v : m_hooks) hookCount += v.size();
+    for (const auto& v : m_hooks)
+        hookCount += v.size();
     std::ostringstream oss;
     oss << "[cl_as] status"
         << " enabled=" << (m_host != nullptr && m_host->IsRuntimeEnabled() ? 1 : 0)
-        << " vm=" << (m_initialized ? "ready" : "none")
-        << " map=" << (m_currentMap.empty() ? "none" : m_currentMap)
-        << " modules=" << m_modules.size()
-        << " hooks=" << hookCount
-        << " commands=" << m_commands.size()
-        << " map_defs=" << m_defs.CountMapScoped()
-        << " global_defs=" << m_defs.CountGlobal()
-        << " jit_backend=" << ScriptJitManager::BackendName()
-        << " jit_mode=" << static_cast<int>(m_jit.GetMode())
+        << " vm=" << (m_initialized ? "ready" : "none") << " map=" << (m_currentMap.empty() ? "none" : m_currentMap)
+        << " modules=" << m_modules.size() << " hooks=" << hookCount << " commands=" << m_commands.size()
+        << " map_defs=" << m_defs.CountMapScoped() << " global_defs=" << m_defs.CountGlobal()
+        << " jit_backend=" << ScriptJitManager::BackendName() << " jit_mode=" << static_cast<int>(m_jit.GetMode())
         << " remaining_refs=" << m_lastRemainingRefs;
     return oss.str();
 }
@@ -578,18 +827,25 @@ void ClientScriptRuntime::ResetProfileSamples() noexcept {
 
 void ClientScriptRuntime::EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept {
     auto* self = static_cast<ClientScriptRuntime*>(userData);
-    if (self == nullptr || self->m_host == nullptr) return;
+    if (self == nullptr || self->m_host == nullptr)
+        return;
     try {
-        std::string line = "[cl_as] " + msg.section + ":" + std::to_string(msg.row) + ":" + std::to_string(msg.column) + " " + msg.text;
-        if (msg.type == asMSGTYPE_ERROR) self->m_host->LogError(line);
-        else if (msg.type == asMSGTYPE_WARNING) self->m_host->LogWarning(line);
-        else self->m_host->LogInfo(line);
-    } catch (...) {}
+        std::string line = "[cl_as] " + msg.section + ":" + std::to_string(msg.row) + ":" + std::to_string(msg.column) +
+                           " " + msg.text;
+        if (msg.type == asMSGTYPE_ERROR)
+            self->m_host->LogError(line);
+        else if (msg.type == asMSGTYPE_WARNING)
+            self->m_host->LogWarning(line);
+        else
+            self->m_host->LogInfo(line);
+    } catch (...) {
+    }
 }
 
 int ClientScriptRuntime::RegistrarCallback(asIScriptEngine& engine, void* userData, std::string& outError) noexcept {
     auto* self = static_cast<ClientScriptRuntime*>(userData);
-    if (self == nullptr) return asERROR;
+    if (self == nullptr)
+        return asERROR;
     try {
         return RegisterClientBindings(engine, *self, outError);
     } catch (...) {
@@ -599,7 +855,8 @@ int ClientScriptRuntime::RegistrarCallback(asIScriptEngine& engine, void* userDa
 }
 
 void ClientScriptRuntime::LoadPersistentPlugins() {
-    if (m_pluginsLoaded || m_host == nullptr || !m_initialized) return;
+    if (m_pluginsLoaded || m_host == nullptr || !m_initialized)
+        return;
     m_pluginsLoaded = true;
     const std::filesystem::path clientDir = std::filesystem::path(m_host->GetGameDir()) / "scripts" / "client";
     for (const std::string& rel : ParsePluginsList(clientDir)) {
@@ -609,7 +866,8 @@ void ClientScriptRuntime::LoadPersistentPlugins() {
             continue;
         }
         std::error_code ec;
-        if (!std::filesystem::exists(full, ec) || !std::filesystem::is_regular_file(full, ec)) continue;
+        if (!std::filesystem::exists(full, ec) || !std::filesystem::is_regular_file(full, ec))
+            continue;
         const std::string stem = full.stem().string();
         if (!IsSafeBasename(stem)) {
             m_host->LogError("[cl_as] Blocked unsafe client plugin name: " + stem);
@@ -624,7 +882,8 @@ void ClientScriptRuntime::LoadPersistentPlugins() {
 
 bool ClientScriptRuntime::LoadMapScript(const std::string& mapName, std::string& outError) {
     outError.clear();
-    if (m_host == nullptr) return true;
+    if (m_host == nullptr)
+        return true;
     if (!IsSafeBasename(mapName)) {
         outError = "Unsafe map name rejected: " + mapName;
         return false;
@@ -658,14 +917,16 @@ void ClientScriptRuntime::UnloadMapScript() {
     }
 }
 
-bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const std::string& absPath, bool isMapModule, std::string& outError) {
+bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const std::string& absPath, bool isMapModule,
+                                         std::string& outError) {
     outError.clear();
     if (!IsSafeBasename(logicalName)) {
         outError = "Unsafe logical module name: " + logicalName;
         return false;
     }
     const std::uint64_t modId = m_nextModuleId++;
-    const std::string asName = std::string(isMapModule ? "clmap:" : "clplugin:") + logicalName + "#" + std::to_string(modId);
+    const std::string asName =
+        std::string(isMapModule ? "clmap:" : "clplugin:") + logicalName + "#" + std::to_string(modId);
 
     ClientIncludeContext incCtx;
     if (m_host != nullptr) {
@@ -716,8 +977,8 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
             return false;
         }
         if (pm.overrideTarget.has_value() || pm.entityClassname.has_value() || pm.factoryFunc.has_value() ||
-            pm.keyValue.has_value() || pm.range.has_value() || pm.save || pm.priority.has_value() ||
-            pm.serverOnly || pm.clientAllowed) {
+            pm.keyValue.has_value() || pm.range.has_value() || pm.save || pm.priority.has_value() || pm.serverOnly ||
+            pm.clientAllowed) {
             RemoveHooksAndCommandsForModule(modId);
             m_pool.DiscardModuleBounded(asName);
             outError = std::string("Unsupported client function metadata on '") + fn->GetName() + "'";
@@ -727,12 +988,18 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
             ClientHookType ht = ClientHookType::VidInit;
             const std::string& hn = *pm.hookName;
             bool known = true;
-            if (hn == "VidInit") ht = ClientHookType::VidInit;
-            else if (hn == "MapLoad") ht = ClientHookType::MapLoad;
-            else if (hn == "Redraw") ht = ClientHookType::Redraw;
-            else if (hn == "Frame") ht = ClientHookType::Frame;
-            else if (hn == "Shutdown") ht = ClientHookType::Shutdown;
-            else known = false;
+            if (hn == "VidInit")
+                ht = ClientHookType::VidInit;
+            else if (hn == "MapLoad")
+                ht = ClientHookType::MapLoad;
+            else if (hn == "Redraw")
+                ht = ClientHookType::Redraw;
+            else if (hn == "Frame")
+                ht = ClientHookType::Frame;
+            else if (hn == "Shutdown")
+                ht = ClientHookType::Shutdown;
+            else
+                known = false;
             if (!known) {
                 RemoveHooksAndCommandsForModule(modId);
                 m_pool.DiscardModuleBounded(asName);
@@ -742,13 +1009,11 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
             bool sigOk = fn->GetReturnTypeId() == asTYPEID_VOID;
             if (ht == ClientHookType::Redraw) {
                 int t0 = 0, t1 = 0;
-                sigOk = sigOk && fn->GetParamCount() == 2 &&
-                    fn->GetParam(0, &t0) >= 0 && t0 == asTYPEID_FLOAT &&
-                    fn->GetParam(1, &t1) >= 0 && t1 == asTYPEID_INT32;
+                sigOk = sigOk && fn->GetParamCount() == 2 && fn->GetParam(0, &t0) >= 0 && t0 == asTYPEID_FLOAT &&
+                        fn->GetParam(1, &t1) >= 0 && t1 == asTYPEID_INT32;
             } else if (ht == ClientHookType::Frame) {
                 int t0 = 0;
-                sigOk = sigOk && fn->GetParamCount() == 1 &&
-                    fn->GetParam(0, &t0) >= 0 && t0 == asTYPEID_DOUBLE;
+                sigOk = sigOk && fn->GetParamCount() == 1 && fn->GetParam(0, &t0) >= 0 && t0 == asTYPEID_DOUBLE;
             } else {
                 sigOk = sigOk && fn->GetParamCount() == 0;
             }
@@ -782,7 +1047,8 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
     }
 
     if (m_jit.IsAttached() && m_host != nullptr) {
-        const std::filesystem::path aotRoot = std::filesystem::path(m_host->GetGameDir()) / "scripts" / "client" / "aot";
+        const std::filesystem::path aotRoot =
+            std::filesystem::path(m_host->GetGameDir()) / "scripts" / "client" / "aot";
         std::filesystem::path aotBase;
         if (ResolveConfinedPath(aotRoot, logicalName, aotBase)) {
             std::string diag;
@@ -824,33 +1090,41 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
 
 void ClientScriptRuntime::RemoveHooksAndCommandsForModule(std::uint64_t moduleId) noexcept {
     for (auto& vec : m_hooks) {
-        vec.erase(std::remove_if(vec.begin(), vec.end(), [&](const ClientHookEntry& e) {
-            if (e.moduleId == moduleId) {
-                if (e.func != nullptr) e.func->Release();
-                return true;
-            }
-            return false;
-        }), vec.end());
+        vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                 [&](const ClientHookEntry& e) {
+                                     if (e.moduleId == moduleId) {
+                                         if (e.func != nullptr)
+                                             e.func->Release();
+                                         return true;
+                                     }
+                                     return false;
+                                 }),
+                  vec.end());
     }
-    m_commands.erase(std::remove_if(m_commands.begin(), m_commands.end(), [&](const ClientCommandEntry& e) {
-        if (e.moduleId == moduleId) {
-            if (e.func != nullptr) e.func->Release();
-            return true;
-        }
-        return false;
-    }), m_commands.end());
+    m_commands.erase(std::remove_if(m_commands.begin(), m_commands.end(),
+                                    [&](const ClientCommandEntry& e) {
+                                        if (e.moduleId == moduleId) {
+                                            if (e.func != nullptr)
+                                                e.func->Release();
+                                            return true;
+                                        }
+                                        return false;
+                                    }),
+                     m_commands.end());
 }
 
 void ClientScriptRuntime::DispatchSimpleHook(ClientHookType type) {
     std::vector<ClientHookEntry> snapshot = m_hooks[static_cast<std::size_t>(type)];
     for (auto& entry : snapshot) {
-        if (entry.func != nullptr) entry.func->AddRef();
+        if (entry.func != nullptr)
+            entry.func->AddRef();
     }
     struct ReleaseGuard {
         std::vector<ClientHookEntry>& items;
         ~ReleaseGuard() noexcept {
             for (auto& e : items) {
-                if (e.func != nullptr) e.func->Release();
+                if (e.func != nullptr)
+                    e.func->Release();
             }
         }
     } guard{snapshot};
@@ -867,23 +1141,22 @@ void ClientScriptRuntime::DispatchSimpleHook(ClientHookType type) {
 void ClientScriptRuntime::DispatchRedrawHook(float time, int intermission) {
     std::vector<ClientHookEntry> snapshot = m_hooks[static_cast<std::size_t>(ClientHookType::Redraw)];
     for (auto& entry : snapshot) {
-        if (entry.func != nullptr) entry.func->AddRef();
+        if (entry.func != nullptr)
+            entry.func->AddRef();
     }
     struct ReleaseGuard {
         std::vector<ClientHookEntry>& items;
         ~ReleaseGuard() noexcept {
             for (auto& e : items) {
-                if (e.func != nullptr) e.func->Release();
+                if (e.func != nullptr)
+                    e.func->Release();
             }
         }
     } guard{snapshot};
     for (const auto& entry : snapshot) {
         if (entry.func != nullptr) {
-            ExecutionResult res = m_pool.ExecuteFunction(
-                *entry.func,
-                entry.moduleId,
-                false,
-                [time, intermission](asIScriptContext& ctx) {
+            ExecutionResult res =
+                m_pool.ExecuteFunction(*entry.func, entry.moduleId, false, [time, intermission](asIScriptContext& ctx) {
                     ctx.SetArgFloat(0, time);
                     ctx.SetArgDWord(1, static_cast<asDWORD>(intermission));
                 });
@@ -897,25 +1170,22 @@ void ClientScriptRuntime::DispatchRedrawHook(float time, int intermission) {
 void ClientScriptRuntime::DispatchFrameHook(double time) {
     std::vector<ClientHookEntry> snapshot = m_hooks[static_cast<std::size_t>(ClientHookType::Frame)];
     for (auto& entry : snapshot) {
-        if (entry.func != nullptr) entry.func->AddRef();
+        if (entry.func != nullptr)
+            entry.func->AddRef();
     }
     struct ReleaseGuard {
         std::vector<ClientHookEntry>& items;
         ~ReleaseGuard() noexcept {
             for (auto& e : items) {
-                if (e.func != nullptr) e.func->Release();
+                if (e.func != nullptr)
+                    e.func->Release();
             }
         }
     } guard{snapshot};
     for (const auto& entry : snapshot) {
         if (entry.func != nullptr) {
-            ExecutionResult res = m_pool.ExecuteFunction(
-                *entry.func,
-                entry.moduleId,
-                false,
-                [time](asIScriptContext& ctx) {
-                    ctx.SetArgDouble(0, time);
-                });
+            ExecutionResult res = m_pool.ExecuteFunction(*entry.func, entry.moduleId, false,
+                                                         [time](asIScriptContext& ctx) { ctx.SetArgDouble(0, time); });
             if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
                 m_host->LogError("[cl_as][frame] " + res.diagnostic);
             }
@@ -929,4 +1199,4 @@ void ClientScriptRuntime::SyncBudgetFromHost() noexcept {
     }
 }
 
-}
+} // namespace hl::scripting::client

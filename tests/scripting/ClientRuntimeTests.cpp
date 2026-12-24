@@ -36,33 +36,72 @@ public:
     int rectCount = 0;
 
     void LogInfo(const std::string& m) noexcept override {
-        try { logs.push_back(m); } catch (...) {}
+        try {
+            logs.push_back(m);
+        } catch (...) {
+        }
     }
     void LogWarning(const std::string& m) noexcept override {
-        try { logs.push_back("WARN:" + m); } catch (...) {}
+        try {
+            logs.push_back("WARN:" + m);
+        } catch (...) {
+        }
     }
     void LogError(const std::string& m) noexcept override {
-        try { errors.push_back(m); } catch (...) {}
+        try {
+            errors.push_back(m);
+        } catch (...) {
+        }
     }
-    std::string GetGameDir() const override { return gameDir; }
-    std::string GetMapName() const override { return mapName; }
-    float GetTime() const noexcept override { return time; }
-    int GetScreenWidth() const noexcept override { return width; }
-    int GetScreenHeight() const noexcept override { return height; }
-    bool IsRuntimeEnabled() const noexcept override { return enabled; }
-    int GetJitMode() const noexcept override { return jitMode; }
-    int GetBudgetMs() const noexcept override { return budgetMs; }
-    std::uint64_t GetBudgetSteps() const noexcept override { return budgetSteps; }
-    float GetCvarFloat(const std::string&) const noexcept override { return 1.0f; }
-    std::string GetCvarString(const std::string& n) const override { return n == "hostname" ? "test" : ""; }
+    std::string GetGameDir() const override {
+        return gameDir;
+    }
+    std::string GetMapName() const override {
+        return mapName;
+    }
+    float GetTime() const noexcept override {
+        return time;
+    }
+    int GetScreenWidth() const noexcept override {
+        return width;
+    }
+    int GetScreenHeight() const noexcept override {
+        return height;
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return enabled;
+    }
+    int GetJitMode() const noexcept override {
+        return jitMode;
+    }
+    int GetBudgetMs() const noexcept override {
+        return budgetMs;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return budgetSteps;
+    }
+    float GetCvarFloat(const std::string&) const noexcept override {
+        return 1.0f;
+    }
+    std::string GetCvarString(const std::string& n) const override {
+        return n == "hostname" ? "test" : "";
+    }
     void ConsolePrint(const std::string& t) noexcept override {
-        try { logs.push_back(t); } catch (...) {}
+        try {
+            logs.push_back(t);
+        } catch (...) {
+        }
     }
     void PlaySound(const std::string&, float) noexcept override {}
     void DrawString(int x, int y, const std::string& t, int, int, int) noexcept override {
-        try { drawn.push_back({x, y, t}); } catch (...) {}
+        try {
+            drawn.push_back({x, y, t});
+        } catch (...) {
+        }
     }
-    void FillRGBA(int, int, int, int, int, int, int, int) noexcept override { ++rectCount; }
+    void FillRGBA(int, int, int, int, int, int, int, int) noexcept override {
+        ++rectCount;
+    }
 };
 
 void Check(bool cond, const char* msg) {
@@ -258,13 +297,13 @@ void TestIncludeFallbackAndMetadata(const std::filesystem::path& dir) {
     WriteFile(dir / "scripts/client/shared_helper.as", "int SharedValue() { return 321; }\n");
     WriteFile(dir / "scripts/client/plugins.json", R"({"plugins":["meta_plugin.as"]})");
     WriteFile(dir / "scripts/client/meta_plugin.as",
-        "[Hook(\"MapLoad\")]\n"
-        "void OnMetaMapLoad() { Client::ConsolePrint(\"meta_map_load\"); }\n"
-        "[Command(\"meta_ping\")]\n"
-        "void OnMetaPing() { Client::ConsolePrint(\"meta_ping_ok\"); }\n");
+              "[Hook(\"MapLoad\")]\n"
+              "void OnMetaMapLoad() { Client::ConsolePrint(\"meta_map_load\"); }\n"
+              "[Command(\"meta_ping\")]\n"
+              "void OnMetaPing() { Client::ConsolePrint(\"meta_ping_ok\"); }\n");
     WriteFile(dir / "scripts/client/maps/c1a0.as",
-        "#include \"shared_helper.as\"\n"
-        "void MapInit() { Client::ConsolePrint(\"inc_val=\" + SharedValue()); }\n");
+              "#include \"shared_helper.as\"\n"
+              "void MapInit() { Client::ConsolePrint(\"inc_val=\" + SharedValue()); }\n");
 
     MockClientHost host;
     host.gameDir = dir.string();
@@ -277,8 +316,10 @@ void TestIncludeFallbackAndMetadata(const std::filesystem::path& dir) {
     bool sawInclude = false;
     bool sawHook = false;
     for (const auto& l : host.logs) {
-        if (l == "inc_val=321") sawInclude = true;
-        if (l == "meta_map_load") sawHook = true;
+        if (l == "inc_val=321")
+            sawInclude = true;
+        if (l == "meta_map_load")
+            sawHook = true;
     }
     Check(sawInclude, "ClientIncludeCallback fell back from maps/ to scripts/client/");
     Check(sawHook, "client [Hook(\"MapLoad\")] fired");
@@ -287,7 +328,7 @@ void TestIncludeFallbackAndMetadata(const std::filesystem::path& dir) {
     Check(rt.Shutdown() == 0, "remaining_refs == 0 after metadata test");
 }
 
-}
+} // namespace
 
 int main() {
     const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "hl_client_runtime_tests";

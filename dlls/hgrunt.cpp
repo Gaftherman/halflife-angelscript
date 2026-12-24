@@ -120,7 +120,9 @@ enum
 //=========================================================
 #define bits_COND_GRUNT_NOFIRE	( bits_COND_SPECIAL1 )
 
-class CHGrunt : public CSquadMonster
+#include "as_reflect.h"
+
+class AS_ENTITY(monster_human_grunt, expose_all, hook_virtuals, replaceable) CHGrunt : public CSquadMonster
 {
 public:
 	void Spawn( void );

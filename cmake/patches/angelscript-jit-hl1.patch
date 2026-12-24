@@ -1,8 +1,14 @@
 diff --git a/include/angelsea/config.hpp b/include/angelsea/config.hpp
-index d33b785..dfbf747 100644
+index d33b785..3db1646 100644
 --- a/include/angelsea/config.hpp
 +++ b/include/angelsea/config.hpp
-@@ -27,11 +27,11 @@ enum class AbiMask {
+@@ -23,15 +23,17 @@ enum class AbiMask {
+ 	MACOS_AARCH64        = 1 << 6,
+ 	/// 32-bit Windows with MSVC: `thiscall` passes `this` in ECX, reached from C through `__fastcall` and a dummy EDX.
+ 	WINDOWS_MSVC_X86     = 1 << 7,
++	/// 32-bit Linux with GCC (SysV i386): `this` is the first stack argument with no dummy register.
++	LINUX_GCC_X86        = 1 << 8,
+ };
  
  struct JitConfig {
  	struct LogTargets {
@@ -19,7 +25,7 @@ index d33b785..dfbf747 100644
  	};
  
  	/// Logging configuration for different severities.
-@@ -87,7 +87,7 @@ struct JitConfig {
+@@ -87,7 +89,7 @@ struct JitConfig {
  		/// `blacklist_instructions` may prevent some instructions from ever
  		/// being reached.
  		/// Might not be valid for all handlers.
@@ -28,7 +34,7 @@ index d33b785..dfbf747 100644
  	};
  #ifndef ASEA_NO_DEBUG
  	Debug debug;
-@@ -102,7 +102,7 @@ struct JitConfig {
+@@ -102,7 +104,7 @@ struct JitConfig {
  	       .mir_debug_level               = -1,
  	       .mir_diagnostic_file           = nullptr,
  	       .trace_functions               = false,
@@ -37,6 +43,54 @@ index d33b785..dfbf747 100644
  #endif
  
  	struct CompileTriggers {
+@@ -147,6 +149,10 @@ struct JitConfig {
+ 	/// check for suspend.
+ 	bool hack_ignore_suspend = true;
+ 
++	/// Keep compiled traces intact across asBC_SUSPEND/system calls while polling line callbacks on loop backedges
++	/// and function entry via asea_poll_suspend. Only applies when hack_ignore_suspend is false.
++	bool backedge_suspend_poll = false;
++
+ 	/// Ignore C++ exceptions thrown by application functions during direct system calls from JIT functions. If this
+ 	/// hack is disabled, scripts won't be able to perform native calls and will become significantly slower.
+ 	bool hack_ignore_exceptions = true;
+@@ -234,6 +240,8 @@ struct JitConfig {
+ 		AbiMask abi = AbiMask::WINDOWS_MSVC_X86_64;
+ #elif defined(_WIN32) && defined(_MSC_VER) && defined(_M_IX86)
+ 		AbiMask abi = AbiMask::WINDOWS_MSVC_X86;
++#elif defined(__linux__) && defined(__GNUC__) && defined(__i386__)
++		AbiMask abi = AbiMask::LINUX_GCC_X86;
+ #elif defined(__APPLE__) && defined(__x86_64__)
+ 		AbiMask abi = AbiMask::MACOS_X86_64;
+ #elif defined(__linux__) && defined(__GNUC__) && defined(__aarch64__)
+diff --git a/include/angelsea/detail/bytecode2c.hpp b/include/angelsea/detail/bytecode2c.hpp
+index e2052f3..b8765a5 100644
+--- a/include/angelsea/detail/bytecode2c.hpp
++++ b/include/angelsea/detail/bytecode2c.hpp
+@@ -195,11 +195,13 @@ class BytecodeToC {
+ 	    fmt::format_string<Ts...> format,
+ 	    Ts&&... format_args
+ 	) {
+-		auto [it, not_already_emitted] = state.emitted_symbols.emplace(std::move(symbol_name));
++		auto [it, not_already_emitted] = state.emitted_symbols.emplace(symbol_name);
+ 		if (!not_already_emitted) {
+ 			return false;
+ 		}
+-		emit_to(m_module_state.code_blocks.forward_declarations, format, std::forward<Ts>(format_args)...);
++		if (m_module_state.emitted_forward_decls.emplace(std::move(symbol_name)).second) {
++			emit_to(m_module_state.code_blocks.forward_declarations, format, std::forward<Ts>(format_args)...);
++		}
+ 		return true;
+ 	}
+ 
+@@ -439,6 +441,7 @@ class BytecodeToC {
+ 		std::size_t      type_info_idx       = 0;
+ 		std::size_t      fn_idx              = 0;
+ 		std::unordered_map<const asIScriptFunction*, std::string> function_names;
++		std::unordered_set<std::string> emitted_forward_decls;
+ 		std::vector<std::string>* direct_callees = nullptr;
+ 		std::string      fn_name;
+ 		std::string      fn_bytecode_ptr;
 diff --git a/include/angelsea/detail/bytecodeinstruction.hpp b/include/angelsea/detail/bytecodeinstruction.hpp
 index 518c0a5..4174ef8 100644
 --- a/include/angelsea/detail/bytecodeinstruction.hpp
@@ -86,11 +140,134 @@ index 6aa970f..f460d8c 100644
  	std::string                               c_name;
  	asJITFunction                            jit_function = nullptr;
  };
+diff --git a/include/angelsea/detail/runtime.hpp b/include/angelsea/detail/runtime.hpp
+index 66aeedb..59a5b83 100644
+--- a/include/angelsea/detail/runtime.hpp
++++ b/include/angelsea/detail/runtime.hpp
+@@ -15,27 +15,39 @@ class asCScriptObject;
+ // - mirrored in the generated header in runtimeheader.hpp
+ // - registered to MIR and AOT in mirjit.cpp
+ 
++#if defined(_MSC_VER)
++#define ASEA_HOT
++#define ASEA_ALWAYS_INLINE __forceinline
++#else
++#define ASEA_HOT [[gnu::hot]]
++#define ASEA_ALWAYS_INLINE [[gnu::always_inline]] inline
++#endif
++
+ extern "C" {
+ /// \brief Calls a script function by pointer (from m_engine->scriptFunctions).
+ ///
+ /// The caller must ensure that the VM registers are saved before calling.
+ /// The JIT function should always return to the VM after calling this function.
+-[[gnu::hot]]
++ASEA_HOT
+ void asea_call_script_function(asSVMRegisters* vm_registers, asCScriptFunction& fn);
+ 
++/// \brief Polls the active context line callback and suspend/abort status from compiled backedges.
++ASEA_HOT
++int asea_poll_suspend(asSVMRegisters* vm_registers);
++
+ /// \brief Shim for CallSystemFunction. Can be a method being called, but typically only for call instructions that deal
+ /// with the context's stack. If you want to call a specific object method instead and provide your own object pointer,
+ /// use `asea_call_system_method` instead.
+ ///
+ /// Returns the number of DWORDs that should be popped from the stack by the caller.
+-[[gnu::hot]]
++ASEA_HOT
+ int asea_call_system_function(asSVMRegisters* vm_registers, int fn);
+ 
+ /// \brief Shim for CallObjectMethod.
+-[[gnu::hot]]
++ASEA_HOT
+ void asea_call_object_method(asSVMRegisters* vm_registers, void* obj, int fn);
+ 
+-[[gnu::hot]]
++ASEA_HOT
+ int asea_prepare_script_stack(
+     asSVMRegisters*    vm_registers,
+     asCScriptFunction& fn,
+@@ -46,7 +58,7 @@ int asea_prepare_script_stack(
+ 
+ /// \brief Same as \ref asea_prepare_script_stack with zero initialization of the callee's local area.
+ /// Used when a callee resolved at runtime needs stack growth.
+-[[gnu::hot]]
++ASEA_HOT
+ int asea_prepare_script_stack_and_vars(
+     asSVMRegisters*    vm_registers,
+     asCScriptFunction& fn,
+@@ -67,7 +79,7 @@ void asea_set_internal_exception(asSVMRegisters* vm_registers, const char* text)
+ 
+ /// \brief Performs cleanup for arguments of a function. This generally amounts
+ /// to calling ref release or destruct behaviors.
+-[[gnu::hot]]
++ASEA_HOT
+ void asea_clean_args(asSVMRegisters* vm_registers, asCScriptFunction& fn, asDWORD* args);
+ 
+ /// \brief Casts script object \ref obj to the requested \ref type_id; stores result in object register
+@@ -81,12 +93,12 @@ asCScriptFunction* asea_resolve_virtual_function(asCScriptObject* obj, asCScript
+ 
+ /// \brief Heap-allocate a new script object and construct it, then return the pointer to it. The caller should still be
+ /// calling the scripted constructor for that object.
+-[[gnu::hot]]
++ASEA_HOT
+ void* asea_new_script_object(asCObjectType* obj_type);
+ 
+-[[gnu::hot]]
++ASEA_HOT
+ void* asea_alloc(asQWORD size);
+-[[gnu::hot]]
++ASEA_HOT
+ void asea_free(void* ptr);
+ 
+ int   asea_alloc_list(void* slot, asDWORD size);
+diff --git a/include/angelsea/detail/runtimeheader.hpp b/include/angelsea/detail/runtimeheader.hpp
+index 63db496..9d50ee0 100644
+--- a/include/angelsea/detail/runtimeheader.hpp
++++ b/include/angelsea/detail/runtimeheader.hpp
+@@ -171,6 +171,7 @@ static asea_i2f64 asea_i2f64_inst;
+ 
+     R"___(
+ void asea_call_script_function(asSVMRegisters* vm_registers, void* function);
++int asea_poll_suspend(asSVMRegisters* vm_registers);
+ int asea_prepare_script_stack(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
+ int asea_prepare_script_stack_and_vars(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
+ void asea_debug_message(asSVMRegisters* vm_registers, const char* text);
 diff --git a/src/angelsea/detail/bytecode2c.cpp b/src/angelsea/detail/bytecode2c.cpp
-index f4720b6..b891436 100644
+index f4720b6..2c54676 100644
 --- a/src/angelsea/detail/bytecode2c.cpp
 +++ b/src/angelsea/detail/bytecode2c.cpp
-@@ -300,11 +300,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -43,7 +43,7 @@ constexpr std::size_t MAX_DIRECT_SCRIPT_CALL_DEPTH = 256;
+ 
+ int array_index_element_size(const JitConfig& config, const asCScriptEngine& engine, InsRef ins) {
+ 	const auto& access = config.array_access;
+-	if (!config.hack_ignore_suspend || access.template_name.empty()
++	if (!(config.hack_ignore_suspend || config.backedge_suspend_poll) || access.template_name.empty()
+ 	    || (ins.opcode() != asBC_CALLSYS && ins.opcode() != asBC_Thiscall1)) {
+ 		return 0;
+ 	}
+@@ -199,7 +199,9 @@ std::string BytecodeToC::translate_function(
+ 	    "\tasea_var* sp = regs->sp;\n"
+ 	    "\tasea_var *const fp = regs->fp;\n"
+ 	    "\tasQWORD value_reg = regs->value;\n"
+-	    "\tint cond_reg;\n",
++	    "\tint cond_reg;\n"
++	    "\tasDWORD asea_poll_ctr = 0;\n"
++	    "\t(void)asea_poll_ctr;\n",
+ 	    fmt::arg("BASE_PC", m_module_state.fn_bytecode_ptr)
+ 	);
+ 
+@@ -223,7 +225,7 @@ std::string BytecodeToC::translate_function(
+ 	discover_branch_targets(state);
+ 	discover_function_calls(state);
+ 	// Strict system calls hand their original arguments directly to the VM.
+-	if (m_config->experimental_stack_elision && m_config->hack_ignore_suspend) {
++	if (m_config->experimental_stack_elision && (m_config->hack_ignore_suspend || m_config->backedge_suspend_poll)) {
+ 		discover_function_call_pushes(state);
+ 	}
+ 	discover_peephole(state);
+@@ -300,11 +302,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  
  		if (ins.opcode() == asBC_JitEntry) {
  			if (it == bytecode.begin() || !is_trace_supported) {
@@ -104,8 +281,110 @@ index f4720b6..b891436 100644
  			}
  
  			is_trace_supported = true;
+@@ -325,7 +327,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+ 		case asBC_SUSPEND: // TODO: falls back as of writing, remove when fixed
+ 		case asBC_CALLSYS:
+ 		case asBC_Thiscall1:
+-			is_trace_supported = m_config->hack_ignore_suspend;
++			is_trace_supported = m_config->hack_ignore_suspend || m_config->backedge_suspend_poll;
+ 			break;
+ 
+ 			// assume script calls can always fallback
+@@ -1192,7 +1194,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	case asBC_STR:      emit_vm_fallback(state, "deprecated instruction"); break;
+ 
+ 	case asBC_SUSPEND:  {
+-		if (m_config->hack_ignore_suspend) {
++		if (m_config->hack_ignore_suspend || m_config->backedge_suspend_poll) {
+ 			break;
+ 		}
+ 		emit_vm_fallback(state, "SUSPEND is not implemented yet");
+@@ -1839,7 +1841,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 
+ 	case asBC_Thiscall1:
+ 	case asBC_CALLSYS:   {
+-		if (!m_config->hack_ignore_suspend) {
++		if (!(m_config->hack_ignore_suspend || m_config->backedge_suspend_poll)) {
+ 			// Let the VM handle the suspension check at the end of the call instruction.
+ 			emit_vm_fallback(state, "system call with strict suspension");
+ 			break;
+@@ -1889,7 +1891,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 		break;
+ 	}
+ 
+-	case asBC_JMP:  emit("\t\tgoto bc{};\n", bcins::Jump{ins}.target_offset()); break;
++	case asBC_JMP: {
++		const std::size_t target = bcins::Jump{ins}.target_offset();
++		if (m_config->backedge_suspend_poll && !m_config->hack_ignore_suspend && target <= state.ins.offset) {
++			emit("\t\tif (((++asea_poll_ctr) & 255u) == 0u) {{\n");
++			emit_spill_all(state);
++			emit(
++			    "\t\t\tregs->pc = base_pc + {TARGET};\n"
++			    "\t\t\tregs->sp = sp;\n"
++			    "\t\t\tregs->value = value_reg;\n"
++			    "\t\t\tif (asea_poll_suspend(_regs)) {{ return; }}\n"
++			    "\t\t\tvalue_reg = regs->value;\n",
++			    fmt::arg("TARGET", target)
++			);
++			emit_reload_all(state);
++			emit("\t\t}}\n");
++		}
++		emit("\t\tgoto bc{};\n", target);
++		break;
++	}
+ 
+ 	case asBC_JMPP: {
+ 		emit("\t\tswitch({}) {{\n", frame_var(ins.sword0(), s32));
+@@ -2460,7 +2480,7 @@ static std::string clear_dynamic_heap_objects() {
+ #endif
+ 
+ void BytecodeToC::emit_direct_script_call_ins(FnState& state, std::variant<ScriptCallByIdx, ScriptCallByExpr> call) {
+-	const bool will_emit_direct = m_config->experimental_fast_script_call && m_config->hack_ignore_suspend;
++	const bool will_emit_direct = m_config->experimental_fast_script_call && (m_config->hack_ignore_suspend || m_config->backedge_suspend_poll);
+ 
+ 	std::string        fn_expr;
+ 	asCScriptFunction* known_fn = nullptr; // actual fn, null if unknown
+@@ -2815,6 +2835,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
+ 	emit_for_abi(AbiMask::WINDOWS_MINGW_X86_64);
+ 	emit("#elif defined(_WIN32) && defined(_MSC_VER) && defined(_M_IX86)\n");
+ 	emit_for_abi(AbiMask::WINDOWS_MSVC_X86);
++	emit("#elif defined(__linux__) && (defined(__GNUC__) || defined(__MIRC__)) && defined(__i386__)\n");
++	emit_for_abi(AbiMask::LINUX_GCC_X86);
+ 	emit("#elif defined(__APPLE__) && defined(__x86_64__)\n");
+ 	emit_for_abi(AbiMask::MACOS_X86_64);
+ 	emit("#elif defined(__linux__) && (defined(__GNUC__) || defined(__MIRC__)) && defined(__aarch64__)\n");
+@@ -2865,7 +2887,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
+ 		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_exceptions == false"};
+ 	}
+ 
+-	if (!m_config->hack_ignore_suspend) {
++	if (!(m_config->hack_ignore_suspend || m_config->backedge_suspend_poll)) {
+ 		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_suspend == false"};
+ 	}
+ 
+@@ -3666,6 +3688,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
+ 	} else {
+ 		emit("\t\tif ({TEST}) {{\n", fmt::arg("TEST", expr));
+ 	}
++	if (m_config->backedge_suspend_poll && !m_config->hack_ignore_suspend && target_offset <= state.ins.offset) {
++		emit("\t\t\tif (((++asea_poll_ctr) & 255u) == 0u) {{\n");
++		emit_spill_all(state);
++		emit(
++		    "\t\t\t\tregs->pc = base_pc + {TARGET};\n"
++		    "\t\t\t\tregs->sp = sp;\n"
++		    "\t\t\t\tregs->value = value_reg;\n"
++		    "\t\t\t\tif (asea_poll_suspend(_regs)) {{ return; }}\n"
++		    "\t\t\t\tvalue_reg = regs->value;\n",
++		    fmt::arg("TARGET", target_offset)
++		);
++		emit_reload_all(state);
++		emit("\t\t\t}}\n");
++	}
+ 	emit(
+ 	    "\t\t\tgoto bc{BRANCH_TARGET};\n"
+ 	    "\t\t}}\n",
 diff --git a/src/angelsea/detail/mirjit.cpp b/src/angelsea/detail/mirjit.cpp
-index ffe8c94..af956ee 100644
+index ffe8c94..01f08d9 100644
 --- a/src/angelsea/detail/mirjit.cpp
 +++ b/src/angelsea/detail/mirjit.cpp
 @@ -19,6 +19,7 @@
@@ -116,7 +395,23 @@ index ffe8c94..af956ee 100644
  #include <fstream>
  #include <iterator>
  #if !ASEA_NO_MIR
-@@ -993,7 +994,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+@@ -72,6 +73,7 @@ C2Mir::~C2Mir() { c2mir_finish(m_ctx); }
+ static void bind_runtime(Mir& mir) {
+ #define ASEA_BIND_MIR(name) MIR_load_external(mir, #name, std::bit_cast<void*>(&(name)))
+ 	ASEA_BIND_MIR(asea_call_script_function);
++	ASEA_BIND_MIR(asea_poll_suspend);
+ 	ASEA_BIND_MIR(asea_call_system_function);
+ 	ASEA_BIND_MIR(asea_call_object_method);
+ 	ASEA_BIND_MIR(asea_prepare_script_stack);
+@@ -856,6 +858,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+ 	}
+ 	const std::unordered_map<std::string, void*> builtins = {
+ 	    {"asea_call_script_function", std::bit_cast<void*>(&asea_call_script_function)},
++	    {"asea_poll_suspend", std::bit_cast<void*>(&asea_poll_suspend)},
+ 	    {"asea_call_system_function", std::bit_cast<void*>(&asea_call_system_function)},
+ 	    {"asea_call_object_method", std::bit_cast<void*>(&asea_call_object_method)},
+ 	    {"asea_prepare_script_stack", std::bit_cast<void*>(&asea_prepare_script_stack)},
+@@ -993,7 +996,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
  		std::size_t k = 0;
  		for (InsRef ins : get_bytecode(*install.fn)) {
  			if (ins.opcode() == asBC_JitEntry && k < install.entries.size()) {
@@ -125,7 +420,7 @@ index ffe8c94..af956ee 100644
  			}
  		}
  		m_ignore_unregister = install.fn;
-@@ -1110,10 +1111,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1110,10 +1113,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  		function_externs.clear();
  		std::vector<std::string> direct_callees;
  		// translation renumbers the JitEntry arguments of the live bytecode: put them back so the function still runs
@@ -138,7 +433,7 @@ index ffe8c94..af956ee 100644
  			}
  		}
  		auto c_name = generator.translate_function(module.GetName(), *fn, FnConfig{}, &module, &direct_callees);
-@@ -1125,7 +1126,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1125,7 +1128,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  			}
  		}
  		for (const auto& [slot, value] : jit_entry_args) {
@@ -147,7 +442,16 @@ index ffe8c94..af956ee 100644
  		}
  		const auto fingerprint = bytecode_fingerprint(*fn, m_config);
  		functions_manifest += c_name + "\tfunction\t" + fn->GetDeclaration(true, true, true) + '\t'
-@@ -1222,10 +1223,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
+@@ -1146,7 +1149,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+ 	}
+ 
+ 	std::vector<std::string> table_symbols = {
+-	    "asea_call_script_function", "asea_call_system_function", "asea_call_object_method",
++	    "asea_call_script_function", "asea_poll_suspend", "asea_call_system_function", "asea_call_object_method",
+ 	    "asea_prepare_script_stack", "asea_prepare_script_stack_and_vars", "asea_debug_message", "asea_debug_int",
+ 	    "asea_set_internal_exception", "asea_clean_args", "asea_cast", "asea_resolve_virtual_function", "asea_alloc",
+ 	    "asea_alloc_list", "asea_set_list_entry", "asea_list_element", "asea_free_list",
+@@ -1222,10 +1225,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
  	for (auto* fn : functions) {
  		const auto fn_config = m_lazy_functions.at(fn).fn_config.value_or(FnConfig{});
  		auto c_name = m_c_generator.translate_function(batch->pretty_name, *fn, fn_config, nullptr, &direct_callees);
@@ -160,7 +464,7 @@ index ffe8c94..af956ee 100644
  			}
  		}
  		batch->functions.push_back({batch.get(), fn, std::move(jit_entry_args), std::move(c_name)});
-@@ -1437,7 +1438,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
+@@ -1437,7 +1440,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
  		return;
  	}
  	for (auto [ptr, arg] : fn.jit_entry_args) {
@@ -169,7 +473,7 @@ index ffe8c94..af956ee 100644
  	}
  
  	m_ignore_unregister             = fn.script_function;
-@@ -1452,7 +1453,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
+@@ -1452,7 +1455,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
  	}
  	for (InsRef ins : get_bytecode(function)) {
  		if (ins.opcode() == asBC_JitEntry) {
@@ -178,3 +482,33 @@ index ffe8c94..af956ee 100644
  		}
  	}
  
+diff --git a/src/angelsea/detail/runtime.cpp b/src/angelsea/detail/runtime.cpp
+index 911bb09..ded2fc1 100644
+--- a/src/angelsea/detail/runtime.cpp
++++ b/src/angelsea/detail/runtime.cpp
+@@ -25,6 +25,14 @@ void asea_call_script_function(asSVMRegisters* vm_registers, asCScriptFunction&
+ 	asea_get_context(vm_registers).CallScriptFunction(&fn);
+ }
+ 
++int asea_poll_suspend(asSVMRegisters* vm_registers) {
++	asCContext& ctx = asea_get_context(vm_registers);
++	if (ctx.m_lineCallback) {
++		ctx.CallLineCallback();
++	}
++	return (ctx.m_status != asEXECUTION_ACTIVE || ctx.m_doSuspend) ? 1 : 0;
++}
++
+ int asea_call_system_function(asSVMRegisters* vm_registers, int fn) {
+ 	return CallSystemFunction(fn, &asea_get_context(vm_registers));
+ }
+@@ -36,8 +44,8 @@ void asea_call_object_method(asSVMRegisters* vm_registers, void* obj, int fn) {
+ // this is its own function so that we can legally make it inline and tag it as always_inline. otherwise, the compiler
+ // chooses not to inline asea_prepare_script_stack from the _and_vars variant, which in this case is wasteful and adds
+ // unnecessary stack overhead
+-[[gnu::always_inline]]
+-inline int asea_prepare_script_stack_common(
++ASEA_ALWAYS_INLINE
++int asea_prepare_script_stack_common(
+     asSVMRegisters*    vm_registers,
+     asCScriptFunction& fn,
+     asDWORD*           pc,

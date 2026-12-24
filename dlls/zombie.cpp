@@ -23,6 +23,7 @@
 #include	"cbase.h"
 #include	"monsters.h"
 #include	"schedule.h"
+#include	"as_reflect.h"
 
 
 //=========================================================
@@ -34,7 +35,7 @@
 
 #define ZOMBIE_FLINCH_DELAY			2		// at most one flinch every n secs
 
-class CZombie : public CBaseMonster
+class AS_ENTITY(monster_zombie, expose_all, hook_virtuals, replaceable) CZombie : public CBaseMonster
 {
 public:
 	void Spawn( void ); 

@@ -19,6 +19,8 @@
 
 #define	SF_SQUADMONSTER_LEADER	32
 
+#include "as_reflect.h"
+
 
 #define bits_NO_SLOT		0
 
@@ -53,7 +55,7 @@
 //=========================================================
 // CSquadMonster - for any monster that forms squads.
 //=========================================================
-class CSquadMonster : public CBaseMonster 
+class AS_CLASS(expose_all) CSquadMonster : public CBaseMonster 
 {
 public:
 	// squad leader info

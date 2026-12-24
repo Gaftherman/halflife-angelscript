@@ -16,10 +16,12 @@
 #ifndef BASEMONSTER_H
 #define BASEMONSTER_H
 
+#include "as_reflect.h"
+
 //
 // generic Monster
 //
-class CBaseMonster : public CBaseToggle
+class AS_CLASS(expose_all) CBaseMonster : public CBaseToggle
 {
 private:
 		int					m_afConditions;

@@ -28,6 +28,8 @@ CBaseEntity
 
 #define		MAX_PATH_SIZE	10 // max number of nodes available for a path.
 
+#include "as_reflect.h"
+
 // These are caps bits to indicate what an object's capabilities (currently used for save/restore and level transitions)
 #define		FCAP_CUSTOMSAVE				0x00000001
 #define		FCAP_ACROSS_TRANSITION		0x00000002		// should transfer between transitions
@@ -144,7 +146,7 @@ public:
 //
 // Base Entity.  All entity types derive from this
 //
-class CBaseEntity 
+class AS_CLASS(expose_all) CBaseEntity 
 {
 public:
 	// Constructor.  Set engine to use C/C++ callback functions
@@ -452,7 +454,7 @@ public:
 //
 // generic Delay entity.
 //
-class CBaseDelay : public CBaseEntity
+class AS_CLASS(expose_all) CBaseDelay : public CBaseEntity
 {
 public:
 	float		m_flDelay;
@@ -469,7 +471,7 @@ public:
 };
 
 
-class CBaseAnimating : public CBaseDelay
+class AS_CLASS(expose_all) CBaseAnimating : public CBaseDelay
 {
 public:
 	virtual int		Save( CSave &save );
@@ -512,7 +514,7 @@ public:
 //
 #define	SF_ITEM_USE_ONLY	256 //  ITEM_USE_ONLY = BUTTON_USE_ONLY = DOOR_USE_ONLY!!! 
 
-class CBaseToggle : public CBaseAnimating
+class AS_CLASS(expose_all) CBaseToggle : public CBaseAnimating
 {
 public:
 	void				KeyValue( KeyValueData *pkvd );

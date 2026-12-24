@@ -70,7 +70,7 @@ int ClientDefsStore::GetInt(const std::string& key, int fallback) const {
 
 bool ClientDefsStore::Has(const std::string& key) const {
     return m_map.strings.count(key) > 0 || m_map.floats.count(key) > 0 || m_map.ints.count(key) > 0 ||
-        m_global.strings.count(key) > 0 || m_global.floats.count(key) > 0 || m_global.ints.count(key) > 0;
+           m_global.strings.count(key) > 0 || m_global.floats.count(key) > 0 || m_global.ints.count(key) > 0;
 }
 
 void ClientDefsStore::ClearMapScoped() noexcept {
@@ -105,4 +105,4 @@ std::string ClientDefsStore::FormatSummary() const {
     return oss.str();
 }
 
-}
+} // namespace hl::scripting::client

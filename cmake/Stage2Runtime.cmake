@@ -1,15 +1,17 @@
 set(HL_RUNTIME_SOURCES
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptContextPool.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptDispatchRegistry.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptEntityRegistry.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptEntVars.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptHookRegistry.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptJitManager.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptMetadata.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptMetadataBinder.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptModuleManager.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptBindings.cpp"
-  "${CMAKE_SOURCE_DIR}/scripting/runtime/ScriptRuntime.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/core/HookTable.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/core/ScriptContextPool.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/core/ScriptJitManager.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/core/ScriptMetadata.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/core/ScriptModuleManager.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/EntityFactoryHook.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptBindings.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptDispatchRegistry.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptEntityRegistry.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptEntVars.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptHookRegistry.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptMetadataBinder.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptRuntime.cpp"
 )
 
 add_library(hl_script_runtime STATIC ${HL_RUNTIME_SOURCES})

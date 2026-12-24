@@ -268,3 +268,13 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
 - **HLDS deployment:** Copy both `hl_generated_base.as` and `hl_generated_extern.as` alongside `plugins.cfg` into `<mod>/scripts/`. `tools/package_mod.py` supports `--generated-scripts <dir>` to stage both files automatically.
 - **Additional CTest:** `HL_BUILD_CODEGEN_TESTS=ON` registers `stage5_metadata_api_tests` (linking `hl_script_runtime`), covering metadata parsing, `[Name]` fallback/collision rollback, free-function `[Override]` rejection, `[Priority]` chaining, `AccessMask` enforcement, `private` `CBaseMonster::m_afConditions`, `CZombie::m_flNextFlinch`, `gpGlobals.time`, and MIR JIT Modes `0/1/2`.
 - **Client runtime:** `client_runtime_tests` additionally covers `ClientIncludeCallback` fallback from `scripts/client/maps/` to `scripts/client/` and client `[Hook]`/`[Command]` metadata.
+
+## Stage 6A. Generic Clang Reflection, `scripting/core/` + `scripting/hl1/`, and JIT-003/004/005
+
+- **Annotation header:** `public/as_reflect.h` defines `AS_CLASS`, `AS_ENTITY`, `AS_METHOD`, `AS_FIELD`, `AS_ENUM`, `AS_STRUCT`, and `AS_IGNORE`, expanding to empty unless both `__clang__` and `HL_AS_CODEGEN_PARSE` are defined.
+- **Game-agnostic generator:** `cmake/AsCodegen.cmake` (included by `cmake/Stage3Codegen.cmake`) runs `tools/as_codegen/cli.py` against `codegen/hl1_types.json` and multi-TU `analysis_compile_commands.json` (`HL_REFLECTED_SOURCES`: `dlls/zombie.cpp`, `dlls/hgrunt.cpp`), emitting `10` classes, `113` fields, `27` virtual hooks, `cpp/as_hooks_gen.{h,cpp}`, O(1) `cpp/stage5_fields_gen.{h,cpp}`, and instrumented build-tree TUs. See [PORTING_TO_OTHER_GAMES.md](PORTING_TO_OTHER_GAMES.md).
+- **Updated patch:** `cmake/patches/angelscript-jit-hl1.patch` (SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a13e837800f9afe7f22b9de95967`) adds `JIT-003`, `JIT-004`, and `JIT-005`.
+- **Hygiene and formatting:** `.clang-format` covers first-party C++ only (never Valve sources). Run:
+  ```bash
+  python tools/check_code_hygiene.py --source-root . --require-clang-format
+  ```

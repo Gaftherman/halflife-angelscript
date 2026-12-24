@@ -15,6 +15,8 @@
 #ifndef WEAPONS_H
 #define WEAPONS_H
 
+#include "as_reflect.h"
+
 #include "effects.h"
 
 class CBasePlayer;
@@ -217,7 +219,7 @@ typedef struct
 } AmmoInfo;
 
 // Items that the player has in their inventory that they can use
-class CBasePlayerItem : public CBaseAnimating
+class AS_CLASS(expose_all) CBasePlayerItem : public CBaseAnimating
 {
 public:
 	virtual void SetObjectCollisionBox( void );
@@ -285,7 +287,7 @@ public:
 
 
 // inventory items that 
-class CBasePlayerWeapon : public CBasePlayerItem
+class AS_CLASS(expose_all) CBasePlayerWeapon : public CBasePlayerItem
 {
 public:
 	virtual int		Save( CSave &save );

@@ -1,4 +1,4 @@
-#include "scripting/runtime/IGoldSrcHost.h"
+#include "scripting/hl1/IGoldSrcHost.h"
 
 #include <cmath>
 #include <filesystem>
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "scripting/runtime/ScriptRuntime.h"
+#include "scripting/hl1/ScriptRuntime.h"
 
 using namespace hl::scripting;
 
@@ -63,19 +63,39 @@ public:
     }
 
     void LogInfo(const std::string& msg) noexcept override {
-        try { infoLogs.push_back(msg); } catch (...) {}
+        try {
+            infoLogs.push_back(msg);
+        } catch (...) {
+        }
     }
     void LogWarning(const std::string&) noexcept override {}
     void LogError(const std::string& msg) noexcept override {
-        try { errorLogs.push_back(msg); } catch (...) {}
+        try {
+            errorLogs.push_back(msg);
+        } catch (...) {
+        }
     }
-    std::string GetGameDir() const override { return m_gameDir; }
-    std::string GetMapName() const override { return mapName; }
-    float GetTime() const noexcept override { return 1.0f; }
-    int GetMaxEntities() const noexcept override { return static_cast<int>(m_ents.size()); }
-    bool IsRuntimeEnabled() const noexcept override { return enabled; }
-    int GetBudgetMs() const noexcept override { return budgetMs; }
-    std::uint64_t GetBudgetSteps() const noexcept override { return budgetSteps; }
+    std::string GetGameDir() const override {
+        return m_gameDir;
+    }
+    std::string GetMapName() const override {
+        return mapName;
+    }
+    float GetTime() const noexcept override {
+        return 1.0f;
+    }
+    int GetMaxEntities() const noexcept override {
+        return static_cast<int>(m_ents.size());
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return enabled;
+    }
+    int GetBudgetMs() const noexcept override {
+        return budgetMs;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return budgetSteps;
+    }
     bool IsEdictSlotLive(int idx) const noexcept override {
         return idx >= 0 && static_cast<std::size_t>(idx) < m_ents.size() && m_ents[static_cast<std::size_t>(idx)].live;
     }
@@ -85,19 +105,27 @@ public:
     std::string GetEntityClassname(int idx) const override {
         return IsEdictSlotLive(idx) ? m_ents[static_cast<std::size_t>(idx)].classname : "";
     }
-    std::string GetEntityTargetname(int) const override { return ""; }
-    Vec3Value GetEntityOrigin(int) const noexcept override { return Vec3Value{}; }
+    std::string GetEntityTargetname(int) const override {
+        return "";
+    }
+    Vec3Value GetEntityOrigin(int) const noexcept override {
+        return Vec3Value{};
+    }
     float GetEntityHealth(int idx) const noexcept override {
         return IsEdictSlotLive(idx) ? m_ents[static_cast<std::size_t>(idx)].health : 0.0f;
     }
     bool SetEntityHealth(int idx, float hp) noexcept override {
-        if (!IsEdictSlotLive(idx)) return false;
+        if (!IsEdictSlotLive(idx))
+            return false;
         m_ents[static_cast<std::size_t>(idx)].health = hp;
         return true;
     }
-    int CreateNamedEntity(const std::string& cls) override { return AllocEntity(cls); }
+    int CreateNamedEntity(const std::string& cls) override {
+        return AllocEntity(cls);
+    }
     bool RemoveEntity(int idx) noexcept override {
-        if (!IsEdictSlotLive(idx)) return false;
+        if (!IsEdictSlotLive(idx))
+            return false;
         FreeEntity(idx);
         return true;
     }
@@ -110,7 +138,9 @@ public:
         return -1;
     }
     void ClientPrint(int, const std::string&) noexcept override {}
-    std::string GetGeneratedScriptsDir() const override { return m_genScriptsDir; }
+    std::string GetGeneratedScriptsDir() const override {
+        return m_genScriptsDir;
+    }
     int GetEntityClassify(int idx) const noexcept override {
         return IsEdictSlotLive(idx) ? m_ents[static_cast<std::size_t>(idx)].classify : 0;
     }
@@ -123,10 +153,15 @@ public:
     int GetWeaponItemSlot(int idx) const noexcept override {
         return IsEdictSlotLive(idx) ? m_ents[static_cast<std::size_t>(idx)].itemSlot : 0;
     }
-    bool CanWeaponDeploy(int idx) const noexcept override { return IsEdictSlotLive(idx); }
-    bool IsWeaponUseable(int idx) const noexcept override { return IsEdictSlotLive(idx); }
+    bool CanWeaponDeploy(int idx) const noexcept override {
+        return IsEdictSlotLive(idx);
+    }
+    bool IsWeaponUseable(int idx) const noexcept override {
+        return IsEdictSlotLive(idx);
+    }
     int ApplyEntityTakeDamage(int idx, float dmg, int bits) override {
-        if (!IsEdictSlotLive(idx)) return 0;
+        if (!IsEdictSlotLive(idx))
+            return 0;
         ++nativeTakeDamageCalls;
         m_ents[static_cast<std::size_t>(idx)].health -= dmg;
         if (onNativeTakeDamage) {
@@ -170,7 +205,8 @@ int FireDamage(ScriptRuntime& rt, Stage3MockHost& host, int zIdx, float dmg, int
     OrigBridge bridge{&host, zIdx};
     OrigBridge* prev = g_origBridge;
     g_origBridge = &bridge;
-    const int rc = rt.DispatchZombieTakeDamage(zIdx, 0, 0, dmg, bits, NativeZombieTakeDamage, &bridge, nullptr, nullptr);
+    const int rc =
+        rt.DispatchZombieTakeDamage(zIdx, 0, 0, dmg, bits, NativeZombieTakeDamage, &bridge, nullptr, nullptr);
     g_origBridge = prev;
     return rc;
 }
@@ -185,7 +221,8 @@ bool RunSuite(const std::string& fixtureDir, const std::string& genDir) {
     ScriptRuntime rt;
     rt.AttachHost(host);
     std::string err;
-    if (!Require(rt.EnsureInitialized(err), "Stage3 runtime initialized")) return false;
+    if (!Require(rt.EnsureInitialized(err), "Stage3 runtime initialized"))
+        return false;
     rt.OnWorldSpawnBegin();
 
     const int zIdx = host.AllocEntity("monster_zombie", 100.0f);
@@ -194,16 +231,21 @@ bool RunSuite(const std::string& fixtureDir, const std::string& genDir) {
     const EntityHandle wHandle = rt.MakeEntityHandle(wIdx);
 
     if (!Require(rt.GetEntityRegistry().GetClassCount() == 2, "3A two [Entity] classes registered via metadata")) {
-        for (const auto& e : host.errorLogs) std::cerr << "  host_err: " << e << "\n";
+        for (const auto& e : host.errorLogs)
+            std::cerr << "  host_err: " << e << "\n";
         return false;
     }
-    if (!Require(rt.GetDispatchRegistry().Exists("stage3_zombie_pilot::TakeDamage"), "3B named class override registered")) return false;
+    if (!Require(rt.GetDispatchRegistry().Exists("stage3_zombie_pilot::TakeDamage"),
+                 "3B named class override registered"))
+        return false;
 
     asIScriptObject* zObj = rt.CreateEntityInstance("pilot_zombie", zHandle);
     asIScriptObject* wObj = rt.CreateEntityInstance("pilot_weapon", wHandle);
-    if (!Require(zObj != nullptr && wObj != nullptr, "3A created script entity instances without adapters")) return false;
+    if (!Require(zObj != nullptr && wObj != nullptr, "3A created script entity instances without adapters"))
+        return false;
 
-    if (!Require(rt.ApplyEntityKeyValue(zHandle, "damage_scale", "999", err), "3A KeyValue clamped within [0, 500]")) return false;
+    if (!Require(rt.ApplyEntityKeyValue(zHandle, "damage_scale", "999", err), "3A KeyValue clamped within [0, 500]"))
+        return false;
     int scalePropIdx = -1;
     for (asUINT i = 0; i < zObj->GetObjectType()->GetPropertyCount(); ++i) {
         const char* pn = nullptr;
@@ -214,103 +256,141 @@ bool RunSuite(const std::string& fixtureDir, const std::string& genDir) {
         }
     }
     const int clampedVal = scalePropIdx >= 0 ? *static_cast<int*>(zObj->GetAddressOfProperty(scalePropIdx)) : -1;
-    if (!Require(clampedVal == 500, "3A [range [0, 500]] clamped 999 to 500")) return false;
+    if (!Require(clampedVal == 500, "3A [range [0, 500]] clamped 999 to 500"))
+        return false;
     zObj->Release();
     wObj->Release();
 
     rt.OnEntityRestoreBegin(zIdx);
-    if (!Require(!rt.IsHandleValid(zHandle), "3D restore invalidated old EHANDLE")) return false;
-    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 1, "3D restore cleared zombie instance leaving weapon instance")) return false;
-    if (!Require(rt.GetDispatchRegistry().HasOverride("CZombie::TakeDamage"), "3D class override remains active after restore")) return false;
+    if (!Require(!rt.IsHandleValid(zHandle), "3D restore invalidated old EHANDLE"))
+        return false;
+    if (!Require(rt.GetEntityRegistry().GetInstanceCount() == 1,
+                 "3D restore cleared zombie instance leaving weapon instance"))
+        return false;
+    if (!Require(rt.GetDispatchRegistry().HasOverride("CZombie::TakeDamage"),
+                 "3D class override remains active after restore"))
+        return false;
 
     const int z2 = host.AllocEntity("monster_zombie", 100.0f);
     host.nativeTakeDamageCalls = 0;
     rt.GetDispatchRegistry().ResetStats();
 
-    if (!Require(SetMode(rt, "s3_mode_omit"), "3B set mode omit")) return false;
+    if (!Require(SetMode(rt, "s3_mode_omit"), "3B set mode omit"))
+        return false;
     int rc = FireDamage(rt, host, z2, 10.0f);
-    if (!Require(rc == 0 && host.nativeTakeDamageCalls == 0, "3B omit skips original cleanly")) return false;
+    if (!Require(rc == 0 && host.nativeTakeDamageCalls == 0, "3B omit skips original cleanly"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_normal"), "3B set mode normal")) return false;
+    if (!Require(SetMode(rt, "s3_mode_normal"), "3B set mode normal"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     rc = FireDamage(rt, host, z2, 15.0f);
-    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 85.0f) < 0.01f, "3B normal CZombie::TakeDamage applied damage once")) return false;
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 85.0f) < 0.01f,
+                 "3B normal CZombie::TakeDamage applied damage once"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_dup"), "3B set mode duplicate")) return false;
+    if (!Require(SetMode(rt, "s3_mode_dup"), "3B set mode duplicate"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto dupBefore = rt.GetDispatchRegistry().GetStats();
     rc = FireDamage(rt, host, z2, 10.0f);
     const auto dupAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 90.0f) < 0.01f &&
-        (dupAfter.duplicateOrigBlocked - dupBefore.duplicateOrigBlocked) == 1, "3B duplicate CZombie::TakeDamage blocked")) return false;
+                     (dupAfter.duplicateOrigBlocked - dupBefore.duplicateOrigBlocked) == 1,
+                 "3B duplicate CZombie::TakeDamage blocked"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_reentry"), "3B set mode reentry")) return false;
+    if (!Require(SetMode(rt, "s3_mode_reentry"), "3B set mode reentry"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto reBefore = rt.GetDispatchRegistry().GetStats();
-    host.onNativeTakeDamage = [&](int idx, float dmg, int bits) {
-        FireDamage(rt, host, idx, dmg, bits);
-    };
+    host.onNativeTakeDamage = [&](int idx, float dmg, int bits) { FireDamage(rt, host, idx, dmg, bits); };
     rc = FireDamage(rt, host, z2, 12.0f);
     host.onNativeTakeDamage = nullptr;
     const auto reAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 88.0f) < 0.01f &&
-        (reAfter.reentryBlocked - reBefore.reentryBlocked) == 1, "3B same-event reentry blocked")) return false;
+                     (reAfter.reentryBlocked - reBefore.reentryBlocked) == 1,
+                 "3B same-event reentry blocked"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_exc_before"), "3B set mode exc_before")) return false;
+    if (!Require(SetMode(rt, "s3_mode_exc_before"), "3B set mode exc_before"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto ebBefore = rt.GetDispatchRegistry().GetStats();
     rc = FireDamage(rt, host, z2, 11.0f);
     const auto ebAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 89.0f) < 0.01f &&
-        (ebAfter.fallbackCalls - ebBefore.fallbackCalls) == 1, "3B exception before original triggers fallback once")) return false;
+                     (ebAfter.fallbackCalls - ebBefore.fallbackCalls) == 1,
+                 "3B exception before original triggers fallback once"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_exc_after"), "3B set mode exc_after")) return false;
+    if (!Require(SetMode(rt, "s3_mode_exc_after"), "3B set mode exc_after"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto eaBefore = rt.GetDispatchRegistry().GetStats();
     rc = FireDamage(rt, host, z2, 14.0f);
     const auto eaAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 86.0f) < 0.01f &&
-        (eaAfter.fallbackCalls - eaBefore.fallbackCalls) == 0, "3B exception after original keeps result without double damage")) return false;
+                     (eaAfter.fallbackCalls - eaBefore.fallbackCalls) == 0,
+                 "3B exception after original keeps result without double damage"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_timeout_before"), "3B set mode timeout_before")) return false;
+    if (!Require(SetMode(rt, "s3_mode_timeout_before"), "3B set mode timeout_before"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto tbBefore = rt.GetDispatchRegistry().GetStats();
     rc = FireDamage(rt, host, z2, 9.0f);
     const auto tbAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 91.0f) < 0.01f &&
-        (tbAfter.timeouts - tbBefore.timeouts) == 1 && (tbAfter.fallbackCalls - tbBefore.fallbackCalls) == 1, "3B timeout before original triggers fallback")) return false;
+                     (tbAfter.timeouts - tbBefore.timeouts) == 1 &&
+                     (tbAfter.fallbackCalls - tbBefore.fallbackCalls) == 1,
+                 "3B timeout before original triggers fallback"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_timeout_after"), "3B set mode timeout_after")) return false;
+    if (!Require(SetMode(rt, "s3_mode_timeout_after"), "3B set mode timeout_after"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto taBefore = rt.GetDispatchRegistry().GetStats();
     rc = FireDamage(rt, host, z2, 8.0f);
     const auto taAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 92.0f) < 0.01f &&
-        (taAfter.timeouts - taBefore.timeouts) == 1 && (taAfter.fallbackCalls - taBefore.fallbackCalls) == 0, "3B timeout after original keeps result")) return false;
+                     (taAfter.timeouts - taBefore.timeouts) == 1 &&
+                     (taAfter.fallbackCalls - taBefore.fallbackCalls) == 0,
+                 "3B timeout after original keeps result"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_base_monster"), "3B set mode CBaseMonster::TakeDamage")) return false;
+    if (!Require(SetMode(rt, "s3_mode_base_monster"), "3B set mode CBaseMonster::TakeDamage"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     rc = FireDamage(rt, host, z2, 13.0f);
-    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 87.0f) < 0.01f, "3B CBaseMonster::TakeDamage called base cleanly")) return false;
+    if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 87.0f) < 0.01f,
+                 "3B CBaseMonster::TakeDamage called base cleanly"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_base_exc_after"), "3B set mode base exc_after")) return false;
+    if (!Require(SetMode(rt, "s3_mode_base_exc_after"), "3B set mode base exc_after"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     const auto baBefore = rt.GetDispatchRegistry().GetStats();
     rc = FireDamage(rt, host, z2, 16.0f);
     const auto baAfter = rt.GetDispatchRegistry().GetStats();
     if (!Require(rc == 7 && std::fabs(host.GetEntityHealth(z2) - 84.0f) < 0.01f &&
-        (baAfter.fallbackCalls - baBefore.fallbackCalls) == 0, "3B CBaseMonster::TakeDamage marks frame completed")) return false;
+                     (baAfter.fallbackCalls - baBefore.fallbackCalls) == 0,
+                 "3B CBaseMonster::TakeDamage marks frame completed"))
+        return false;
 
-    if (!Require(SetMode(rt, "s3_mode_self_unload"), "3B set mode self_unload")) return false;
+    if (!Require(SetMode(rt, "s3_mode_self_unload"), "3B set mode self_unload"))
+        return false;
     host.SetEntityHealth(z2, 100.0f);
     rc = FireDamage(rt, host, z2, 10.0f);
-    if (!Require(rc == 7 && !rt.GetDispatchRegistry().HasOverride("CZombie::TakeDamage"), "3B deferred self-unload completed safely")) return false;
+    if (!Require(rc == 7 && !rt.GetDispatchRegistry().HasOverride("CZombie::TakeDamage"),
+                 "3B deferred self-unload completed safely"))
+        return false;
 
     const int remaining = rt.Shutdown();
     return Require(remaining == 0, "Stage3 shutdown remaining_refs == 0");
 }
 
-}
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
