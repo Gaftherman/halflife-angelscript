@@ -65,6 +65,9 @@ public:
                                                   asITypeInfo* overrideType, asIScriptFunction* factory,
                                                   EntityHandle handle);
 
+    asIScriptObject* FindOverrideReceiverByEdict(int edictIndex, std::uint64_t moduleId,
+                                                 asITypeInfo* overrideType) const noexcept;
+
     bool ApplyKeyValue(ScriptRuntime& runtime, EntityHandle handle, const std::string& key, const std::string& value,
                        std::string& outError);
 
@@ -86,10 +89,14 @@ private:
     const EntityClassEntry* FindActiveClass(const std::string& classname) const noexcept;
     void ReleaseRecord(ScriptEntityInstance& rec) noexcept;
     void CompactClasses() noexcept;
+    void RebuildEdictIndex() noexcept;
+    void RecordEdictIndex(int edictIndex, std::size_t instanceIdx);
 
+    static constexpr std::size_t kInvalidInstanceIdx = static_cast<std::size_t>(-1);
     std::vector<EntityClassEntry> m_classes;
     std::vector<PendingEntityClasses> m_staging;
     std::vector<ScriptEntityInstance> m_instances;
+    std::vector<std::size_t> m_edictToInstance;
     std::uint64_t m_nextInstanceId = 1;
 };
 

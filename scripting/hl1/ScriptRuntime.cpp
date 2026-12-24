@@ -65,7 +65,8 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
         m_host->LogWarning("[hl_as][jit] " + jitErr);
     }
 
-    m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit, &m_entityReplacements);
+    m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit, &m_entityReplacements,
+                     &m_schedules);
     if (!m_modules.LoadBaseModule(outError)) {
         m_host->LogError("[hl_as] Failed to load __hl_base: " + outError);
         m_pool.DetachCallbacks();
@@ -92,6 +93,7 @@ int ScriptRuntime::Shutdown() noexcept {
 
     try {
         m_entityReplacements.ClearAll();
+        m_schedules.ClearAll();
         m_entities.ClearAll();
         m_dispatch.ClearAll();
         m_modules.UnloadAll();
@@ -584,6 +586,10 @@ ScriptEntityRegistry& ScriptRuntime::GetEntityRegistry() noexcept {
 EntityFactoryHook& ScriptRuntime::GetEntityReplacements() noexcept {
     return m_entityReplacements;
 }
+
+ScriptScheduleRegistry& ScriptRuntime::GetScheduleRegistry() noexcept {
+    return m_schedules;
+}
 ScriptJitManager& ScriptRuntime::GetJitManager() noexcept {
     return m_jit;
 }
@@ -604,6 +610,10 @@ const ScriptEntityRegistry& ScriptRuntime::GetEntityRegistry() const noexcept {
 }
 const EntityFactoryHook& ScriptRuntime::GetEntityReplacements() const noexcept {
     return m_entityReplacements;
+}
+
+const ScriptScheduleRegistry& ScriptRuntime::GetScheduleRegistry() const noexcept {
+    return m_schedules;
 }
 const ScriptJitManager& ScriptRuntime::GetJitManager() const noexcept {
     return m_jit;

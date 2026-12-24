@@ -77,10 +77,19 @@ Implemented on `codex/hl1-stage5-native-api` from Stage 4 published SHA `6073f53
 4. **Privilege separation via `AccessMask`:** Public API is registered under `kAccessUser = 0x1` and `__hl_native::*` under `kAccessInternal = 0x2`. Internal module `__hl_base` compiles `hl_generated_base.as` once with `kAccessUser | kAccessInternal`; user modules compile with `kAccessUser` and `hl_generated_extern.as`.
 5. **Unified metadata engine:** `ScriptMetadata` and `ScriptMetadataBinder` parse `[Name]`, `[Override]`, `[Priority]`, `[Entity]`, `[factory func = ...]`, `[KeyValue]`, `[range [min, max]]`, `[Hook]`, `[Command]`, `[ServerOnly]`, `[ClientAllowed]`, and `[Save]`. Client runtime also binds `[Hook]` and `[Command]` metadata and checks file existence before accepting `fromDir` in `ClientIncludeCallback`.
 
-## Stage 6A. Generic Clang AST Reflection, O(1) Dispatch, JIT-003/004, and Standardization (In Progress)
+## Stage 6A. Generic Clang AST Reflection, O(1) Dispatch, JIT-003/004/005, and Standardization (Finished)
+
+Published and verified on `exp/angelscript-hl1` at `c2591e7346fbd6b9098cf9c41564bb67daee8741` (5/5 workflows green: `51648770957`, `51648770887`, `51648770877`, `51648770968`, `51648771000`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage6a-evidence/publish/RELEASE.md`).
 
 1. Replace entity-specific Python hardcoding with `public/as_reflect.h` (`[[clang::annotate]]` macros guarded by `__clang__` and `HL_AS_CODEGEN_PARSE`) and game-agnostic `tools/as_codegen/` driven by `codegen/hl1_types.json`.
 2. Annotate `CBaseEntity..CSquadMonster`, `CBasePlayerItem`, `CBasePlayerWeapon`, `CZombie`, and `CHGrunt` with minimal single-line class macros; emit O(1) function-pointer field tables, flat `HookTable` active flags, and `[ReplaceEntity]` factory wrapping (`CScriptedMonster`).
 3. Reorganize `scripting/runtime/` into game-agnostic `scripting/core/` and GoldSrc-specific `scripting/hl1/`, add `.clang-format`, `tools/check_code_hygiene.py`, and [PORTING_TO_OTHER_GAMES.md](PORTING_TO_OTHER_GAMES.md).
-4. Add `JIT-003` (`backedge_suspend_poll` fixing `PERF-001`) and `JIT-004` (`AbiMask::LINUX_GCC_X86` + MSVC attribute guards) in `cmake/patches/angelscript-jit-hl1.patch`, and fix `hl_as_aot_compiler --expect-reject` method counting.
-5. Stage 6B (following 6A publication) completes GoldSrc AI/Schedule/Util bindings and implements a 1:1 `monster_human_grunt` entity in AngelScript.
+4. Add `JIT-003` (`backedge_suspend_poll` fixing `PERF-001`), `JIT-004` (`AbiMask::LINUX_GCC_X86` + MSVC attribute guards), and `JIT-005` (module-wide AOT forward-declaration deduplication) in `cmake/patches/angelscript-jit-hl1.patch`, and fix `hl_as_aot_compiler --expect-reject` method counting.
+
+## Stage 6B. GoldSrc AI/Engine API, `JIT-006`, and 1:1 `monster_human_grunt.as` (In Progress)
+
+1. Generalize `tools/as_codegen/` (`emit_as.py`, `emit_cpp.py`, `instrument_tu.py`, `ast_scanner.py`) and `ScriptDispatchRegistry` beyond `CZombie::TakeDamage` (`m_cachedChains` keyed by `targetHookId`), adding AST enum extraction (`Activity`, `SCHEDULE_TYPE`, `SHARED_TASKS`, `MONSTERSTATE`, `USE_TYPE`) merged with `codegen/hl1_constants.as` (exact GoldSrc bitmasks) and read-only `FieldInfo.is_const` getters.
+2. Add `ScriptScheduleRegistry` (portable `ScriptTask`/`ScriptSchedule` with staging, rollback, and unload notifications), 26-slot cached-vtable `ReplacedEntityVTable`/`CScriptedMonster` with `ScopedVirtualBit` reentry mask and pooled `entvars_t`, and O(1) `ScriptEntityRegistry` edict-to-instance lookup.
+3. Add `scripting/hl1/ScriptAiBindings.{h,cpp}` exposing `Task`, `TraceResult`, `MonsterEvent`, `SoundInfo`, `Engine::*`, `AI::*`, and `__hl_native::*` (using ABI-safe `&out` parameters on `Engine::TraceLine`, `Engine::TraceHull`, `AI::GetBestSound`, and `__hl_native::Monster_GetCurrentTask` for Win32, Linux x86, and Linux x64 SysV compatibility).
+4. Add `JIT-006` (`2a846c8`, patch SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4c7c8348b87a3492049c0f6bd66`) with weighted `budgetSteps` polling and non-leaf function-entry call polling.
+5. Implement faithful opt-in 1:1 `mod/half-life-angelscript/scripts/entities/monster_human_grunt.as` (all 21 custom schedules, 3 custom tasks, anim events, weapons/bodygroups, squad radio, chest ricochet, headshot `TraceAttack`, grenades, sounds; commented in `plugins.cfg`), validated by `stage6b_hgrunt_tests`, AOT compilation (`loaded=343`, `fallbacks=0`), and live HLDS `c1a3a` runs.

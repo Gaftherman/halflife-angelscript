@@ -2,14 +2,95 @@
 
 namespace hl::scripting {
 
+namespace {
+
+struct SlotDecl {
+    EntityVirtualSlot slot;
+    const char* decl;
+};
+
+constexpr SlotDecl kVirtualSlotDecls[] = {
+    {EntityVirtualSlot::Spawn, "void Spawn()"},
+    {EntityVirtualSlot::Precache, "void Precache()"},
+    {EntityVirtualSlot::KeyValue, "void KeyValue(const string &in, const string &in)"},
+    {EntityVirtualSlot::SetYawSpeed, "void SetYawSpeed()"},
+    {EntityVirtualSlot::Classify, "int Classify()"},
+    {EntityVirtualSlot::ISoundMask, "int ISoundMask()"},
+    {EntityVirtualSlot::IRelationship, "int IRelationship(const EHANDLE &in)"},
+    {EntityVirtualSlot::GetGunPosition, "Vector GetGunPosition()"},
+    {EntityVirtualSlot::HandleAnimEvent, "void HandleAnimEvent(const MonsterEvent &in)"},
+    {EntityVirtualSlot::FCanCheckAttacks, "bool FCanCheckAttacks()"},
+    {EntityVirtualSlot::CheckMeleeAttack1, "bool CheckMeleeAttack1(float, float)"},
+    {EntityVirtualSlot::CheckRangeAttack1, "bool CheckRangeAttack1(float, float)"},
+    {EntityVirtualSlot::CheckRangeAttack2, "bool CheckRangeAttack2(float, float)"},
+    {EntityVirtualSlot::CheckAmmo, "void CheckAmmo()"},
+    {EntityVirtualSlot::SetActivity, "void SetActivity(int)"},
+    {EntityVirtualSlot::StartTask, "void StartTask(const Task &in)"},
+    {EntityVirtualSlot::RunTask, "void RunTask(const Task &in)"},
+    {EntityVirtualSlot::DeathSound, "void DeathSound()"},
+    {EntityVirtualSlot::PainSound, "void PainSound()"},
+    {EntityVirtualSlot::IdleSound, "void IdleSound()"},
+    {EntityVirtualSlot::PrescheduleThink, "void PrescheduleThink()"},
+    {EntityVirtualSlot::GibMonster, "void GibMonster()"},
+    {EntityVirtualSlot::GetSchedule, "int GetSchedule()"},
+    {EntityVirtualSlot::GetScheduleOfType, "int GetScheduleOfType(int)"},
+    {EntityVirtualSlot::TraceAttack, "void TraceAttack(entvars_t@, float, const Vector &in, TraceResult &in, int)"},
+    {EntityVirtualSlot::TakeDamage, "int TakeDamage(entvars_t@, entvars_t@, float, int)"},
+};
+
+} // namespace
+
+void ReplacedEntityVTable::RetainAll() noexcept {
+    for (asIScriptFunction* fn : methods) {
+        if (fn != nullptr) {
+            fn->AddRef();
+        }
+    }
+}
+
+void ReplacedEntityVTable::ReleaseAll() noexcept {
+    for (asIScriptFunction*& fn : methods) {
+        if (fn != nullptr) {
+            fn->Release();
+            fn = nullptr;
+        }
+    }
+}
+
+void EntityFactoryHook::ResolveVTable(asITypeInfo& type, ReplacedEntityVTable& outVTable) noexcept {
+    outVTable.ReleaseAll();
+    const asITypeInfo* baseType = type.GetBaseType();
+    for (const SlotDecl& sd : kVirtualSlotDecls) {
+        asIScriptFunction* fn = type.GetMethodByDecl(sd.decl, false);
+        if (fn == nullptr) {
+            fn = type.GetMethodByDecl(sd.decl, true);
+            if (fn != nullptr && baseType != nullptr && fn->GetObjectType() == baseType) {
+                fn = nullptr;
+            }
+        }
+        // Only treat methods declared on the derived script hierarchy as overrides.
+        if (fn != nullptr && baseType != nullptr && fn->GetObjectType() != &type) {
+            const asITypeInfo* owner = fn->GetObjectType();
+            if (owner != nullptr && owner->GetModule() != type.GetModule()) {
+                fn = nullptr;
+            }
+        }
+        outVTable.methods[static_cast<std::size_t>(sd.slot)] = fn;
+    }
+}
+
 void EntityFactoryHook::Retain(EntityReplacementEntry& e) noexcept {
-    if (e.scriptType != nullptr)
+    if (e.scriptType != nullptr) {
         e.scriptType->AddRef();
-    if (e.factory != nullptr)
+    }
+    if (e.factory != nullptr) {
         e.factory->AddRef();
+    }
+    e.vtable.RetainAll();
 }
 
 void EntityFactoryHook::Release(EntityReplacementEntry& e) noexcept {
+    e.vtable.ReleaseAll();
     if (e.factory != nullptr) {
         e.factory->Release();
         e.factory = nullptr;
@@ -22,6 +103,7 @@ void EntityFactoryHook::Release(EntityReplacementEntry& e) noexcept {
 
 void PendingEntityReplacements::Clear() noexcept {
     for (EntityReplacementEntry& e : entries) {
+        e.vtable.ReleaseAll();
         if (e.factory != nullptr) {
             e.factory->Release();
             e.factory = nullptr;
@@ -114,6 +196,7 @@ bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoadi
     entry.baseClassname = baseClassname;
     entry.scriptType = scriptType;
     entry.factory = factory;
+    ResolveVTable(*scriptType, entry.vtable);
     Retain(entry);
 
     if (isLoading) {
@@ -174,12 +257,19 @@ void EntityFactoryHook::ClearAll() noexcept {
     m_activeCount.store(0, std::memory_order_release);
 }
 
-const EntityReplacementEntry* EntityFactoryHook::Find(const std::string& mapClassname) const noexcept {
-    if (m_activeCount.load(std::memory_order_relaxed) == 0u) {
+const EntityReplacementEntry* EntityFactoryHook::Find(std::string_view mapClassname) const noexcept {
+    if (m_activeCount.load(std::memory_order_relaxed) == 0u || mapClassname.empty()) {
         return nullptr;
     }
     auto it = m_active.find(mapClassname);
     return it != m_active.end() ? &it->second : nullptr;
+}
+
+const EntityReplacementEntry* EntityFactoryHook::Find(const char* mapClassname) const noexcept {
+    if (mapClassname == nullptr || mapClassname[0] == '\0') {
+        return nullptr;
+    }
+    return Find(std::string_view(mapClassname));
 }
 
 } // namespace hl::scripting

@@ -123,6 +123,7 @@ public:
     void DiscardModuleBounded(const std::string& moduleName);
 
     static std::string FormatExceptionDiagnostic(asIScriptContext& ctx);
+    static void JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept;
 
 private:
     struct FrameGuard;
@@ -136,6 +137,7 @@ private:
     void ReturnRawContext(asIScriptContext* ctx, bool forceDestroy) noexcept;
     void EnsureBudgetForActiveContext(asIScriptContext* ctx, bool isInternal) noexcept;
     void OnLineCallback(asIScriptContext* ctx) noexcept;
+    void OnJitPollSteps(asIScriptContext* ctx, asDWORD steps) noexcept;
 
     asIScriptEngine* m_engine = nullptr;
     IGoldSrcHost* m_host = nullptr;

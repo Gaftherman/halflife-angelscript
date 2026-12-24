@@ -114,8 +114,17 @@ def main() -> int:
     if not args.output_dir:
         raise SystemExit("ERROR: --output-dir is required unless --preflight-only is set")
 
+    constants_file = str(types_config.get("constants_file", "")).strip()
+    constants_text = ""
+    constants_path = None
+    if constants_file:
+        constants_path = (source_root / constants_file).resolve()
+        if not constants_path.is_file():
+            raise SystemExit(f"ERROR: Configured constants_file not found: {constants_path}")
+        constants_text = constants_path.read_text(encoding="utf-8")
+
     out_dir = Path(args.output_dir).resolve()
-    as_base, as_extern = emit_angelscript(scan, types_config, all_fields, field_ids)
+    as_base, as_extern = emit_angelscript(scan, types_config, all_fields, field_ids, constants_text)
     fields_h, fields_cpp, tu_footers = emit_fields_cpp(scan, types_config, all_fields, field_ids)
     hooks_h, hooks_cpp, dispatch_h, dispatch_cpp = emit_hooks_cpp(scan, types_config, config_sha, args.target_abi)
 
@@ -184,6 +193,14 @@ def main() -> int:
             "calling_convention": pilot_entry.get("calling_convention", ""),
         },
         "hooks": hook_meta,
+        "enums": [
+            {
+                "name": e.name,
+                "source_file": e.source_file,
+                "count": len(e.values),
+            }
+            for e in sorted(scan.enums.values(), key=lambda x: x.name)
+        ],
         "fields": [
             {
                 "id": f.field_id,
@@ -192,6 +209,7 @@ def main() -> int:
                 "access": f.access,
                 "as_type": f.mapped.as_type,
                 "source_kind": f.source_kind,
+                "is_const": f.is_const,
             }
             for f in all_fields
         ],
@@ -204,6 +222,8 @@ def main() -> int:
         dep_path = Path(args.depfile).resolve()
         dep_targets = " ".join(p.as_posix().replace(" ", "\\ ") for p in outputs)
         deps = [types_path.as_posix()] + [(source_root / r).as_posix() for r in scan.transitive_deps]
+        if constants_path is not None:
+            deps.append(constants_path.as_posix())
         dep_str = " ".join(d.replace(" ", "\\ ") for d in sorted(set(deps)))
         write_if_changed(dep_path, f"{dep_targets}: {dep_str}\n")
 

@@ -8,12 +8,19 @@
 
 namespace hl::scripting {
 
+namespace {
+thread_local ScriptContextPool* g_tlsActivePool = nullptr;
+}
+
 struct ScriptContextPool::FrameGuard {
     ScriptContextPool* pool = nullptr;
+    ScriptContextPool* prevPool = nullptr;
     bool ownsBudget = false;
     std::uint64_t savedModuleId = 0;
 
-    FrameGuard(ScriptContextPool* p, std::uint64_t moduleId, bool isLoading) noexcept : pool(p) {
+    FrameGuard(ScriptContextPool* p, std::uint64_t moduleId, bool isLoading) noexcept
+        : pool(p), prevPool(g_tlsActivePool) {
+        g_tlsActivePool = p;
         if (pool->m_activeBudget == nullptr) {
             ownsBudget = true;
             ActiveBudgetState& b = pool->m_ownedBudget;
@@ -42,6 +49,7 @@ struct ScriptContextPool::FrameGuard {
         if (ownsBudget) {
             pool->m_activeBudget = nullptr;
         }
+        g_tlsActivePool = prevPool;
     }
 };
 
@@ -594,6 +602,41 @@ void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext* ctx, bool
         m_internalOwnsBudget = true;
     }
     ctx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL);
+}
+
+void ScriptContextPool::JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept {
+    if (ctx == nullptr) {
+        return;
+    }
+    if (ScriptContextPool* pool = g_tlsActivePool) {
+        pool->OnJitPollSteps(ctx, steps);
+    }
+}
+
+void ScriptContextPool::OnJitPollSteps(asIScriptContext* ctx, asDWORD steps) noexcept {
+    ActiveBudgetState* b = m_activeBudget;
+    if (b == nullptr) {
+        return;
+    }
+    if (b->timedOut) {
+        ctx->Abort();
+        return;
+    }
+    const std::uint64_t weight = steps > 0u ? static_cast<std::uint64_t>(steps) : 1u;
+    b->stepsUsed += weight;
+    if (b->stepsRemaining <= weight) {
+        b->stepsRemaining = 0;
+        b->timedOut = true;
+        b->stepLimitExceeded = true;
+        ctx->Abort();
+        return;
+    }
+    b->stepsRemaining -= weight;
+    if (std::chrono::steady_clock::now() >= b->deadline) {
+        b->timedOut = true;
+        b->deadlineExceeded = true;
+        ctx->Abort();
+    }
 }
 
 void ScriptContextPool::OnLineCallback(asIScriptContext* ctx) noexcept {

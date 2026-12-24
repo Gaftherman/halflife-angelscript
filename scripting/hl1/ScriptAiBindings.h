@@ -1,0 +1,38 @@
+#pragma once
+
+#include <string>
+
+#include <angelscript.h>
+
+#include "scripting/hl1/EntityHandle.h"
+#include "scripting/hl1/IGoldSrcHost.h"
+
+namespace hl::scripting {
+
+struct ScriptTraceResult {
+    bool fAllSolid = false;
+    bool fStartSolid = false;
+    bool fInOpen = false;
+    bool fInWater = false;
+    float flFraction = 1.0f;
+    Vec3Value vecEndPos;
+    Vec3Value vecPlaneNormal;
+    EntityHandle pHit;
+    int iHitgroup = 0;
+};
+
+struct ScriptMonsterEvent {
+    int eventId = 0;
+    std::string options;
+};
+
+struct ScriptSoundInfo {
+    bool valid = false;
+    Vec3Value origin;
+    int type = 0;
+    int volume = 0;
+};
+
+int RegisterAiBindings(asIScriptEngine& engine, std::string& outError);
+
+} // namespace hl::scripting

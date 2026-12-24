@@ -555,6 +555,7 @@ int RegisterGoldSrcTypes(asIScriptEngine& engine, ScriptRuntime& runtime, std::s
     HL_EV_FLT("dmgtime", DmgTime)
     HL_EV_FLT("speed", Speed)
     HL_EV_FLT("maxspeed", MaxSpeed)
+    HL_EV_FLT("yaw_speed", YawSpeed)
     HL_EV_FLT("gravity", Gravity)
     HL_EV_FLT("friction", Friction)
     HL_EV_FLT("nextthink", NextThink)

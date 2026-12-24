@@ -20,7 +20,8 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 2 evidence root | `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage2-evidence/publish/RELEASE.md` |
 | Stage 3 published SHA | `7c5d5cd7fe257aa32e200cac6491d0328b2463c1` (4/4 workflows, 11/11 CI jobs green; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/publish/RELEASE.md`) |
 | Stage 5 published SHA | `72cf89ad5aa00cf6690bf67b7d0c9447bbabc90d` (5/5 workflows green; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage5-evidence/publish/RELEASE.md`) |
-| Stage 6A working branch | `codex/hl1-stage6a-generic-codegen-jit` (from `72cf89ad5aa00cf6690bf67b7d0c9447bbabc90d`) |
+| Stage 6A published SHA | `c2591e7346fbd6b9098cf9c41564bb67daee8741` (5/5 workflows green: `51648770957`, `51648770887`, `51648770877`, `51648770968`, `51648771000`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage6a-evidence/publish/RELEASE.md`) |
+| Stage 6B working branch | `codex/hl1-stage6b-hgrunt-1to1` (from `c2591e7346fbd6b9098cf9c41564bb67daee8741`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
 
@@ -61,7 +62,8 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 3 | **Finished, published, and verified** | Published at `7c5d5cd7fe257aa32e200cac6491d0328b2463c1`; 4/4 workflows / 11/11 CI jobs green (`51476876988`, `51476876998`, `51476876990`, `51476877158`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/publish/RELEASE.md`. |
 | 4 | **Finished, published, and verified** | Published at `6073f533fd6ad59f08d0ea262692aed906af9310`; 5/5 workflows / 14/14 CI jobs green (`51504945232`, `51504945175`, `51504945186`, `51504945241`, `51504945329`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage4-evidence/publish/RELEASE.md`. |
 | 5 | **Finished, published, and verified** | Published at `72cf89ad5aa00cf6690bf67b7d0c9447bbabc90d`; 5/5 workflows green; evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage5-evidence/publish/RELEASE.md`. |
-| 6A | **In progress (review fixes + independent verification pending)** | Generic `[[clang::annotate]]` reflection (`public/as_reflect.h`, `tools/as_codegen/`, `codegen/hl1_types.json`), `scripting/core/` + `scripting/hl1/` layout, O(1) `HookTable`, `[ReplaceEntity]`, `angelscript-jit` `JIT-003`/`JIT-004`/`JIT-005` (`5b67214a...`), `.clang-format` + hygiene gate. |
+| 6A | **Finished, published, and verified** | Published at `c2591e7346fbd6b9098cf9c41564bb67daee8741`; 5/5 workflows green (`51648770957`, `51648770887`, `51648770877`, `51648770968`, `51648771000`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage6a-evidence/publish/RELEASE.md`. |
+| 6B | **In progress (pre-commit verification + review pending)** | Generalized codegen/dispatch, `ScriptScheduleRegistry`, 26-slot cached-vtable `CScriptedMonster`, GoldSrc AI/Engine/Squad API (`&out` ABI fix for `Task`/`TraceResult`/`SoundInfo`), `JIT-006` (`2a846c8`, patch `2b439a9a...`), opt-in 1:1 `monster_human_grunt.as` (21 schedules), `stage6b_hgrunt_tests`. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
 
@@ -164,10 +166,15 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
   - Linux x64 sanitizers (`stage4-linux-x64-jit-sanitizers` RelWithDebInfo, `-DHL_BUILD_CODEGEN_TESTS=ON`): `10/10` CTests (`142.17s`), **0** ASan/LSan/UBSan findings.
   - Cross-platform determinism: `hl_generated_base.as` (`33d0662d5d993f7c1b52f643145681988dbc61ce9fb3503b48492c3bb439240c`), `hl_generated_extern.as` (`4e8f27b841f46bccc6f90a9c04debe81b5c274b3acb72f27aabacccd8ca8e0c1`), `field_count=96`.
 
-## Stage 6A Candidate (In Progress)
+## Stage 6A Published (`c2591e7346fbd6b9098cf9c41564bb67daee8741`)
 
 - **Scope:** Generic `[[clang::annotate(...)]]` reflection (`public/as_reflect.h`, `tools/as_codegen/`, `codegen/hl1_types.json`), `scripting/core/` + `scripting/hl1/` reorganization, O(1) `HookTable` + immutable sorted override chain, `[ReplaceEntity]` + `CScriptedMonster`, `angelscript-jit` `JIT-003`/`JIT-004`/`JIT-005` (`cmake/patches/angelscript-jit-hl1.patch`, SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a13e837800f9afe7f22b9de95967`), `.clang-format` + `tools/check_code_hygiene.py`.
-- **Stage 6B follow-ups recorded from review:** Generalize `emit_cpp.py` hardcoded HL1 `#include` list, `CBaseMonster` base helper, and `TakeDamage` signature when adding non-`TakeDamage` engine dispatch hooks; generalize `ScriptDispatchRegistry::RebuildSortedChain` beyond `CZombie::TakeDamage`; reject `const` non-bitfield fields in `TypeMapper::map_field_cursor`; consider function-entry suspend polling and exact step-budget scaling in `angelscript-jit` (see [JIT_ISSUES.md](JIT_ISSUES.md)).
+- **Published:** 5/5 workflows green (`51648770957`, `51648770887`, `51648770877`, `51648770968`, `51648771000`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage6a-evidence/publish/RELEASE.md`.
+
+## Stage 6B Candidate (In Progress)
+
+- **Scope:** Generalized `tools/as_codegen/` (`enums=5` + `codegen/hl1_constants.as`, `is_const` getters, generalized `dispatch_overrides` + `m_cachedChains`), `ScriptScheduleRegistry`, 26-slot cached-vtable `ReplacedEntityVTable`/`CScriptedMonster`, O(1) `ScriptEntityRegistry` edict map, `ScriptAiBindings` (with ABI-safe `&out` parameters for `Task`/`TraceResult`/`SoundInfo`), `JIT-006` (`2a846c8`, patch SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4c7c8348b87a3492049c0f6bd66`), opt-in 1:1 `mod/half-life-angelscript/scripts/entities/monster_human_grunt.as` (21 schedules), `stage6b_hgrunt_tests`, and `AotIncludeCallback` in `tools/hl_as_aot_compiler.cpp`.
+- **Fixes noted:** Fixed legacy `bits_COND_SEE_ENEMY` (`1<<1 -> 1<<4`) and `bits_COND_ENEMY_DEAD` (`1<<15 -> 1<<20`) in `ScriptBindings.cpp`, `ResolveMonster` for `FInViewCone` in `dlls/script_bridge.cpp`, and `&out` signatures in `ScriptAiBindings.cpp` to resolve Linux x64 SysV mixed int+float POD return-by-value rejection.
 
 ## Candidate Record Template
 

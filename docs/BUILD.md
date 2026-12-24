@@ -278,3 +278,11 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
   ```bash
   python tools/check_code_hygiene.py --source-root . --require-clang-format
   ```
+
+## Stage 6B. AI/Engine API, `ScriptScheduleRegistry`, `JIT-006`, and `monster_human_grunt.as`
+
+- **Codegen inputs & AST enums:** `cmake/AsCodegen.cmake` adds `codegen/hl1_constants.as`, `dlls/activity.h`, `dlls/schedule.h`, and `dlls/monsters.h` to `_hl_codegen_deps`. `tools/as_codegen/` emits `5` reflected enums (`Activity`, `SCHEDULE_TYPE`, `SHARED_TASKS`, `MONSTERSTATE`, `USE_TYPE`) merged with GoldSrc `#define` constants into both `hl_generated_base.as` and `hl_generated_extern.as`.
+- **Updated JIT patch (`JIT-006`):** `cmake/patches/angelscript-jit-hl1.patch` (SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4c7c8348b87a3492049c0f6bd66`) adds `asea_set_poll_steps_callback` and non-leaf function-entry call polling.
+- **Cross-ABI `&out` rule:** Mixed int+float POD structs (`Task`, `TraceResult`, `SoundInfo`) are populated via `&out` parameters in `Engine::TraceLine`, `Engine::TraceHull`, `AI::GetBestSound`, and `__hl_native::Monster_GetCurrentTask` (while `CBaseMonster::GetCurrentTask()` wraps the native `&out` call to return `Task` cleanly) so Linux x64 SysV, Win32, and Linux x86 native conventions and AOT compilation agree without unsupported-layout warnings.
+- **Opt-in `monster_human_grunt.as` & AOT path:** Lives at `mod/half-life-angelscript/scripts/entities/monster_human_grunt.as` (commented in `plugins.cfg`). `ScriptModuleManager` loads compiled AOT binaries from `<scriptsRoot>/aot/<logicalName>.aot.{dll,so}` (with `.externs`). Pass `--gen-dir <build>/generated/scripts` to `hl_as_aot_compiler` when compiling scripts that `#include "hl_generated_extern.as"`.
+- **Additional CTest:** `cmake/AsCodegen.cmake` registers `stage6b_hgrunt_tests` (Win32/Linux x86 `10/10`, Linux x64 strict sanitizers `13/13`).

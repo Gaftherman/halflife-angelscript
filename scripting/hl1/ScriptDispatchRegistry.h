@@ -101,6 +101,8 @@ public:
     std::size_t GetPooledEntVarsCount() const noexcept {
         return m_evPool.size();
     }
+    ScriptEntVars* AcquireEntVars(ScriptRuntime* runtime, EntityHandle handle);
+    void RecycleEntVars(ScriptEntVars* ev) noexcept;
 
     int DispatchZombieTakeDamage(ScriptRuntime& runtime, int edictIndex, EntityHandle selfHandle,
                                  EntityHandle inflictorHandle, EntityHandle attackerHandle, float damage,
@@ -122,8 +124,6 @@ private:
     void RebuildNameIndex() noexcept;
     void RebuildSortedChain() noexcept;
     void Compact() noexcept;
-    ScriptEntVars* AcquireEntVars(ScriptRuntime* runtime, EntityHandle handle);
-    void RecycleEntVars(ScriptEntVars* ev) noexcept;
     DispatchFrameState* FindActiveFrame(int edictIndex) noexcept;
     static void RetainEntry(DispatchOverrideEntry& e) noexcept;
     static void ReleaseEntry(DispatchOverrideEntry& e) noexcept;
@@ -132,7 +132,7 @@ private:
     int InvokeRawOriginal(DispatchFrameState& frame, float damage, int bitsDamageType);
 
     std::vector<DispatchOverrideEntry> m_overrides;
-    std::shared_ptr<const std::vector<DispatchOverrideEntry>> m_cachedChain;
+    std::unordered_map<std::string, std::shared_ptr<const std::vector<DispatchOverrideEntry>>> m_cachedChains;
     std::unordered_map<std::string, std::size_t> m_nameIndex;
     std::unordered_map<std::string, int> m_hookSlotIds;
     std::vector<PendingDispatchOverride> m_staging;

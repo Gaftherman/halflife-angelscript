@@ -15,6 +15,7 @@
 #include "scripting/hl1/ScriptEntVars.h"
 #include "scripting/hl1/ScriptEntityRegistry.h"
 #include "scripting/hl1/ScriptHookRegistry.h"
+#include "scripting/hl1/ScriptScheduleRegistry.h"
 
 namespace hl::scripting {
 
@@ -101,6 +102,7 @@ public:
     ScriptDispatchRegistry& GetDispatchRegistry() noexcept;
     ScriptEntityRegistry& GetEntityRegistry() noexcept;
     EntityFactoryHook& GetEntityReplacements() noexcept;
+    ScriptScheduleRegistry& GetScheduleRegistry() noexcept;
     ScriptJitManager& GetJitManager() noexcept;
     const ScriptContextPool& GetContextPool() const noexcept;
     const ScriptHookRegistry& GetHookRegistry() const noexcept;
@@ -108,6 +110,7 @@ public:
     const ScriptDispatchRegistry& GetDispatchRegistry() const noexcept;
     const ScriptEntityRegistry& GetEntityRegistry() const noexcept;
     const EntityFactoryHook& GetEntityReplacements() const noexcept;
+    const ScriptScheduleRegistry& GetScheduleRegistry() const noexcept;
     const ScriptJitManager& GetJitManager() const noexcept;
 
 private:
@@ -130,6 +133,7 @@ private:
     ScriptDispatchRegistry m_dispatch;
     ScriptEntityRegistry m_entities;
     EntityFactoryHook m_entityReplacements;
+    ScriptScheduleRegistry m_schedules;
     ScriptGlobalVars m_globalVars;
     ScriptJitManager m_jit;
     ScriptModuleManager m_modules;

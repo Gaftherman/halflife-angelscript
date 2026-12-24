@@ -33,6 +33,7 @@ def emit_angelscript(
     types_config: Dict,
     all_fields: List[FieldInfo],
     field_ids: Dict[str, int],
+    constants_text: str = "",
 ) -> Tuple[str, str]:
     ordered = _order_classes(scan.classes, types_config.get("class_id_order", []))
     class_id_map = {c.name: i for i, c in enumerate(ordered)}
@@ -47,6 +48,24 @@ def emit_angelscript(
 
     base_lines: List[str] = []
     extern_lines: List[str] = []
+
+    const_lines: List[str] = []
+    seen_consts = set()
+    for ename in sorted(scan.enums.keys()):
+        einfo = scan.enums[ename]
+        for cname_val, val in einfo.values:
+            if cname_val in seen_consts:
+                continue
+            seen_consts.add(cname_val)
+            const_lines.append(f"const int {cname_val} = {val};")
+    if constants_text.strip():
+        for line in constants_text.replace("\r\n", "\n").splitlines():
+            const_lines.append(line)
+    if const_lines:
+        base_lines.extend(const_lines)
+        base_lines.append("")
+        extern_lines.extend(const_lines)
+        extern_lines.append("")
 
     for cinfo in ordered:
         cname = cinfo.name
@@ -116,7 +135,8 @@ def emit_angelscript(
             get_fn, set_fn = _field_native_expr(f.mapped.cpp_kind, fid)
             param_sig = f"const {atype} &in v" if atype in ("string", "Vector", "EHANDLE") else f"{atype} v"
             base_lines.append(f"    {atype} get_{f.name}() const property {{ return {get_fn}; }}")
-            base_lines.append(f"    void set_{f.name}({param_sig}) property {{ {set_fn}; }}")
+            if not f.is_const:
+                base_lines.append(f"    void set_{f.name}({param_sig}) property {{ {set_fn}; }}")
 
         base_lines.append("}")
         base_lines.append("")

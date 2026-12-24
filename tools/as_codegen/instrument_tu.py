@@ -55,38 +55,33 @@ def instrument_tu_source(
             hid = hook_id_map[hm.hook_id]
             bridge_fn = ov["bridge_function"]
             arg_list = _param_names(hm)
+            p_decl = _param_decl(hm)
+            ret_stmt = "" if ret_raw == "void" else "return "
+            orig_sig_params = f"void *self, {p_decl}" if p_decl else "void *self"
+            bridge_args = f"edictIdx, {arg_list}, " if arg_list else "edictIdx, "
             footer_blocks.append(
                 f"""
-extern "C" int {bridge_fn}(
+extern "C" {ret_raw} {bridge_fn}(
     int edictIndex,
-    entvars_t *pevInflictor,
-    entvars_t *pevAttacker,
-    float flDamage,
-    int bitsDamageType,
-    int (*origFn)(void *self, entvars_t *pevInflictor, entvars_t *pevAttacker, float flDamage, int bitsDamageType),
+    {p_decl + "," if p_decl else ""}
+    {ret_raw} (*origFn)({orig_sig_params}),
     void *self);
 
-static int __hl_as_tramp_{hm.hook_id}(
-    void *self,
-    entvars_t *pevInflictor,
-    entvars_t *pevAttacker,
-    float flDamage,
-    int bitsDamageType)
+static {ret_raw} __hl_as_tramp_{hm.hook_id}(
+    {orig_sig_params})
 {{
-    return static_cast<{cname} *>(self)->{orig_name}(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+    {ret_stmt}static_cast<{cname} *>(self)->{orig_name}({arg_list});
 }}
 
-int {cname}::{hm.name}({_param_decl(hm)})
+{ret_raw} {cname}::{hm.name}({p_decl}){const_q}
 {{
     if (!HL_AS_LIKELY(HL_Script_IsHookActive({hid}) == 0)) {{
         int edictIdx = (pev != NULL) ? ENTINDEX(ENT(pev)) : -1;
-        return {bridge_fn}(
-            edictIdx,
-            {arg_list},
-            __hl_as_tramp_{hm.hook_id},
+        {ret_stmt}{bridge_fn}(
+            {bridge_args}__hl_as_tramp_{hm.hook_id},
             this);
     }}
-    return {orig_name}({arg_list});
+    {ret_stmt}{orig_name}({arg_list});
 }}
 """
             )
@@ -166,9 +161,12 @@ int {cname}::{hm.name}({_param_decl(hm)})
                 if not ov:
                     continue
                 orig_name = ov["original_symbol_suffix"]
+                ret_raw = hm.return_type.cpp_type if hm.return_type.cpp_kind != "Enum" else hm.canonical_return
+                const_q = " const" if hm.is_const else ""
+                ret_stmt = "" if ret_raw == "void" else "return "
                 arg_list = _param_names(hm)
                 footer_parts.append(
-                    f"int {cinfo.name}::{hm.name}({_param_decl(hm)}) {{ return {orig_name}({arg_list}); }}"
+                    f"{ret_raw} {cinfo.name}::{hm.name}({_param_decl(hm)}){const_q} {{ {ret_stmt}{orig_name}({arg_list}); }}"
                 )
         footer_parts.append("#endif\n")
         return header_prelude + buf.decode("utf-8", errors="surrogateescape") + "\n".join(footer_parts)

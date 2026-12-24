@@ -1,4 +1,5 @@
 #include "scripting/hl1/ScriptBindings.h"
+#include "scripting/hl1/ScriptAiBindings.h"
 
 #include <cmath>
 #include <cstring>
@@ -638,10 +639,10 @@ int RegisterConstants(asIScriptEngine& engine, std::string& outError) {
         {"DONT_BLEED", -1},
         {"BLOOD_COLOR_RED", 247},
         {"BLOOD_COLOR_YELLOW", 195},
-        {"bits_COND_SEE_ENEMY", 1 << 1},
+        {"bits_COND_SEE_ENEMY", 1 << 4},
         {"bits_COND_LIGHT_DAMAGE", 1 << 8},
         {"bits_COND_HEAVY_DAMAGE", 1 << 9},
-        {"bits_COND_ENEMY_DEAD", 1 << 15},
+        {"bits_COND_ENEMY_DEAD", 1 << 20},
     };
     static int s_values[sizeof(kConstants) / sizeof(kConstants[0])];
     for (std::size_t i = 0; i < sizeof(kConstants) / sizeof(kConstants[0]); ++i) {
@@ -666,6 +667,10 @@ int RegisterRuntimeBindings(asIScriptEngine& engine, ScriptRuntime& runtime, std
         return rc;
 
     rc = RegisterConstants(engine, outError);
+    if (rc < 0)
+        return rc;
+
+    rc = RegisterAiBindings(engine, outError);
     if (rc < 0)
         return rc;
 

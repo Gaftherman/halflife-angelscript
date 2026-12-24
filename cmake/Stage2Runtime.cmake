@@ -5,6 +5,8 @@ set(HL_RUNTIME_SOURCES
   "${CMAKE_SOURCE_DIR}/scripting/core/ScriptMetadata.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/core/ScriptModuleManager.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/EntityFactoryHook.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptScheduleRegistry.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptAiBindings.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptBindings.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptDispatchRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptEntityRegistry.cpp"

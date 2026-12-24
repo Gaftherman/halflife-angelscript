@@ -8,7 +8,13 @@
 #ifdef HL_ENABLE_JIT
 #include <angelsea.hpp>
 #include <scriptarray/scriptarray.h>
+
+extern "C" {
+using asea_poll_steps_cb = void (*)(asIScriptContext* ctx, asDWORD steps);
+void asea_set_poll_steps_callback(asea_poll_steps_cb cb);
+}
 #endif
+#include "scripting/core/ScriptContextPool.h"
 
 namespace hl::scripting {
 
@@ -228,6 +234,10 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         m_jitHandle = nullptr;
         outError = "SetJITCompiler failed with code " + std::to_string(rc);
         return false;
+    }
+
+    if (options.backedgeSuspendPoll && !options.ignoreSuspend) {
+        asea_set_poll_steps_callback(&ScriptContextPool::JitPollStepsTrampoline);
     }
 
     m_engine = &engine;

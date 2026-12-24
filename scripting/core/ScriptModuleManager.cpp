@@ -14,6 +14,7 @@
 #include "scripting/hl1/ScriptDispatchRegistry.h"
 #include "scripting/hl1/ScriptEntityRegistry.h"
 #include "scripting/hl1/ScriptMetadataBinder.h"
+#include "scripting/hl1/ScriptScheduleRegistry.h"
 
 namespace hl::scripting {
 
@@ -94,7 +95,7 @@ bool IsWithinRoot(const std::filesystem::path& root, const std::filesystem::path
 bool ScriptModuleManager::Attach(asIScriptEngine& engine, IGoldSrcHost& host, ScriptContextPool& pool,
                                  ScriptHookRegistry& registry, ScriptDispatchRegistry* dispatchRegistry,
                                  ScriptEntityRegistry* entityRegistry, ScriptJitManager* jitManager,
-                                 EntityFactoryHook* entityReplacements) {
+                                 EntityFactoryHook* entityReplacements, ScriptScheduleRegistry* schedules) {
     m_engine = &engine;
     m_host = &host;
     m_pool = &pool;
@@ -103,6 +104,7 @@ bool ScriptModuleManager::Attach(asIScriptEngine& engine, IGoldSrcHost& host, Sc
     m_entities = entityRegistry;
     m_jit = jitManager;
     m_entityReplacements = entityReplacements;
+    m_schedules = schedules;
     return true;
 }
 
@@ -314,6 +316,9 @@ bool ScriptModuleManager::RequestUnloadById(std::uint64_t moduleId) {
     if (m_entityReplacements != nullptr) {
         m_entityReplacements->RemoveModule(moduleId);
     }
+    if (m_schedules != nullptr) {
+        m_schedules->RemoveModule(moduleId);
+    }
 
     if (rec->activeInvocations > 0 || (m_pool != nullptr && m_pool->GetDepth() > 0) ||
         (m_dispatch != nullptr && m_dispatch->GetDispatchDepth() > 0)) {
@@ -521,6 +526,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
     if (m_entityReplacements != nullptr) {
         m_entityReplacements->BeginStaging(moduleId, replaceModuleId);
     }
+    if (m_schedules != nullptr) {
+        m_schedules->BeginStaging(moduleId, replaceModuleId);
+    }
 
     auto failAndRollback = [&](const std::string& reason) {
         outError = reason;
@@ -533,6 +541,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
         }
         if (m_entityReplacements != nullptr) {
             m_entityReplacements->AbortStaging(moduleId);
+        }
+        if (m_schedules != nullptr) {
+            m_schedules->AbortStaging(moduleId);
         }
         if (ModuleRecord* r = FindById(moduleId)) {
             r->state = ModuleState::Unloading;
@@ -643,6 +654,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
     if (m_entityReplacements != nullptr) {
         m_entityReplacements->CommitStaging(moduleId, replaceModuleId);
     }
+    if (m_schedules != nullptr) {
+        m_schedules->CommitStaging(moduleId, replaceModuleId);
+    }
     if (ModuleRecord* r = FindById(moduleId)) {
         r->state = ModuleState::Active;
     }
@@ -673,6 +687,9 @@ void ScriptModuleManager::FinalizeUnload(std::uint64_t moduleId) {
     }
     if (m_entityReplacements != nullptr) {
         m_entityReplacements->RemoveModule(moduleId);
+    }
+    if (m_schedules != nullptr) {
+        m_schedules->RemoveModule(moduleId);
     }
     rec->asModule = nullptr;
     if (m_pool != nullptr) {

@@ -244,9 +244,28 @@ asIScriptObject* ScriptEntityRegistry::CreateEntityInstance(ScriptRuntime& runti
     rec.scriptObj = created;
     rec.isOverrideReceiver = false;
     m_instances.push_back(rec);
+    RecordEdictIndex(handle.edictIndex, m_instances.size() - 1);
     created->AddRef();
     runtime.GetModuleManager().FlushPendingUnloads();
     return created;
+}
+
+asIScriptObject* ScriptEntityRegistry::FindOverrideReceiverByEdict(int edictIndex, std::uint64_t moduleId,
+                                                                   asITypeInfo* overrideType) const noexcept {
+    if (edictIndex < 0 || static_cast<std::size_t>(edictIndex) >= m_edictToInstance.size()) {
+        return nullptr;
+    }
+    const std::size_t idx = m_edictToInstance[static_cast<std::size_t>(edictIndex)];
+    if (idx == kInvalidInstanceIdx || idx >= m_instances.size()) {
+        return nullptr;
+    }
+    const ScriptEntityInstance& rec = m_instances[idx];
+    if (rec.isOverrideReceiver && rec.moduleId == moduleId && rec.typeInfo == overrideType &&
+        rec.scriptObj != nullptr) {
+        rec.scriptObj->AddRef();
+        return rec.scriptObj;
+    }
+    return nullptr;
 }
 
 asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntime& runtime, std::uint64_t moduleId,
@@ -254,6 +273,10 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
                                                                     asIScriptFunction* factory, EntityHandle handle) {
     if (overrideType == nullptr || factory == nullptr || !runtime.IsHandleValid(handle)) {
         return nullptr;
+    }
+
+    if (asIScriptObject* cached = FindOverrideReceiverByEdict(handle.edictIndex, moduleId, overrideType)) {
+        return cached;
     }
 
     for (const ScriptEntityInstance& rec : m_instances) {
@@ -298,6 +321,7 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
     rec.scriptObj = created;
     rec.isOverrideReceiver = true;
     m_instances.push_back(rec);
+    RecordEdictIndex(handle.edictIndex, m_instances.size() - 1);
     created->AddRef();
     return created;
 }
@@ -438,6 +462,7 @@ void ScriptEntityRegistry::InvalidateEdict(int edictIndex) noexcept {
     for (ScriptEntityInstance& rec : doomed) {
         ReleaseRecord(rec);
     }
+    RebuildEdictIndex();
 }
 
 void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
@@ -461,6 +486,7 @@ void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
         }
     }
     CompactClasses();
+    RebuildEdictIndex();
     for (ScriptEntityInstance& rec : doomed) {
         ReleaseRecord(rec);
     }
@@ -469,6 +495,7 @@ void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
 void ScriptEntityRegistry::ClearInstances() noexcept {
     std::vector<ScriptEntityInstance> doomed;
     doomed.swap(m_instances);
+    std::fill(m_edictToInstance.begin(), m_edictToInstance.end(), kInvalidInstanceIdx);
     for (ScriptEntityInstance& rec : doomed) {
         ReleaseRecord(rec);
     }
@@ -546,6 +573,30 @@ void ScriptEntityRegistry::ReleaseRecord(ScriptEntityInstance& rec) noexcept {
     if (rec.typeInfo != nullptr) {
         rec.typeInfo->Release();
         rec.typeInfo = nullptr;
+    }
+}
+
+void ScriptEntityRegistry::RecordEdictIndex(int edictIndex, std::size_t instanceIdx) {
+    if (edictIndex < 0) {
+        return;
+    }
+    const auto idx = static_cast<std::size_t>(edictIndex);
+    if (idx >= m_edictToInstance.size()) {
+        m_edictToInstance.resize(idx + 1, kInvalidInstanceIdx);
+    }
+    m_edictToInstance[idx] = instanceIdx;
+}
+
+void ScriptEntityRegistry::RebuildEdictIndex() noexcept {
+    std::fill(m_edictToInstance.begin(), m_edictToInstance.end(), kInvalidInstanceIdx);
+    for (std::size_t i = 0; i < m_instances.size(); ++i) {
+        const ScriptEntityInstance& rec = m_instances[i];
+        if (rec.isOverrideReceiver && rec.handle.edictIndex >= 0) {
+            const auto ei = static_cast<std::size_t>(rec.handle.edictIndex);
+            if (ei < m_edictToInstance.size()) {
+                m_edictToInstance[ei] = i;
+            }
+        }
     }
 }
 

@@ -11,6 +11,35 @@ struct Vec3Value {
     float z = 0.0f;
 };
 
+struct TaskValue {
+    int iTask = 0;
+    float flData = 0.0f;
+};
+
+struct TraceResultValue {
+    bool fAllSolid = false;
+    bool fStartSolid = false;
+    bool fInOpen = false;
+    bool fInWater = false;
+    float flFraction = 1.0f;
+    Vec3Value vecEndPos;
+    Vec3Value vecPlaneNormal;
+    int hitEdictIndex = -1;
+    int iHitgroup = 0;
+};
+
+struct MonsterEventValue {
+    int eventId = 0;
+    std::string options;
+};
+
+struct SoundInfoValue {
+    bool valid = false;
+    Vec3Value origin;
+    int type = 0;
+    int volume = 0;
+};
+
 enum class BaseClassId : int {
     CBaseEntity = 0,
     CBaseDelay = 1,
@@ -68,6 +97,7 @@ enum class EntVarsFieldId : int {
     DmgTime,
     Speed,
     MaxSpeed,
+    YawSpeed,
     Gravity,
     Friction,
     NextThink,
@@ -300,6 +330,207 @@ public:
     virtual bool IsEntityOfClass(int index, BaseClassId) const noexcept {
         return IsEdictSlotLive(index);
     }
+
+    virtual int PrecacheModel(const std::string&) {
+        return 0;
+    }
+    virtual int PrecacheSound(const std::string&) {
+        return 0;
+    }
+    virtual void SetEntityModel(int, const std::string&) {}
+    virtual void SetEntitySize(int, const Vec3Value&, const Vec3Value&) {}
+    virtual void SetEntityOrigin(int, const Vec3Value&) {}
+    virtual void EmitSound(int, int, const std::string&, float, float, int = 0, int = 100) {}
+    virtual void PlaySentence(int, const std::string&, float, float, int = 0, int = 100) {}
+    virtual void InsertSound(int, const Vec3Value&, int, float) {}
+    virtual int RandomLong(int low, int high) noexcept {
+        return low <= high ? low : high;
+    }
+    virtual float RandomFloat(float low, float) noexcept {
+        return low;
+    }
+    virtual void MakeVectors(const Vec3Value&) noexcept {}
+    virtual void MakeAimVectors(const Vec3Value&) noexcept {}
+    virtual float VecToYaw(const Vec3Value&) const noexcept {
+        return 0.0f;
+    }
+    virtual Vec3Value VectorAngles(const Vec3Value&) const noexcept {
+        return Vec3Value{};
+    }
+    virtual TraceResultValue TraceLine(const Vec3Value&, const Vec3Value&, int, int) const noexcept {
+        return TraceResultValue{};
+    }
+    virtual TraceResultValue TraceHull(const Vec3Value&, const Vec3Value&, int, int, int) const noexcept {
+        return TraceResultValue{};
+    }
+    virtual Vec3Value VecCheckThrow(int, const Vec3Value&, const Vec3Value&, float, float) const noexcept {
+        return Vec3Value{};
+    }
+    virtual Vec3Value VecCheckToss(int, const Vec3Value&, const Vec3Value&, float) const noexcept {
+        return Vec3Value{};
+    }
+    virtual int DropToFloor(int) noexcept {
+        return 0;
+    }
+    virtual int DropItem(int, const std::string&, const Vec3Value&, const Vec3Value&) {
+        return -1;
+    }
+    virtual void BloodDrips(const Vec3Value&, const Vec3Value&, int, int) noexcept {}
+    virtual void Ricochet(const Vec3Value&, float) noexcept {}
+    virtual void EjectBrass(const Vec3Value&, const Vec3Value&, float, int, int) noexcept {}
+    virtual void ClearMultiDamage() noexcept {}
+    virtual void ApplyMultiDamage(int, int) noexcept {}
+    virtual int ShootTimedGrenade(int, const Vec3Value&, const Vec3Value&, float) {
+        return -1;
+    }
+    virtual int ShootContactGrenade(int, const Vec3Value&, const Vec3Value&) {
+        return -1;
+    }
+    virtual float GetSkillFloat(const std::string&) const noexcept {
+        return 0.0f;
+    }
+    virtual SoundInfoValue GetBestSound(int) const noexcept {
+        return SoundInfoValue{};
+    }
+
+    virtual void EntityFireBullets(int, std::uint32_t, const Vec3Value&, const Vec3Value&, const Vec3Value&, float, int,
+                                   int, int, int) {}
+    virtual Vec3Value EntityCenter(int index) const noexcept {
+        return GetEntityOrigin(index);
+    }
+    virtual Vec3Value EntityEyePosition(int index) const noexcept {
+        return GetEntityOrigin(index);
+    }
+    virtual bool EntityFVisibleVec(int, const Vec3Value&) const noexcept {
+        return false;
+    }
+    virtual bool EntityFInViewConeVec(int, const Vec3Value&) const noexcept {
+        return false;
+    }
+
+    virtual void AnimSetBodygroup(int, int, int) noexcept {}
+    virtual int AnimGetBodygroup(int, int) const noexcept {
+        return 0;
+    }
+    virtual void AnimGetAttachment(int, int, Vec3Value& origin, Vec3Value& angles) const noexcept {
+        origin = Vec3Value{};
+        angles = Vec3Value{};
+    }
+    virtual int AnimLookupActivity(int, int) noexcept {
+        return -1;
+    }
+    virtual void AnimResetSequenceInfo(int) noexcept {}
+    virtual float AnimSetBoneController(int, int, float) noexcept {
+        return 0.0f;
+    }
+
+    virtual void MonsterInit(int) {}
+    virtual void MonsterInitDead(int) {}
+    virtual bool MonsterHasConditions(int, int) const noexcept {
+        return false;
+    }
+    virtual void MonsterSetConditions(int, int) noexcept {}
+    virtual void MonsterClearConditions(int, int) noexcept {}
+    virtual bool MonsterHasMemory(int, int) const noexcept {
+        return false;
+    }
+    virtual void MonsterRemember(int, int) noexcept {}
+    virtual void MonsterForget(int, int) noexcept {}
+    virtual void MonsterTaskComplete(int) noexcept {}
+    virtual void MonsterTaskFail(int) noexcept {}
+    virtual void MonsterChangeSchedule(int, int) {}
+    virtual int MonsterGetIdealState(int) const noexcept {
+        return 0;
+    }
+    virtual void MonsterSetIdealState(int, int) noexcept {}
+    virtual bool MonsterMovementIsComplete(int) const noexcept {
+        return true;
+    }
+    virtual void MonsterRouteClear(int) noexcept {}
+    virtual bool MonsterFRouteClear(int) const noexcept {
+        return true;
+    }
+    virtual void MonsterMakeIdealYaw(int, const Vec3Value&) noexcept {}
+    virtual float MonsterChangeYaw(int, int) noexcept {
+        return 0.0f;
+    }
+    virtual bool MonsterFacingIdeal(int) const noexcept {
+        return false;
+    }
+    virtual void MonsterSpawnBlood(int, const Vec3Value&, int, float) noexcept {}
+    virtual TaskValue MonsterGetCurrentTask(int) const noexcept {
+        return TaskValue{};
+    }
+    virtual bool MonsterHasEnemy(int) const noexcept {
+        return false;
+    }
+    virtual int MonsterGetEnemy(int) const noexcept {
+        return -1;
+    }
+    virtual Vec3Value MonsterGetEnemyLKP(int) const noexcept {
+        return Vec3Value{};
+    }
+    virtual void MonsterSetEnemyLKP(int, const Vec3Value&) noexcept {}
+
+    virtual int CallBaseIRelationship(int, int) {
+        return 0;
+    }
+    virtual void CallBaseTraceAttack(int, int, float, const Vec3Value&, const TraceResultValue&, int) {}
+    virtual void CallBaseStartTask(int, const TaskValue&) {}
+    virtual void CallBaseRunTask(int, const TaskValue&) {}
+    virtual void CallBaseHandleAnimEvent(int, const MonsterEventValue&) {}
+    virtual void CallBaseSetActivity(int, int) {}
+    virtual int CallBaseGetSchedule(int) {
+        return 0;
+    }
+    virtual int CallBaseGetScheduleOfType(int, int) {
+        return 0;
+    }
+    virtual void CallBasePrescheduleThink(int) {}
+    virtual void CallBaseGibMonster(int) {}
+    virtual bool CallBaseFCanCheckAttacks(int) {
+        return false;
+    }
+    virtual bool CallBaseCheckMeleeAttack1(int, float, float) {
+        return false;
+    }
+    virtual bool CallBaseCheckRangeAttack1(int, float, float) {
+        return false;
+    }
+    virtual bool CallBaseCheckRangeAttack2(int, float, float) {
+        return false;
+    }
+    virtual int CallBaseISoundMask(int) {
+        return 0;
+    }
+    virtual void CallBaseSetYawSpeed(int) {}
+
+    virtual bool SquadInSquad(int) const noexcept {
+        return false;
+    }
+    virtual bool SquadIsLeader(int) const noexcept {
+        return false;
+    }
+    virtual bool SquadOccupySlot(int, int) noexcept {
+        return false;
+    }
+    virtual void SquadVacateSlot(int) noexcept {}
+    virtual bool SquadNoFriendlyFire(int) noexcept {
+        return true;
+    }
+    virtual int SquadCount(int) const noexcept {
+        return 0;
+    }
+    virtual int SquadRecruit(int, int, int) {
+        return 0;
+    }
+    virtual int SquadMyLeader(int) const noexcept {
+        return -1;
+    }
+    virtual int SquadMember(int, int) const noexcept {
+        return -1;
+    }
+    virtual void SquadCopyEnemy(int) noexcept {}
 };
 
 } // namespace hl::scripting

@@ -54,6 +54,14 @@ class FieldInfo:
     mapped: MappedType
     source_kind: str
     source_file: str
+    is_const: bool = False
+
+
+@dataclass
+class EnumInfo:
+    name: str
+    source_file: str
+    values: List[Tuple[str, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -104,6 +112,7 @@ class ScanResult:
     transitive_deps: List[str]
     clang_version: str
     diagnostics: List[str]
+    enums: Dict[str, EnumInfo] = field(default_factory=dict)
 
 
 def get_clang_version_string(cindex) -> str:
@@ -464,6 +473,8 @@ def scan_compile_commands(
     idx = cindex.Index.create()
 
     classes: Dict[str, ClassInfo] = {}
+    enums: Dict[str, EnumInfo] = {}
+    reflected_enums: Set[str] = set(types_config.get("reflected_enums", []))
     tu_sources: List[str] = []
     transitive_deps: Set[str] = set()
     all_diags: List[str] = []
@@ -560,6 +571,7 @@ def scan_compile_commands(
                                         mapped=mapped,
                                         source_kind=source_kind,
                                         source_file=rel_def,
+                                        is_const=bool(ch.type.is_const_qualified()),
                                     )
                                 )
                             info.fields.sort(key=lambda f: f.name)
@@ -572,6 +584,39 @@ def scan_compile_commands(
                             tu_classes[cname] = info
                     elif cname in classes and _is_same_file(node.location.file, parse_path):
                         tu_classes[cname] = classes[cname]
+
+            if node.kind == cindex.CursorKind.TYPEDEF_DECL and node.is_definition():
+                tname = node.spelling.strip()
+                if tname in reflected_enums and tname not in enums:
+                    for ch in node.get_children():
+                        if ch.kind == cindex.CursorKind.ENUM_DECL and ch.is_definition():
+                            vals: List[Tuple[str, int]] = []
+                            for ec in ch.get_children():
+                                if ec.kind == cindex.CursorKind.ENUM_CONSTANT_DECL and ec.spelling:
+                                    vals.append((ec.spelling.strip(), int(ec.enum_value)))
+                            if vals:
+                                ef = Path(ch.location.file.name).resolve() if ch.location.file else tu_resolved
+                                enums[tname] = EnumInfo(
+                                    name=tname,
+                                    source_file=normalize_rel_path(ef, source_root),
+                                    values=vals,
+                                )
+
+            if node.kind == cindex.CursorKind.ENUM_DECL and node.is_definition():
+                e_annots = read_cursor_annotations(node)
+                ename = node.spelling.strip()
+                if (ename in reflected_enums or any(a.kind == "as_enum" for a in e_annots)) and ename and ename not in enums:
+                    vals = []
+                    for ec in node.get_children():
+                        if ec.kind == cindex.CursorKind.ENUM_CONSTANT_DECL and ec.spelling:
+                            vals.append((ec.spelling.strip(), int(ec.enum_value)))
+                    if vals:
+                        ef = Path(node.location.file.name).resolve() if node.location.file else tu_resolved
+                        enums[ename] = EnumInfo(
+                            name=ename,
+                            source_file=normalize_rel_path(ef, source_root),
+                            values=vals,
+                        )
 
             if node.kind == cindex.CursorKind.CXX_METHOD and _is_same_file(node.location.file, parse_path):
                 sem = node.semantic_parent
@@ -691,4 +736,5 @@ def scan_compile_commands(
         transitive_deps=sorted(transitive_deps),
         clang_version=get_clang_version_string(cindex),
         diagnostics=all_diags,
+        enums=enums,
     )

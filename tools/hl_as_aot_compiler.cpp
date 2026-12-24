@@ -102,6 +102,30 @@ private:
 
 } // namespace
 
+static int AotIncludeCallback(const char* include, const char* from, CScriptBuilder* builder, void* userParam) {
+    if (include != nullptr) {
+        std::string inc(include);
+        if (inc == "hl_generated_base.as" || inc == "hl_generated_extern.as") {
+            return asSUCCESS;
+        }
+    }
+    const auto* genDir = static_cast<const std::string*>(userParam);
+    std::filesystem::path resolved = include != nullptr ? std::filesystem::path(include) : std::filesystem::path{};
+    if (!resolved.is_absolute() && from != nullptr) {
+        const auto rel = std::filesystem::path(from).parent_path() / resolved;
+        if (std::filesystem::exists(rel)) {
+            resolved = rel;
+        }
+    }
+    if (!std::filesystem::exists(resolved) && genDir != nullptr && !genDir->empty()) {
+        const auto g = std::filesystem::path(*genDir) / (include != nullptr ? include : "");
+        if (std::filesystem::exists(g)) {
+            resolved = g;
+        }
+    }
+    return builder->AddSectionFromFile(resolved.string().c_str());
+}
+
 int main(int argc, char** argv) {
     std::string scriptPath;
     std::string outBase;
@@ -166,6 +190,9 @@ int main(int argc, char** argv) {
     }
 
     CScriptBuilder builder;
+    if (!genDir.empty()) {
+        builder.SetIncludeCallback(AotIncludeCallback, &genDir);
+    }
     if (builder.StartNewModule(&rt.GetEngine().Ref(), "aot_export") < 0) {
         std::cerr << "StartNewModule failed\n";
         rt.Shutdown();

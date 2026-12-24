@@ -242,7 +242,7 @@ void ScriptDispatchRegistry::ClearAll() noexcept {
         st.Clear();
     }
     m_staging.clear();
-    m_cachedChain.reset();
+    m_cachedChains.clear();
     for (DispatchOverrideEntry& entry : m_overrides) {
         ReleaseEntry(entry);
     }
@@ -374,7 +374,8 @@ int ScriptDispatchRegistry::DispatchZombieTakeDamage(ScriptRuntime& runtime, int
                                                      void* selfPtr, void* inflictorPtr, void* attackerPtr) {
     ++m_stats.events;
 
-    auto snapshot = m_cachedChain;
+    auto chainIt = m_cachedChains.find("CZombie::TakeDamage");
+    auto snapshot = (chainIt != m_cachedChains.end()) ? chainIt->second : nullptr;
     if (!snapshot || snapshot->empty()) {
         ++m_stats.originalCalls;
         return origFn != nullptr ? origFn(selfPtr, inflictorPtr, attackerPtr, damage, bitsDamageType) : 0;
@@ -510,39 +511,42 @@ void ScriptDispatchRegistry::RebuildNameIndex() noexcept {
 }
 
 void ScriptDispatchRegistry::RebuildSortedChain() noexcept {
-    std::vector<DispatchOverrideEntry> next;
+    std::unordered_map<std::string, std::vector<DispatchOverrideEntry>> grouped;
     for (const DispatchOverrideEntry& entry : m_overrides) {
-        if (!entry.removed && entry.enabled && entry.method != nullptr && entry.targetHookId == "CZombie::TakeDamage") {
+        if (!entry.removed && entry.enabled && entry.method != nullptr && !entry.targetHookId.empty()) {
             DispatchOverrideEntry copy = entry;
             RetainEntry(copy);
-            next.push_back(std::move(copy));
+            grouped[entry.targetHookId].push_back(std::move(copy));
         }
     }
-    std::sort(next.begin(), next.end(), [](const DispatchOverrideEntry& a, const DispatchOverrideEntry& b) {
-        if (a.priority != b.priority) {
-            return a.priority > b.priority;
-        }
-        return a.order < b.order;
-    });
-    const bool active = !next.empty();
-    if (active) {
-        auto deleter = [](const std::vector<DispatchOverrideEntry>* ptr) {
-            if (ptr != nullptr) {
-                for (const DispatchOverrideEntry& e : *ptr) {
-                    DispatchOverrideEntry tmp = e;
-                    ReleaseEntry(tmp);
-                }
-                delete ptr;
+
+    auto deleter = [](const std::vector<DispatchOverrideEntry>* ptr) {
+        if (ptr != nullptr) {
+            for (const DispatchOverrideEntry& e : *ptr) {
+                DispatchOverrideEntry tmp = e;
+                ReleaseEntry(tmp);
             }
-        };
-        m_cachedChain = std::shared_ptr<const std::vector<DispatchOverrideEntry>>(
-            new std::vector<DispatchOverrideEntry>(std::move(next)), deleter);
-    } else {
-        m_cachedChain.reset();
+            delete ptr;
+        }
+    };
+
+    m_cachedChains.clear();
+    for (auto& kv : grouped) {
+        auto& vec = kv.second;
+        std::sort(vec.begin(), vec.end(), [](const DispatchOverrideEntry& a, const DispatchOverrideEntry& b) {
+            if (a.priority != b.priority) {
+                return a.priority > b.priority;
+            }
+            return a.order < b.order;
+        });
+        m_cachedChains[kv.first] = std::shared_ptr<const std::vector<DispatchOverrideEntry>>(
+            new std::vector<DispatchOverrideEntry>(std::move(vec)), deleter);
     }
-    const int slotId = GetTargetHookSlot("CZombie::TakeDamage");
-    if (slotId >= 0) {
-        HookTable::SetActive(slotId, active);
+
+    for (const auto& slotKv : m_hookSlotIds) {
+        auto it = m_cachedChains.find(slotKv.first);
+        const bool active = (it != m_cachedChains.end() && it->second && !it->second->empty());
+        HookTable::SetActive(slotKv.second, active);
     }
 }
 

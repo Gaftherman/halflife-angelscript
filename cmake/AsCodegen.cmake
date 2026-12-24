@@ -128,6 +128,10 @@ set(_hl_codegen_deps
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/instrument_tu.py"
   "${HL_STAGE3_ANALYSIS_CC}"
   "${CMAKE_CURRENT_SOURCE_DIR}/public/as_reflect.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/codegen/hl1_constants.as"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/activity.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/schedule.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/monsters.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/cbase.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/basemonster.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/squadmonster.h"
@@ -202,6 +206,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       "stage3_dispatch_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage3DispatchTests.cpp;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/stage3_fixtures;${HL_STAGE3_GEN_DIR}/scripts"
       "stage5_metadata_api_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage5MetadataApiTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${HL_STAGE3_METADATA}"
       "stage6_generic_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage6GenericTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${HL_STAGE3_METADATA}"
+      "stage6b_hgrunt_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage6BHGruntTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
     )
       list(GET _test_spec 0 _tname)
       list(GET _test_spec 1 _tsrc)
@@ -212,7 +217,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       target_compile_features(${_tname} PRIVATE cxx_std_20)
       target_link_libraries(${_tname} PRIVATE hl_script_runtime)
       target_include_directories(${_tname} PRIVATE "${HL_STAGE3_GEN_DIR}/cpp")
-      if(_tname STREQUAL "stage6_generic_tests")
+      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests")
         target_sources(${_tname} PRIVATE "${HL_AS_HOOKS_CPP}")
       endif()
       set_target_properties(${_tname} PROPERTIES

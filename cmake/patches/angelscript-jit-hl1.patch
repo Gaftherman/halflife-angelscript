@@ -141,10 +141,10 @@ index 6aa970f..f460d8c 100644
  	asJITFunction                            jit_function = nullptr;
  };
 diff --git a/include/angelsea/detail/runtime.hpp b/include/angelsea/detail/runtime.hpp
-index 66aeedb..59a5b83 100644
+index 66aeedb..c434c58 100644
 --- a/include/angelsea/detail/runtime.hpp
 +++ b/include/angelsea/detail/runtime.hpp
-@@ -15,27 +15,39 @@ class asCScriptObject;
+@@ -15,27 +15,48 @@ class asCScriptObject;
  // - mirrored in the generated header in runtimeheader.hpp
  // - registered to MIR and AOT in mirjit.cpp
  
@@ -169,6 +169,15 @@ index 66aeedb..59a5b83 100644
 +ASEA_HOT
 +int asea_poll_suspend(asSVMRegisters* vm_registers);
 +
++using asea_poll_steps_cb = void (*)(asIScriptContext* ctx, asDWORD steps);
++void asea_set_poll_steps_callback(asea_poll_steps_cb cb);
++
++ASEA_HOT
++int asea_poll_suspend_steps(asSVMRegisters* vm_registers, asDWORD steps);
++
++ASEA_HOT
++int asea_poll_call(asSVMRegisters* vm_registers);
++
  /// \brief Shim for CallSystemFunction. Can be a method being called, but typically only for call instructions that deal
  /// with the context's stack. If you want to call a specific object method instead and provide your own object pointer,
  /// use `asea_call_system_method` instead.
@@ -188,7 +197,7 @@ index 66aeedb..59a5b83 100644
  int asea_prepare_script_stack(
      asSVMRegisters*    vm_registers,
      asCScriptFunction& fn,
-@@ -46,7 +58,7 @@ int asea_prepare_script_stack(
+@@ -46,7 +67,7 @@ int asea_prepare_script_stack(
  
  /// \brief Same as \ref asea_prepare_script_stack with zero initialization of the callee's local area.
  /// Used when a callee resolved at runtime needs stack growth.
@@ -197,7 +206,7 @@ index 66aeedb..59a5b83 100644
  int asea_prepare_script_stack_and_vars(
      asSVMRegisters*    vm_registers,
      asCScriptFunction& fn,
-@@ -67,7 +79,7 @@ void asea_set_internal_exception(asSVMRegisters* vm_registers, const char* text)
+@@ -67,7 +88,7 @@ void asea_set_internal_exception(asSVMRegisters* vm_registers, const char* text)
  
  /// \brief Performs cleanup for arguments of a function. This generally amounts
  /// to calling ref release or destruct behaviors.
@@ -206,7 +215,7 @@ index 66aeedb..59a5b83 100644
  void asea_clean_args(asSVMRegisters* vm_registers, asCScriptFunction& fn, asDWORD* args);
  
  /// \brief Casts script object \ref obj to the requested \ref type_id; stores result in object register
-@@ -81,12 +93,12 @@ asCScriptFunction* asea_resolve_virtual_function(asCScriptObject* obj, asCScript
+@@ -81,12 +102,12 @@ asCScriptFunction* asea_resolve_virtual_function(asCScriptObject* obj, asCScript
  
  /// \brief Heap-allocate a new script object and construct it, then return the pointer to it. The caller should still be
  /// calling the scripted constructor for that object.
@@ -223,19 +232,21 @@ index 66aeedb..59a5b83 100644
  
  int   asea_alloc_list(void* slot, asDWORD size);
 diff --git a/include/angelsea/detail/runtimeheader.hpp b/include/angelsea/detail/runtimeheader.hpp
-index 63db496..9d50ee0 100644
+index 63db496..36f48bc 100644
 --- a/include/angelsea/detail/runtimeheader.hpp
 +++ b/include/angelsea/detail/runtimeheader.hpp
-@@ -171,6 +171,7 @@ static asea_i2f64 asea_i2f64_inst;
+@@ -171,6 +171,9 @@ static asea_i2f64 asea_i2f64_inst;
  
      R"___(
  void asea_call_script_function(asSVMRegisters* vm_registers, void* function);
 +int asea_poll_suspend(asSVMRegisters* vm_registers);
++int asea_poll_suspend_steps(asSVMRegisters* vm_registers, asDWORD steps);
++int asea_poll_call(asSVMRegisters* vm_registers);
  int asea_prepare_script_stack(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  int asea_prepare_script_stack_and_vars(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  void asea_debug_message(asSVMRegisters* vm_registers, const char* text);
 diff --git a/src/angelsea/detail/bytecode2c.cpp b/src/angelsea/detail/bytecode2c.cpp
-index f4720b6..2c54676 100644
+index f4720b6..5050d80 100644
 --- a/src/angelsea/detail/bytecode2c.cpp
 +++ b/src/angelsea/detail/bytecode2c.cpp
 @@ -43,7 +43,7 @@ constexpr std::size_t MAX_DIRECT_SCRIPT_CALL_DEPTH = 256;
@@ -267,7 +278,26 @@ index f4720b6..2c54676 100644
  		discover_function_call_pushes(state);
  	}
  	discover_peephole(state);
-@@ -300,11 +302,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -261,6 +263,18 @@ std::string BytecodeToC::translate_function(
+ 		);
+ 	}
+ 
++	bool has_script_call = false;
++	for (InsRef ins : get_bytecode(fn)) {
++		const auto op = ins.opcode();
++		if (op == asBC_CALL || op == asBC_CALLINTF || op == asBC_CALLBND || op == asBC_CallPtr) {
++			has_script_call = true;
++			break;
++		}
++	}
++	if (has_script_call && m_config->backedge_suspend_poll && !m_config->hack_ignore_suspend) {
++		emit("\tif (entryLabel == 1 && asea_poll_call(_regs)) {{ return; }}\n");
++	}
++
+ 	emit_reload_all(state);
+ 	emit_entry_dispatch(state);
+ 
+@@ -300,11 +314,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  
  		if (ins.opcode() == asBC_JitEntry) {
  			if (it == bytecode.begin() || !is_trace_supported) {
@@ -281,7 +311,7 @@ index f4720b6..2c54676 100644
  			}
  
  			is_trace_supported = true;
-@@ -325,7 +327,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -325,7 +339,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  		case asBC_SUSPEND: // TODO: falls back as of writing, remove when fixed
  		case asBC_CALLSYS:
  		case asBC_Thiscall1:
@@ -290,7 +320,33 @@ index f4720b6..2c54676 100644
  			break;
  
  			// assume script calls can always fallback
-@@ -1192,7 +1194,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1149,20 +1163,11 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	    [&](virtins::FusedCompareJump& fused) {
+ 		    make_local_from_operand(state, "lhs", fused.compare.lhs);
+ 		    make_local_from_operand(state, "rhs", fused.compare.rhs);
+-		    if (m_config->c.use_builtin_expect) {
+-			    emit(
+-			        "\t\tif (__builtin_expect(lhs {OP} rhs, {EXPECTED_BRANCH_VALUE})) {{ goto bc{TARGET}; }}\n",
+-			        fmt::arg("OP", fused.jump.cond_expr->c_comparison_op),
+-			        fmt::arg("TARGET", fused.jump.target_offset()),
+-			        fmt::arg("EXPECTED_BRANCH_VALUE", fused.jump.target_offset() < int(state.ins.offset) ? 1 : 0)
+-			    );
+-		    } else {
+-			    emit(
+-			        "\t\tif (lhs {OP} rhs) {{ goto bc{TARGET}; }}\n",
+-			        fmt::arg("OP", fused.jump.cond_expr->c_comparison_op),
+-			        fmt::arg("TARGET", fused.jump.target_offset())
+-			    );
+-		    }
++		    emit_cond_branch(
++		        state,
++		        fmt::format("lhs {} rhs", fused.jump.cond_expr->c_comparison_op),
++		        static_cast<std::size_t>(fused.jump.target_offset())
++		    );
+ 	    },
+ 	    [&](virtins::Nop&) {
+ 		    if (m_config->c.human_readable) {
+@@ -1192,7 +1197,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
  	case asBC_STR:      emit_vm_fallback(state, "deprecated instruction"); break;
  
  	case asBC_SUSPEND:  {
@@ -299,7 +355,7 @@ index f4720b6..2c54676 100644
  			break;
  		}
  		emit_vm_fallback(state, "SUSPEND is not implemented yet");
-@@ -1839,7 +1841,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1839,7 +1844,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
  
  	case asBC_Thiscall1:
  	case asBC_CALLSYS:   {
@@ -308,7 +364,7 @@ index f4720b6..2c54676 100644
  			// Let the VM handle the suspension check at the end of the call instruction.
  			emit_vm_fallback(state, "system call with strict suspension");
  			break;
-@@ -1889,7 +1891,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1889,7 +1894,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
  		break;
  	}
  
@@ -322,7 +378,7 @@ index f4720b6..2c54676 100644
 +			    "\t\t\tregs->pc = base_pc + {TARGET};\n"
 +			    "\t\t\tregs->sp = sp;\n"
 +			    "\t\t\tregs->value = value_reg;\n"
-+			    "\t\t\tif (asea_poll_suspend(_regs)) {{ return; }}\n"
++			    "\t\t\tif (asea_poll_suspend_steps(_regs, 256u)) {{ return; }}\n"
 +			    "\t\t\tvalue_reg = regs->value;\n",
 +			    fmt::arg("TARGET", target)
 +			);
@@ -335,7 +391,7 @@ index f4720b6..2c54676 100644
  
  	case asBC_JMPP: {
  		emit("\t\tswitch({}) {{\n", frame_var(ins.sword0(), s32));
-@@ -2460,7 +2480,7 @@ static std::string clear_dynamic_heap_objects() {
+@@ -2460,7 +2483,7 @@ static std::string clear_dynamic_heap_objects() {
  #endif
  
  void BytecodeToC::emit_direct_script_call_ins(FnState& state, std::variant<ScriptCallByIdx, ScriptCallByExpr> call) {
@@ -344,7 +400,7 @@ index f4720b6..2c54676 100644
  
  	std::string        fn_expr;
  	asCScriptFunction* known_fn = nullptr; // actual fn, null if unknown
-@@ -2815,6 +2835,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
+@@ -2815,6 +2838,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
  	emit_for_abi(AbiMask::WINDOWS_MINGW_X86_64);
  	emit("#elif defined(_WIN32) && defined(_MSC_VER) && defined(_M_IX86)\n");
  	emit_for_abi(AbiMask::WINDOWS_MSVC_X86);
@@ -353,7 +409,7 @@ index f4720b6..2c54676 100644
  	emit("#elif defined(__APPLE__) && defined(__x86_64__)\n");
  	emit_for_abi(AbiMask::MACOS_X86_64);
  	emit("#elif defined(__linux__) && (defined(__GNUC__) || defined(__MIRC__)) && defined(__aarch64__)\n");
-@@ -2865,7 +2887,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
+@@ -2865,7 +2890,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_exceptions == false"};
  	}
  
@@ -362,7 +418,7 @@ index f4720b6..2c54676 100644
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_suspend == false"};
  	}
  
-@@ -3666,6 +3688,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
+@@ -3666,6 +3691,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
  	} else {
  		emit("\t\tif ({TEST}) {{\n", fmt::arg("TEST", expr));
  	}
@@ -373,7 +429,7 @@ index f4720b6..2c54676 100644
 +		    "\t\t\t\tregs->pc = base_pc + {TARGET};\n"
 +		    "\t\t\t\tregs->sp = sp;\n"
 +		    "\t\t\t\tregs->value = value_reg;\n"
-+		    "\t\t\t\tif (asea_poll_suspend(_regs)) {{ return; }}\n"
++		    "\t\t\t\tif (asea_poll_suspend_steps(_regs, 256u)) {{ return; }}\n"
 +		    "\t\t\t\tvalue_reg = regs->value;\n",
 +		    fmt::arg("TARGET", target_offset)
 +		);
@@ -384,7 +440,7 @@ index f4720b6..2c54676 100644
  	    "\t\t\tgoto bc{BRANCH_TARGET};\n"
  	    "\t\t}}\n",
 diff --git a/src/angelsea/detail/mirjit.cpp b/src/angelsea/detail/mirjit.cpp
-index ffe8c94..01f08d9 100644
+index ffe8c94..e4b35a9 100644
 --- a/src/angelsea/detail/mirjit.cpp
 +++ b/src/angelsea/detail/mirjit.cpp
 @@ -19,6 +19,7 @@
@@ -395,23 +451,27 @@ index ffe8c94..01f08d9 100644
  #include <fstream>
  #include <iterator>
  #if !ASEA_NO_MIR
-@@ -72,6 +73,7 @@ C2Mir::~C2Mir() { c2mir_finish(m_ctx); }
+@@ -72,6 +73,9 @@ C2Mir::~C2Mir() { c2mir_finish(m_ctx); }
  static void bind_runtime(Mir& mir) {
  #define ASEA_BIND_MIR(name) MIR_load_external(mir, #name, std::bit_cast<void*>(&(name)))
  	ASEA_BIND_MIR(asea_call_script_function);
 +	ASEA_BIND_MIR(asea_poll_suspend);
++	ASEA_BIND_MIR(asea_poll_suspend_steps);
++	ASEA_BIND_MIR(asea_poll_call);
  	ASEA_BIND_MIR(asea_call_system_function);
  	ASEA_BIND_MIR(asea_call_object_method);
  	ASEA_BIND_MIR(asea_prepare_script_stack);
-@@ -856,6 +858,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+@@ -856,6 +860,9 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
  	}
  	const std::unordered_map<std::string, void*> builtins = {
  	    {"asea_call_script_function", std::bit_cast<void*>(&asea_call_script_function)},
 +	    {"asea_poll_suspend", std::bit_cast<void*>(&asea_poll_suspend)},
++	    {"asea_poll_suspend_steps", std::bit_cast<void*>(&asea_poll_suspend_steps)},
++	    {"asea_poll_call", std::bit_cast<void*>(&asea_poll_call)},
  	    {"asea_call_system_function", std::bit_cast<void*>(&asea_call_system_function)},
  	    {"asea_call_object_method", std::bit_cast<void*>(&asea_call_object_method)},
  	    {"asea_prepare_script_stack", std::bit_cast<void*>(&asea_prepare_script_stack)},
-@@ -993,7 +996,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+@@ -993,7 +1000,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
  		std::size_t k = 0;
  		for (InsRef ins : get_bytecode(*install.fn)) {
  			if (ins.opcode() == asBC_JitEntry && k < install.entries.size()) {
@@ -420,7 +480,7 @@ index ffe8c94..01f08d9 100644
  			}
  		}
  		m_ignore_unregister = install.fn;
-@@ -1110,10 +1113,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1110,10 +1117,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  		function_externs.clear();
  		std::vector<std::string> direct_callees;
  		// translation renumbers the JitEntry arguments of the live bytecode: put them back so the function still runs
@@ -433,7 +493,7 @@ index ffe8c94..01f08d9 100644
  			}
  		}
  		auto c_name = generator.translate_function(module.GetName(), *fn, FnConfig{}, &module, &direct_callees);
-@@ -1125,7 +1128,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1125,7 +1132,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  			}
  		}
  		for (const auto& [slot, value] : jit_entry_args) {
@@ -442,16 +502,16 @@ index ffe8c94..01f08d9 100644
  		}
  		const auto fingerprint = bytecode_fingerprint(*fn, m_config);
  		functions_manifest += c_name + "\tfunction\t" + fn->GetDeclaration(true, true, true) + '\t'
-@@ -1146,7 +1149,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1146,7 +1153,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  	}
  
  	std::vector<std::string> table_symbols = {
 -	    "asea_call_script_function", "asea_call_system_function", "asea_call_object_method",
-+	    "asea_call_script_function", "asea_poll_suspend", "asea_call_system_function", "asea_call_object_method",
++	    "asea_call_script_function", "asea_poll_suspend", "asea_poll_suspend_steps", "asea_poll_call", "asea_call_system_function", "asea_call_object_method",
  	    "asea_prepare_script_stack", "asea_prepare_script_stack_and_vars", "asea_debug_message", "asea_debug_int",
  	    "asea_set_internal_exception", "asea_clean_args", "asea_cast", "asea_resolve_virtual_function", "asea_alloc",
  	    "asea_alloc_list", "asea_set_list_entry", "asea_list_element", "asea_free_list",
-@@ -1222,10 +1225,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
+@@ -1222,10 +1229,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
  	for (auto* fn : functions) {
  		const auto fn_config = m_lazy_functions.at(fn).fn_config.value_or(FnConfig{});
  		auto c_name = m_c_generator.translate_function(batch->pretty_name, *fn, fn_config, nullptr, &direct_callees);
@@ -464,7 +524,7 @@ index ffe8c94..01f08d9 100644
  			}
  		}
  		batch->functions.push_back({batch.get(), fn, std::move(jit_entry_args), std::move(c_name)});
-@@ -1437,7 +1440,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
+@@ -1437,7 +1444,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
  		return;
  	}
  	for (auto [ptr, arg] : fn.jit_entry_args) {
@@ -473,7 +533,7 @@ index ffe8c94..01f08d9 100644
  	}
  
  	m_ignore_unregister             = fn.script_function;
-@@ -1452,7 +1455,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
+@@ -1452,7 +1459,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
  	}
  	for (InsRef ins : get_bytecode(function)) {
  		if (ins.opcode() == asBC_JitEntry) {
@@ -483,25 +543,58 @@ index ffe8c94..01f08d9 100644
  	}
  
 diff --git a/src/angelsea/detail/runtime.cpp b/src/angelsea/detail/runtime.cpp
-index 911bb09..ded2fc1 100644
+index 911bb09..0cd97cd 100644
 --- a/src/angelsea/detail/runtime.cpp
 +++ b/src/angelsea/detail/runtime.cpp
-@@ -25,6 +25,14 @@ void asea_call_script_function(asSVMRegisters* vm_registers, asCScriptFunction&
+@@ -20,11 +20,47 @@ static asCScriptEngine& asea_get_engine(asSVMRegisters* regs) {
+ 	return static_cast<asCScriptEngine&>(*asea_get_context(regs).GetEngine());
+ }
+ 
++static asea_poll_steps_cb g_poll_steps_cb = nullptr;
++thread_local asDWORD      tl_call_poll_ctr = 0;
++
+ extern "C" {
+ void asea_call_script_function(asSVMRegisters* vm_registers, asCScriptFunction& fn) {
  	asea_get_context(vm_registers).CallScriptFunction(&fn);
  }
  
++void asea_set_poll_steps_callback(asea_poll_steps_cb cb) { g_poll_steps_cb = cb; }
++
 +int asea_poll_suspend(asSVMRegisters* vm_registers) {
 +	asCContext& ctx = asea_get_context(vm_registers);
 +	if (ctx.m_lineCallback) {
 +		ctx.CallLineCallback();
 +	}
-+	return (ctx.m_status != asEXECUTION_ACTIVE || ctx.m_doSuspend) ? 1 : 0;
++	if (ctx.m_status == asEXECUTION_ACTIVE && ctx.m_doSuspend) {
++		ctx.m_status = asEXECUTION_SUSPENDED;
++	}
++	return ctx.m_status != asEXECUTION_ACTIVE ? 1 : 0;
++}
++
++int asea_poll_suspend_steps(asSVMRegisters* vm_registers, asDWORD steps) {
++	asCContext& ctx = asea_get_context(vm_registers);
++	if (g_poll_steps_cb != nullptr) {
++		g_poll_steps_cb(&ctx, steps);
++	} else if (ctx.m_lineCallback) {
++		ctx.CallLineCallback();
++	}
++	if (ctx.m_status == asEXECUTION_ACTIVE && ctx.m_doSuspend) {
++		ctx.m_status = asEXECUTION_SUSPENDED;
++	}
++	return ctx.m_status != asEXECUTION_ACTIVE ? 1 : 0;
++}
++
++int asea_poll_call(asSVMRegisters* vm_registers) {
++	if (((++tl_call_poll_ctr) & 63u) == 0u) {
++		return asea_poll_suspend_steps(vm_registers, 64u);
++	}
++	return 0;
 +}
 +
  int asea_call_system_function(asSVMRegisters* vm_registers, int fn) {
  	return CallSystemFunction(fn, &asea_get_context(vm_registers));
  }
-@@ -36,8 +44,8 @@ void asea_call_object_method(asSVMRegisters* vm_registers, void* obj, int fn) {
+@@ -36,8 +72,8 @@ void asea_call_object_method(asSVMRegisters* vm_registers, void* obj, int fn) {
  // this is its own function so that we can legally make it inline and tag it as always_inline. otherwise, the compiler
  // chooses not to inline asea_prepare_script_stack from the _and_vars variant, which in this case is wasteful and adds
  // unnecessary stack overhead

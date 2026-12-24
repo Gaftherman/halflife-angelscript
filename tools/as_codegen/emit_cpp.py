@@ -41,22 +41,40 @@ def _emit_tu_field_bridge(cinfo: ClassInfo, fields: List[FieldInfo], field_ids: 
         ctype = f.mapped.cpp_type
         if kind in ("Int", "Enum"):
             lines.append(f"static int GetInt_{fid}(void* self) {{ {cname}* o = As_{cname}(self); return o ? static_cast<int>(o->*{ns}::GetFieldPtr({tag})) : 0; }}")
-            lines.append(f"static int SetInt_{fid}(void* self, int v) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = static_cast<{ctype}>(v); return 1; }}")
+            if f.is_const:
+                lines.append(f"static int SetInt_{fid}(void*, int) {{ return 0; }}")
+            else:
+                lines.append(f"static int SetInt_{fid}(void* self, int v) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = static_cast<{ctype}>(v); return 1; }}")
         elif kind == "Float":
             lines.append(f"static float GetFloat_{fid}(void* self) {{ {cname}* o = As_{cname}(self); return o ? static_cast<float>(o->*{ns}::GetFieldPtr({tag})) : 0.0f; }}")
-            lines.append(f"static int SetFloat_{fid}(void* self, float v) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = v; return 1; }}")
+            if f.is_const:
+                lines.append(f"static int SetFloat_{fid}(void*, float) {{ return 0; }}")
+            else:
+                lines.append(f"static int SetFloat_{fid}(void* self, float v) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = v; return 1; }}")
         elif kind == "Bool":
             lines.append(f"static int GetBool_{fid}(void* self) {{ {cname}* o = As_{cname}(self); return (o && (o->*{ns}::GetFieldPtr({tag})) != 0) ? 1 : 0; }}")
-            lines.append(f"static int SetBool_{fid}(void* self, int v) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = static_cast<{ctype}>(v ? 1 : 0); return 1; }}")
+            if f.is_const:
+                lines.append(f"static int SetBool_{fid}(void*, int) {{ return 0; }}")
+            else:
+                lines.append(f"static int SetBool_{fid}(void* self, int v) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = static_cast<{ctype}>(v ? 1 : 0); return 1; }}")
         elif kind == "Vec":
             lines.append(f"static void GetVec_{fid}(void* self, float* ox, float* oy, float* oz) {{ {cname}* o = As_{cname}(self); if (!o) {{ *ox = 0.0f; *oy = 0.0f; *oz = 0.0f; return; }} const Vector& v = o->*{ns}::GetFieldPtr({tag}); *ox = v.x; *oy = v.y; *oz = v.z; }}")
-            lines.append(f"static int SetVec_{fid}(void* self, float x, float y, float z) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = Vector(x, y, z); return 1; }}")
+            if f.is_const:
+                lines.append(f"static int SetVec_{fid}(void*, float, float, float) {{ return 0; }}")
+            else:
+                lines.append(f"static int SetVec_{fid}(void* self, float x, float y, float z) {{ {cname}* o = As_{cname}(self); if (!o) return 0; o->*{ns}::GetFieldPtr({tag}) = Vector(x, y, z); return 1; }}")
         elif kind == "String":
             lines.append(f"static const char* GetStr_{fid}(void* self) {{ {cname}* o = As_{cname}(self); if (!o) return \"\"; string_t st = o->*{ns}::GetFieldPtr({tag}); return st ? STRING(st) : \"\"; }}")
-            lines.append(f"static int SetStr_{fid}(void* self, const char* v) {{ {cname}* o = As_{cname}(self); if (!o || !v) return 0; o->*{ns}::GetFieldPtr({tag}) = ALLOC_STRING(v); return 1; }}")
+            if f.is_const:
+                lines.append(f"static int SetStr_{fid}(void*, const char*) {{ return 0; }}")
+            else:
+                lines.append(f"static int SetStr_{fid}(void* self, const char* v) {{ {cname}* o = As_{cname}(self); if (!o || !v) return 0; o->*{ns}::GetFieldPtr({tag}) = ALLOC_STRING(v); return 1; }}")
         elif kind == "Edict":
             lines.append(f"static int GetEdict_{fid}(void* self) {{ {cname}* o = As_{cname}(self); if (!o) return -1; edict_t* e = (o->*{ns}::GetFieldPtr({tag})).Get(); return (e && !e->free) ? g_engfuncs.pfnIndexOfEdict(e) : -1; }}")
-            lines.append(f"static int SetEdict_{fid}(void* self, int idx) {{ {cname}* o = As_{cname}(self); if (!o) return 0; edict_t* t = NULL; if (idx >= 0 && gpGlobals != NULL && idx < gpGlobals->maxEntities && g_engfuncs.pfnPEntityOfEntIndex != NULL) {{ t = g_engfuncs.pfnPEntityOfEntIndex(idx); if (t && t->free) t = NULL; }} (o->*{ns}::GetFieldPtr({tag})).Set(t); return 1; }}")
+            if f.is_const:
+                lines.append(f"static int SetEdict_{fid}(void*, int) {{ return 0; }}")
+            else:
+                lines.append(f"static int SetEdict_{fid}(void* self, int idx) {{ {cname}* o = As_{cname}(self); if (!o) return 0; edict_t* t = NULL; if (idx >= 0 && gpGlobals != NULL && idx < gpGlobals->maxEntities && g_engfuncs.pfnPEntityOfEntIndex != NULL) {{ t = g_engfuncs.pfnPEntityOfEntIndex(idx); if (t && t->free) t = NULL; }} (o->*{ns}::GetFieldPtr({tag})).Set(t); return 1; }}")
 
     lines.append("")
     lines.append("extern \"C\" {")
@@ -177,18 +195,14 @@ def emit_fields_cpp(
         ]
     )
 
-    c_lines = [
-        "#include \"extdll.h\"",
-        "#include \"util.h\"",
-        "#include \"cbase.h\"",
-        "#include \"weapons.h\"",
-        "#include \"monsters.h\"",
-        "#include \"schedule.h\"",
-        "#include \"squadmonster.h\"",
-        "#include \"stage5_fields_gen.h\"",
-        "",
-        "extern \"C\" {",
-    ]
+    c_lines = [f'#include "{inc}"' for inc in types_config.get("header_includes", [])]
+    c_lines.extend(
+        [
+            '#include "stage5_fields_gen.h"',
+            "",
+            'extern "C" {',
+        ]
+    )
     for cinfo in tu_classes:
         cn = cinfo.name
         c_lines.extend(
@@ -295,22 +309,40 @@ def emit_fields_cpp(
         cast = f"auto* o = dynamic_cast<{cls}*>(ent); if (!o) "
         if kind in ("Int", "Enum"):
             c_lines.append(f"int HGetInt_{fid}({root_cls}* ent) noexcept {{ {cast}return 0; return static_cast<int>(o->*hl_gen_access::GetFieldPtr({tag})); }}")
-            c_lines.append(f"bool HSetInt_{fid}({root_cls}* ent, int v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = static_cast<{ctype}>(v); return true; }}")
+            if f.is_const:
+                c_lines.append(f"bool HSetInt_{fid}({root_cls}*, int) noexcept {{ return false; }}")
+            else:
+                c_lines.append(f"bool HSetInt_{fid}({root_cls}* ent, int v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = static_cast<{ctype}>(v); return true; }}")
         elif kind == "Float":
             c_lines.append(f"float HGetFloat_{fid}({root_cls}* ent) noexcept {{ {cast}return 0.0f; return static_cast<float>(o->*hl_gen_access::GetFieldPtr({tag})); }}")
-            c_lines.append(f"bool HSetFloat_{fid}({root_cls}* ent, float v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = v; return true; }}")
+            if f.is_const:
+                c_lines.append(f"bool HSetFloat_{fid}({root_cls}*, float) noexcept {{ return false; }}")
+            else:
+                c_lines.append(f"bool HSetFloat_{fid}({root_cls}* ent, float v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = v; return true; }}")
         elif kind == "Bool":
             c_lines.append(f"bool HGetBool_{fid}({root_cls}* ent) noexcept {{ {cast}return false; return (o->*hl_gen_access::GetFieldPtr({tag})) != 0; }}")
-            c_lines.append(f"bool HSetBool_{fid}({root_cls}* ent, bool v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = static_cast<{ctype}>(v ? 1 : 0); return true; }}")
+            if f.is_const:
+                c_lines.append(f"bool HSetBool_{fid}({root_cls}*, bool) noexcept {{ return false; }}")
+            else:
+                c_lines.append(f"bool HSetBool_{fid}({root_cls}* ent, bool v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = static_cast<{ctype}>(v ? 1 : 0); return true; }}")
         elif kind == "Vec":
             c_lines.append(f"Vec3Value HGetVec_{fid}({root_cls}* ent) noexcept {{ {cast}return {{}}; const Vector& v = o->*hl_gen_access::GetFieldPtr({tag}); return {{v.x, v.y, v.z}}; }}")
-            c_lines.append(f"bool HSetVec_{fid}({root_cls}* ent, const Vec3Value& v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = Vector(v.x, v.y, v.z); return true; }}")
+            if f.is_const:
+                c_lines.append(f"bool HSetVec_{fid}({root_cls}*, const Vec3Value&) noexcept {{ return false; }}")
+            else:
+                c_lines.append(f"bool HSetVec_{fid}({root_cls}* ent, const Vec3Value& v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = Vector(v.x, v.y, v.z); return true; }}")
         elif kind == "String":
             c_lines.append(f"const char* HGetStr_{fid}({root_cls}* ent) noexcept {{ {cast}return \"\"; string_t st = o->*hl_gen_access::GetFieldPtr({tag}); return st ? STRING(st) : \"\"; }}")
-            c_lines.append(f"bool HSetStr_{fid}({root_cls}* ent, const char* v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = ALLOC_STRING(v); return true; }}")
+            if f.is_const:
+                c_lines.append(f"bool HSetStr_{fid}({root_cls}*, const char*) noexcept {{ return false; }}")
+            else:
+                c_lines.append(f"bool HSetStr_{fid}({root_cls}* ent, const char* v) noexcept {{ {cast}return false; o->*hl_gen_access::GetFieldPtr({tag}) = ALLOC_STRING(v); return true; }}")
         elif kind == "Edict":
             c_lines.append(f"int HGetEdict_{fid}({root_cls}* ent) noexcept {{ {cast}return -1; edict_t* e = (o->*hl_gen_access::GetFieldPtr({tag})).Get(); return (e != nullptr && !e->free) ? g_engfuncs.pfnIndexOfEdict(e) : -1; }}")
-            c_lines.append(f"bool HSetEdict_{fid}({root_cls}* ent, int idx) noexcept {{ {cast}return false; (o->*hl_gen_access::GetFieldPtr({tag})).Set(ResolveEdict(idx)); return true; }}")
+            if f.is_const:
+                c_lines.append(f"bool HSetEdict_{fid}({root_cls}*, int) noexcept {{ return false; }}")
+            else:
+                c_lines.append(f"bool HSetEdict_{fid}({root_cls}* ent, int idx) noexcept {{ {cast}return false; (o->*hl_gen_access::GetFieldPtr({tag})).Set(ResolveEdict(idx)); return true; }}")
 
     c_lines.extend(
         [
@@ -462,10 +494,15 @@ def emit_fields_cpp(
             "    switch (baseClass) {",
         ]
     )
-    if "CBaseMonster" in scan.classes:
-        c_lines.append("    case BaseClassId::CBaseMonster:")
-        c_lines.append("        if (auto* m = dynamic_cast<CBaseMonster*>(ent)) return m->CBaseMonster::TakeDamage(inf, atk, damage, bitsDamageType);")
-        c_lines.append("        return 0;")
+    base_bindings = types_config.get("base_method_bindings", {})
+    for cinfo in header_classes:
+        cn = cinfo.name
+        if cn == root_cls:
+            continue
+        if any(m.get("name") == "TakeDamage" for m in base_bindings.get(cn, [])):
+            c_lines.append(f"    case BaseClassId::{cn}:")
+            c_lines.append(f"        if (auto* m = dynamic_cast<{cn}*>(ent)) return m->{cn}::TakeDamage(inf, atk, damage, bitsDamageType);")
+            c_lines.append("        return 0;")
     c_lines.extend(
         [
             "    default:",
@@ -614,21 +651,23 @@ def emit_hooks_cpp(
         "}",
         "",
     ]
+    hooks_by_qname = {hm.qualified_name: hm for c in scan.classes.values() for hm in c.hook_methods}
     for qname, ov in sorted(dispatch_overrides.items()):
         bfn = ov["bridge_function"]
-        dh_lines.extend(
-            [
-                f"extern \"C\" int {bfn}(",
-                "    int edictIndex,",
-                "    struct entvars_s* pevInflictor,",
-                "    struct entvars_s* pevAttacker,",
-                "    float flDamage,",
-                "    int bitsDamageType,",
-                "    int (*origFn)(void* self, struct entvars_s* pevInflictor, struct entvars_s* pevAttacker, float flDamage, int bitsDamageType),",
-                "    void* self);",
-                "",
-            ]
-        )
+        hm = hooks_by_qname.get(qname)
+        if hm is None:
+            continue
+        ret_cpp = hm.return_type.cpp_type if hm.return_type.cpp_kind != "Enum" else hm.canonical_return
+        ret_cpp = ret_cpp.replace("entvars_t", "struct entvars_s")
+        param_decls = [f"{p.raw_type.replace('entvars_t', 'struct entvars_s')} {p.name}" for p in hm.params]
+        orig_params = ", ".join(["void* self"] + param_decls)
+        dh_lines.append(f'extern "C" {ret_cpp} {bfn}(')
+        dh_lines.append("    int edictIndex,")
+        for pd in param_decls:
+            dh_lines.append(f"    {pd},")
+        dh_lines.append(f"    {ret_cpp} (*origFn)({orig_params}),")
+        dh_lines.append("    void* self);")
+        dh_lines.append("")
 
     dc_lines = [
         "#include \"stage3_dispatch_gen.h\"",

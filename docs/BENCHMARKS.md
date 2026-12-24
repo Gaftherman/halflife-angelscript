@@ -83,3 +83,26 @@ With `angelscript-jit-hl1.patch` SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a1
 | **Linux x64 MIR** `bench_native` | 132 | 157–161 | **22 / 23** | 29 | **6.0×** |
 
 Note: Linux x64 MIR Mode 1 triggers lazy JIT compilation once at `hits_before_compile=250`, producing a one-time compile spike in `max_us` (`9353–21353 µs`); steady-state `p50`/`p95` match Mode 2 while preserving `TIMEOUT` safety. Linux x64 strict sanitizer `stage6_generic_tests` (`TightLoop`): Mode 0 `45149 µs` vs Mode 1 `156 µs` (**289.4×**, `timeout_status=5`, `0` sanitizer findings).
+
+## Stage 6B Update: `JIT-006` + Live `c1a3a` `monster_human_grunt.as`
+
+With `angelscript-jit-hl1.patch` SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4c7c8348b87a3492049c0f6bd66` (`JIT-006` weighted step polling + non-leaf call-entry polling), Mode 1 (`SafeFast`) shows zero regression and matches or beats Mode 2 on array and native workloads:
+
+### Steady-State AOT Benchmarks (Release, Stage 6B Pre-Commit)
+
+| Platform & Workload | Mode 1 p50 / p95 (µs) | Mode 2 p50 (µs) |
+| --- | ---: | ---: |
+| **Win32 AOT** `bench_compute` | **15 / 15** | 14 |
+| **Win32 AOT** `bench_arrays` | **122 / 126** | 129 |
+| **Win32 AOT** `bench_native` | **497 / 507** | 512 |
+| **Linux x86 AOT** `bench_compute` | **14 / 14** | 13 |
+| **Linux x86 AOT** `bench_arrays` | **67 / 70** | 69 |
+| **Linux x86 AOT** `bench_native` | **48 / 49** | 48 |
+
+### Live HLDS `c1a3a` `as_profile` (`monster_human_grunt.aot.{dll,so}`, `loaded=343/1617`, `fallbacks=0`)
+
+| Host & Mode | `frame_n` | `frame_avg_us` / `p95` / `max` | `inv_n` | `inv_avg_us` / `p50` / `max` | Shutdown |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Win32 `hlds.exe`** Mode 0 (VM) | 1227 | 0 / — / 23 | — | — / 5 / — | `remaining_refs=0` |
+| **Win32 `hlds.exe`** Mode 1 (AOT) | 1015 | 0 / 1 / 3 | 27 | 16 / 4 / 85 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
+| **Linux x86 `hlds_linux`** Mode 1 (AOT) | 394 | 0 / 1 / 5 | 27 | 9 / 1 / 40 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |

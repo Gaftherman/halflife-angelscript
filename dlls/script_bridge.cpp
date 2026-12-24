@@ -18,8 +18,26 @@
 #include "schedule.h"
 #include "monsters.h"
 #include "squadmonster.h"
+#include "soundent.h"
 #include "stage5_fields_gen.h"
 #include "as_hooks_gen.h"
+#include "scripting/hl1/ScriptScheduleRegistry.h"
+#include "scripting/hl1/ScriptAiBindings.h"
+
+static_assert(sizeof(hl::scripting::ScriptTask) == sizeof(Task_t), "ScriptTask size mismatch");
+static_assert(offsetof(hl::scripting::ScriptTask, iTask) == offsetof(Task_t, iTask), "ScriptTask::iTask mismatch");
+static_assert(offsetof(hl::scripting::ScriptTask, flData) == offsetof(Task_t, flData), "ScriptTask::flData mismatch");
+static_assert(sizeof(hl::scripting::ScriptSchedule) == sizeof(Schedule_t), "ScriptSchedule size mismatch");
+static_assert(offsetof(hl::scripting::ScriptSchedule, pTasklist) == offsetof(Schedule_t, pTasklist),
+              "ScriptSchedule::pTasklist mismatch");
+static_assert(offsetof(hl::scripting::ScriptSchedule, cTasks) == offsetof(Schedule_t, cTasks),
+              "ScriptSchedule::cTasks mismatch");
+static_assert(offsetof(hl::scripting::ScriptSchedule, iInterruptMask) == offsetof(Schedule_t, iInterruptMask),
+              "ScriptSchedule::iInterruptMask mismatch");
+static_assert(offsetof(hl::scripting::ScriptSchedule, iSoundMask) == offsetof(Schedule_t, iSoundMask),
+              "ScriptSchedule::iSoundMask mismatch");
+static_assert(offsetof(hl::scripting::ScriptSchedule, pName) == offsetof(Schedule_t, pName),
+              "ScriptSchedule::pName mismatch");
 #endif
 
 namespace {
@@ -376,6 +394,8 @@ public:
             return v.speed;
         case F::MaxSpeed:
             return v.maxspeed;
+        case F::YawSpeed:
+            return v.yaw_speed;
         case F::Gravity:
             return v.gravity;
         case F::Friction:
@@ -461,6 +481,9 @@ public:
             return true;
         case F::MaxSpeed:
             v.maxspeed = value;
+            return true;
+        case F::YawSpeed:
+            v.yaw_speed = value;
             return true;
         case F::Gravity:
             v.gravity = value;
@@ -1149,6 +1172,581 @@ public:
     bool IsEntityOfClass(int idx, hl::scripting::BaseClassId cls) const noexcept override {
         return hl::scripting::generated::HL_IsEntityOfClass(idx, cls);
     }
+
+    int PrecacheModel(const std::string& path) override {
+        return g_engfuncs.pfnPrecacheModel != nullptr ? g_engfuncs.pfnPrecacheModel(const_cast<char*>(path.c_str()))
+                                                      : 0;
+    }
+    int PrecacheSound(const std::string& path) override {
+        return g_engfuncs.pfnPrecacheSound != nullptr ? g_engfuncs.pfnPrecacheSound(const_cast<char*>(path.c_str()))
+                                                      : 0;
+    }
+    void SetEntityModel(int idx, const std::string& model) override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr && g_engfuncs.pfnSetModel != nullptr) {
+            g_engfuncs.pfnSetModel(e, const_cast<char*>(model.c_str()));
+        }
+    }
+    void SetEntitySize(int idx, const hl::scripting::Vec3Value& mins, const hl::scripting::Vec3Value& maxs) override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr) {
+            UTIL_SetSize(&e->v, Vector(mins.x, mins.y, mins.z), Vector(maxs.x, maxs.y, maxs.z));
+        }
+    }
+    void SetEntityOrigin(int idx, const hl::scripting::Vec3Value& origin) override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr) {
+            UTIL_SetOrigin(&e->v, Vector(origin.x, origin.y, origin.z));
+        }
+    }
+    void EmitSound(int idx, int channel, const std::string& sample, float vol, float attn, int flags,
+                   int pitch) override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr && g_engfuncs.pfnEmitSound != nullptr) {
+            g_engfuncs.pfnEmitSound(e, channel, sample.c_str(), vol, attn, flags, pitch);
+        }
+    }
+    void PlaySentence(int idx, const std::string& group, float vol, float attn, int flags, int pitch) override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr) {
+            SENTENCEG_PlayRndSz(e, group.c_str(), vol, attn, flags, pitch);
+        }
+    }
+    void InsertSound(int type, const hl::scripting::Vec3Value& origin, int volume, float duration) override {
+        CSoundEnt::InsertSound(type, Vector(origin.x, origin.y, origin.z), volume, duration);
+    }
+    int RandomLong(int low, int high) noexcept override {
+        return g_engfuncs.pfnRandomLong != nullptr ? g_engfuncs.pfnRandomLong(low, high) : low;
+    }
+    float RandomFloat(float low, float high) noexcept override {
+        return g_engfuncs.pfnRandomFloat != nullptr ? g_engfuncs.pfnRandomFloat(low, high) : low;
+    }
+    void MakeVectors(const hl::scripting::Vec3Value& angles) noexcept override {
+        if (g_engfuncs.pfnMakeVectors != nullptr) {
+            float a[3] = {angles.x, angles.y, angles.z};
+            g_engfuncs.pfnMakeVectors(a);
+        }
+    }
+    void MakeAimVectors(const hl::scripting::Vec3Value& angles) noexcept override {
+        UTIL_MakeAimVectors(Vector(angles.x, angles.y, angles.z));
+    }
+    float VecToYaw(const hl::scripting::Vec3Value& dir) const noexcept override {
+        return UTIL_VecToYaw(Vector(dir.x, dir.y, dir.z));
+    }
+    hl::scripting::Vec3Value VectorAngles(const hl::scripting::Vec3Value& dir) const noexcept override {
+        const Vector r = UTIL_VecToAngles(Vector(dir.x, dir.y, dir.z));
+        return {r.x, r.y, r.z};
+    }
+    hl::scripting::TraceResultValue TraceLine(const hl::scripting::Vec3Value& start,
+                                              const hl::scripting::Vec3Value& end, int igmon,
+                                              int ignoreIdx) const noexcept override {
+        TraceResult tr{};
+        edict_t* ignore = ResolveLiveEdict(ignoreIdx);
+        UTIL_TraceLine(Vector(start.x, start.y, start.z), Vector(end.x, end.y, end.z),
+                       static_cast<IGNORE_MONSTERS>(igmon), ignore, &tr);
+        hl::scripting::TraceResultValue out;
+        out.fAllSolid = tr.fAllSolid != 0;
+        out.fStartSolid = tr.fStartSolid != 0;
+        out.fInOpen = tr.fInOpen != 0;
+        out.fInWater = tr.fInWater != 0;
+        out.flFraction = tr.flFraction;
+        out.vecEndPos = {tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z};
+        out.vecPlaneNormal = {tr.vecPlaneNormal.x, tr.vecPlaneNormal.y, tr.vecPlaneNormal.z};
+        out.hitEdictIndex = (tr.pHit != nullptr && !tr.pHit->free && g_engfuncs.pfnIndexOfEdict != nullptr)
+                                ? g_engfuncs.pfnIndexOfEdict(tr.pHit)
+                                : -1;
+        out.iHitgroup = tr.iHitgroup;
+        return out;
+    }
+    hl::scripting::TraceResultValue TraceHull(const hl::scripting::Vec3Value& start,
+                                              const hl::scripting::Vec3Value& end, int igmon, int hull,
+                                              int ignoreIdx) const noexcept override {
+        TraceResult tr{};
+        edict_t* ignore = ResolveLiveEdict(ignoreIdx);
+        UTIL_TraceHull(Vector(start.x, start.y, start.z), Vector(end.x, end.y, end.z),
+                       static_cast<IGNORE_MONSTERS>(igmon), hull, ignore, &tr);
+        hl::scripting::TraceResultValue out;
+        out.fAllSolid = tr.fAllSolid != 0;
+        out.fStartSolid = tr.fStartSolid != 0;
+        out.fInOpen = tr.fInOpen != 0;
+        out.fInWater = tr.fInWater != 0;
+        out.flFraction = tr.flFraction;
+        out.vecEndPos = {tr.vecEndPos.x, tr.vecEndPos.y, tr.vecEndPos.z};
+        out.vecPlaneNormal = {tr.vecPlaneNormal.x, tr.vecPlaneNormal.y, tr.vecPlaneNormal.z};
+        out.hitEdictIndex = (tr.pHit != nullptr && !tr.pHit->free && g_engfuncs.pfnIndexOfEdict != nullptr)
+                                ? g_engfuncs.pfnIndexOfEdict(tr.pHit)
+                                : -1;
+        out.iHitgroup = tr.iHitgroup;
+        return out;
+    }
+    hl::scripting::Vec3Value VecCheckThrow(int idx, const hl::scripting::Vec3Value& src,
+                                           const hl::scripting::Vec3Value& spot, float speed,
+                                           float gravMul) const noexcept override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e == nullptr) {
+            return {};
+        }
+        const Vector r =
+            ::VecCheckThrow(&e->v, Vector(src.x, src.y, src.z), Vector(spot.x, spot.y, spot.z), speed, gravMul);
+        return {r.x, r.y, r.z};
+    }
+    hl::scripting::Vec3Value VecCheckToss(int idx, const hl::scripting::Vec3Value& src,
+                                          const hl::scripting::Vec3Value& spot, float gravMul) const noexcept override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e == nullptr) {
+            return {};
+        }
+        const Vector r = ::VecCheckToss(&e->v, Vector(src.x, src.y, src.z), Vector(spot.x, spot.y, spot.z), gravMul);
+        return {r.x, r.y, r.z};
+    }
+    int DropToFloor(int idx) noexcept override {
+        edict_t* e = ResolveLiveEdict(idx);
+        return (e != nullptr && g_engfuncs.pfnDropToFloor != nullptr) ? g_engfuncs.pfnDropToFloor(e) : 0;
+    }
+    int DropItem(int idx, const std::string& itemClass, const hl::scripting::Vec3Value& pos,
+                 const hl::scripting::Vec3Value& ang) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        if (m == nullptr) {
+            return -1;
+        }
+        CBaseEntity* item =
+            m->DropItem(const_cast<char*>(itemClass.c_str()), Vector(pos.x, pos.y, pos.z), Vector(ang.x, ang.y, ang.z));
+        return (item != nullptr && item->pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+                   ? g_engfuncs.pfnIndexOfEdict(ENT(item->pev))
+                   : -1;
+    }
+    void BloodDrips(const hl::scripting::Vec3Value& origin, const hl::scripting::Vec3Value& dir, int color,
+                    int amount) noexcept override {
+        UTIL_BloodDrips(Vector(origin.x, origin.y, origin.z), Vector(dir.x, dir.y, dir.z), color, amount);
+    }
+    void Ricochet(const hl::scripting::Vec3Value& pos, float scale) noexcept override {
+        UTIL_Ricochet(Vector(pos.x, pos.y, pos.z), scale);
+    }
+    void EjectBrass(const hl::scripting::Vec3Value& origin, const hl::scripting::Vec3Value& vel, float rot,
+                    int modelIdx, int soundType) noexcept override {
+        ::EjectBrass(Vector(origin.x, origin.y, origin.z), Vector(vel.x, vel.y, vel.z), rot, modelIdx, soundType);
+    }
+    void ClearMultiDamage() noexcept override {
+        ::ClearMultiDamage();
+    }
+    void ApplyMultiDamage(int infIdx, int atkIdx) noexcept override {
+        edict_t* infE = ResolveLiveEdict(infIdx);
+        edict_t* atkE = ResolveLiveEdict(atkIdx);
+        if (infE != nullptr && atkE != nullptr) {
+            ::ApplyMultiDamage(&infE->v, &atkE->v);
+        }
+    }
+    int ShootTimedGrenade(int ownerIdx, const hl::scripting::Vec3Value& src, const hl::scripting::Vec3Value& vel,
+                          float time) override {
+        edict_t* o = ResolveLiveEdict(ownerIdx);
+        CGrenade* g = CGrenade::ShootTimed(o != nullptr ? &o->v : nullptr, Vector(src.x, src.y, src.z),
+                                           Vector(vel.x, vel.y, vel.z), time);
+        return (g != nullptr && g->pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+                   ? g_engfuncs.pfnIndexOfEdict(ENT(g->pev))
+                   : -1;
+    }
+    int ShootContactGrenade(int ownerIdx, const hl::scripting::Vec3Value& src,
+                            const hl::scripting::Vec3Value& vel) override {
+        edict_t* o = ResolveLiveEdict(ownerIdx);
+        CGrenade* g = CGrenade::ShootContact(o != nullptr ? &o->v : nullptr, Vector(src.x, src.y, src.z),
+                                             Vector(vel.x, vel.y, vel.z));
+        return (g != nullptr && g->pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+                   ? g_engfuncs.pfnIndexOfEdict(ENT(g->pev))
+                   : -1;
+    }
+    float GetSkillFloat(const std::string& name) const noexcept override {
+        if (name == "hgruntHealth")
+            return gSkillData.hgruntHealth;
+        if (name == "hgruntDmgKick")
+            return gSkillData.hgruntDmgKick;
+        if (name == "hgruntShotgunPellets")
+            return gSkillData.hgruntShotgunPellets;
+        if (name == "hgruntGrenadeSpeed")
+            return gSkillData.hgruntGrenadeSpeed;
+        return g_engfuncs.pfnCVarGetFloat != nullptr ? g_engfuncs.pfnCVarGetFloat(const_cast<char*>(name.c_str()))
+                                                     : 0.0f;
+    }
+    hl::scripting::SoundInfoValue GetBestSound(int idx) const noexcept override {
+        hl::scripting::SoundInfoValue out;
+        CBaseMonster* m = ResolveMonster(idx);
+        if (m == nullptr) {
+            return out;
+        }
+        CSound* s = m->PBestSound();
+        if (s != nullptr) {
+            out.valid = true;
+            out.origin = {s->m_vecOrigin.x, s->m_vecOrigin.y, s->m_vecOrigin.z};
+            out.type = s->m_iType;
+            out.volume = s->m_iVolume;
+        }
+        return out;
+    }
+
+    void EntityFireBullets(int idx, std::uint32_t shots, const hl::scripting::Vec3Value& src,
+                           const hl::scripting::Vec3Value& dir, const hl::scripting::Vec3Value& spread, float dist,
+                           int bulletType, int tracerFreq, int dmg, int atkIdx) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent == nullptr) {
+            return;
+        }
+        edict_t* atkE = ResolveLiveEdict(atkIdx);
+        ent->FireBullets(shots, Vector(src.x, src.y, src.z), Vector(dir.x, dir.y, dir.z),
+                         Vector(spread.x, spread.y, spread.z), dist, bulletType, tracerFreq, dmg,
+                         atkE != nullptr ? &atkE->v : nullptr);
+    }
+    hl::scripting::Vec3Value EntityCenter(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent == nullptr) {
+            return {};
+        }
+        const Vector c = ent->Center();
+        return {c.x, c.y, c.z};
+    }
+    hl::scripting::Vec3Value EntityEyePosition(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent == nullptr) {
+            return {};
+        }
+        const Vector c = ent->EyePosition();
+        return {c.x, c.y, c.z};
+    }
+    bool EntityFVisibleVec(int idx, const hl::scripting::Vec3Value& origin) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        return ent != nullptr && ent->FVisible(Vector(origin.x, origin.y, origin.z)) != 0;
+    }
+    bool EntityFInViewConeVec(int idx, const hl::scripting::Vec3Value& origin) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        Vector tmp(origin.x, origin.y, origin.z);
+        return m != nullptr && m->FInViewCone(&tmp) != 0;
+    }
+
+    void AnimSetBodygroup(int idx, int group, int val) noexcept override {
+        if (CBaseAnimating* a = ResolveAnimating(idx)) {
+            a->SetBodygroup(group, val);
+        }
+    }
+    int AnimGetBodygroup(int idx, int group) const noexcept override {
+        CBaseAnimating* a = ResolveAnimating(idx);
+        return a != nullptr ? a->GetBodygroup(group) : 0;
+    }
+    void AnimGetAttachment(int idx, int att, hl::scripting::Vec3Value& origin,
+                           hl::scripting::Vec3Value& angles) const noexcept override {
+        origin = {};
+        angles = {};
+        if (CBaseAnimating* a = ResolveAnimating(idx)) {
+            Vector o, an;
+            a->GetAttachment(att, o, an);
+            origin = {o.x, o.y, o.z};
+            angles = {an.x, an.y, an.z};
+        }
+    }
+    int AnimLookupActivity(int idx, int act) noexcept override {
+        CBaseAnimating* a = ResolveAnimating(idx);
+        return a != nullptr ? a->LookupActivity(act) : -1;
+    }
+    void AnimResetSequenceInfo(int idx) noexcept override {
+        if (CBaseAnimating* a = ResolveAnimating(idx)) {
+            a->ResetSequenceInfo();
+        }
+    }
+    float AnimSetBoneController(int idx, int ctrl, float val) noexcept override {
+        CBaseAnimating* a = ResolveAnimating(idx);
+        return a != nullptr ? a->SetBoneController(ctrl, val) : 0.0f;
+    }
+
+    void MonsterInit(int idx) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->MonsterInit();
+        }
+    }
+    void MonsterInitDead(int idx) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->MonsterInitDead();
+        }
+    }
+    bool MonsterHasConditions(int idx, int c) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->HasConditions(c) != 0;
+    }
+    void MonsterSetConditions(int idx, int c) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->SetConditions(c);
+        }
+    }
+    void MonsterClearConditions(int idx, int c) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->ClearConditions(c);
+        }
+    }
+    bool MonsterHasMemory(int idx, int mem) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->HasMemory(mem) != 0;
+    }
+    void MonsterRemember(int idx, int mem) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->Remember(mem);
+        }
+    }
+    void MonsterForget(int idx, int mem) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->Forget(mem);
+        }
+    }
+    void MonsterTaskComplete(int idx) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->TaskComplete();
+        }
+    }
+    void MonsterTaskFail(int idx) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->TaskFail();
+        }
+    }
+    void MonsterChangeSchedule(int idx, int schedId) override;
+    int MonsterGetIdealState(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr ? static_cast<int>(m->m_IdealMonsterState) : 0;
+    }
+    void MonsterSetIdealState(int idx, int st) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->m_IdealMonsterState = static_cast<MONSTERSTATE>(st);
+        }
+    }
+    bool MonsterMovementIsComplete(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m == nullptr || m->MovementIsComplete() != 0;
+    }
+    void MonsterRouteClear(int idx) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->RouteClear();
+        }
+    }
+    bool MonsterFRouteClear(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m == nullptr || m->FRouteClear() != 0;
+    }
+    void MonsterMakeIdealYaw(int idx, const hl::scripting::Vec3Value& target) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->MakeIdealYaw(Vector(target.x, target.y, target.z));
+        }
+    }
+    float MonsterChangeYaw(int idx, int speed) noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr ? m->ChangeYaw(speed) : 0.0f;
+    }
+    bool MonsterFacingIdeal(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->FacingIdeal() != 0;
+    }
+    void MonsterSpawnBlood(int idx, const hl::scripting::Vec3Value& spot, int color, float dmg) noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        if (m != nullptr) {
+            ::SpawnBlood(Vector(spot.x, spot.y, spot.z), color, dmg);
+        }
+    }
+    hl::scripting::TaskValue MonsterGetCurrentTask(int idx) const noexcept override {
+        hl::scripting::TaskValue out;
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            if (Task_t* t = m->GetTask()) {
+                out.iTask = t->iTask;
+                out.flData = t->flData;
+            }
+        }
+        return out;
+    }
+    bool MonsterHasEnemy(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->m_hEnemy != nullptr;
+    }
+    int MonsterGetEnemy(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        if (m == nullptr) {
+            return -1;
+        }
+        edict_t* e = m->m_hEnemy.Get();
+        return (e != nullptr && !e->free && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+    }
+    hl::scripting::Vec3Value MonsterGetEnemyLKP(int idx) const noexcept override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr ? hl::scripting::Vec3Value{m->m_vecEnemyLKP.x, m->m_vecEnemyLKP.y, m->m_vecEnemyLKP.z}
+                            : hl::scripting::Vec3Value{};
+    }
+    void MonsterSetEnemyLKP(int idx, const hl::scripting::Vec3Value& pos) noexcept override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->m_vecEnemyLKP = Vector(pos.x, pos.y, pos.z);
+        }
+    }
+
+    int CallBaseIRelationship(int idx, int targetIdx) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        CBaseEntity* t = ResolveBaseEntity(targetIdx);
+        return (m != nullptr && t != nullptr) ? m->CBaseMonster::IRelationship(t) : 0;
+    }
+    void CallBaseTraceAttack(int idx, int atkIdx, float dmg, const hl::scripting::Vec3Value& dir,
+                             const hl::scripting::TraceResultValue& trIn, int bits) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        if (m == nullptr) {
+            return;
+        }
+        edict_t* atkE = ResolveLiveEdict(atkIdx);
+        TraceResult tr{};
+        tr.fAllSolid = trIn.fAllSolid ? 1 : 0;
+        tr.fStartSolid = trIn.fStartSolid ? 1 : 0;
+        tr.fInOpen = trIn.fInOpen ? 1 : 0;
+        tr.fInWater = trIn.fInWater ? 1 : 0;
+        tr.flFraction = trIn.flFraction;
+        tr.vecEndPos = Vector(trIn.vecEndPos.x, trIn.vecEndPos.y, trIn.vecEndPos.z);
+        tr.vecPlaneNormal = Vector(trIn.vecPlaneNormal.x, trIn.vecPlaneNormal.y, trIn.vecPlaneNormal.z);
+        tr.pHit = ResolveLiveEdict(trIn.hitEdictIndex);
+        tr.iHitgroup = trIn.iHitgroup;
+        m->CBaseMonster::TraceAttack(atkE != nullptr ? &atkE->v : nullptr, dmg, Vector(dir.x, dir.y, dir.z), &tr, bits);
+    }
+    void CallBaseStartTask(int idx, const hl::scripting::TaskValue& task) override {
+        if (CSquadMonster* s = ResolveSquad(idx)) {
+            Task_t t{task.iTask, task.flData};
+            s->CSquadMonster::StartTask(&t);
+        } else if (CBaseMonster* m = ResolveMonster(idx)) {
+            Task_t t{task.iTask, task.flData};
+            m->CBaseMonster::StartTask(&t);
+        }
+    }
+    void CallBaseRunTask(int idx, const hl::scripting::TaskValue& task) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            Task_t t{task.iTask, task.flData};
+            m->CBaseMonster::RunTask(&t);
+        }
+    }
+    void CallBaseHandleAnimEvent(int idx, const hl::scripting::MonsterEventValue& evt) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            MonsterEvent_t me{evt.eventId, const_cast<char*>(evt.options.c_str())};
+            m->CBaseMonster::HandleAnimEvent(&me);
+        }
+    }
+    void CallBaseSetActivity(int idx, int act) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->CBaseMonster::SetActivity(static_cast<Activity>(act));
+        }
+    }
+    int CallBaseGetSchedule(int idx) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        if (m == nullptr) {
+            return SCHED_FAIL;
+        }
+        return m->CBaseMonster::GetSchedule() != nullptr ? SCHED_IDLE_STAND : SCHED_FAIL;
+    }
+    int CallBaseGetScheduleOfType(int idx, int st) override {
+        (void)idx;
+        return st;
+    }
+    void CallBasePrescheduleThink(int idx) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->CBaseMonster::PrescheduleThink();
+        }
+    }
+    void CallBaseGibMonster(int idx) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->CBaseMonster::GibMonster();
+        }
+    }
+    bool CallBaseFCanCheckAttacks(int idx) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->CBaseMonster::FCanCheckAttacks() != 0;
+    }
+    bool CallBaseCheckMeleeAttack1(int idx, float dot, float dist) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->CBaseMonster::CheckMeleeAttack1(dot, dist) != 0;
+    }
+    bool CallBaseCheckRangeAttack1(int idx, float dot, float dist) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->CBaseMonster::CheckRangeAttack1(dot, dist) != 0;
+    }
+    bool CallBaseCheckRangeAttack2(int idx, float dot, float dist) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr && m->CBaseMonster::CheckRangeAttack2(dot, dist) != 0;
+    }
+    int CallBaseISoundMask(int idx) override {
+        CBaseMonster* m = ResolveMonster(idx);
+        return m != nullptr ? m->CBaseMonster::ISoundMask() : 0;
+    }
+    void CallBaseSetYawSpeed(int idx) override {
+        if (CBaseMonster* m = ResolveMonster(idx)) {
+            m->CBaseMonster::SetYawSpeed();
+        }
+    }
+
+    bool SquadInSquad(int idx) const noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        return s != nullptr && s->InSquad() != 0;
+    }
+    bool SquadIsLeader(int idx) const noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        return s != nullptr && s->IsLeader() != 0;
+    }
+    bool SquadOccupySlot(int idx, int slot) noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        return s != nullptr && s->OccupySlot(slot) != 0;
+    }
+    void SquadVacateSlot(int idx) noexcept override {
+        if (CSquadMonster* s = ResolveSquad(idx)) {
+            s->VacateSlot();
+        }
+    }
+    bool SquadNoFriendlyFire(int idx) noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        return s == nullptr || s->NoFriendlyFire() != 0;
+    }
+    int SquadCount(int idx) const noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        return s != nullptr ? s->SquadCount() : 0;
+    }
+    int SquadRecruit(int idx, int radius, int maxMembers) override {
+        CSquadMonster* s = ResolveSquad(idx);
+        return s != nullptr ? s->SquadRecruit(radius, maxMembers) : 0;
+    }
+    int SquadMyLeader(int idx) const noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        if (s == nullptr) {
+            return -1;
+        }
+        edict_t* e = s->m_hSquadLeader.Get();
+        return (e != nullptr && !e->free && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+    }
+    int SquadMember(int idx, int member) const noexcept override {
+        CSquadMonster* s = ResolveSquad(idx);
+        if (s == nullptr || member < 0 || member >= MAX_SQUAD_MEMBERS - 1) {
+            return -1;
+        }
+        edict_t* e = s->m_hSquadMember[member].Get();
+        return (e != nullptr && !e->free && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+    }
+    void SquadCopyEnemy(int idx) noexcept override {
+        if (CSquadMonster* s = ResolveSquad(idx)) {
+            s->SquadCopyEnemyInfo();
+        }
+    }
+
+private:
+    static edict_t* ResolveLiveEdict(int idx) noexcept {
+        if (idx < 0 || gpGlobals == nullptr || idx >= gpGlobals->maxEntities ||
+            g_engfuncs.pfnPEntityOfEntIndex == nullptr) {
+            return nullptr;
+        }
+        edict_t* e = g_engfuncs.pfnPEntityOfEntIndex(idx);
+        return (e != nullptr && !e->free) ? e : nullptr;
+    }
+    static CBaseEntity* ResolveBaseEntity(int idx) noexcept {
+        edict_t* e = ResolveLiveEdict(idx);
+        return e != nullptr ? static_cast<CBaseEntity*>(GET_PRIVATE(e)) : nullptr;
+    }
+    static CBaseAnimating* ResolveAnimating(int idx) noexcept {
+        return dynamic_cast<CBaseAnimating*>(ResolveBaseEntity(idx));
+    }
+    static CBaseMonster* ResolveMonster(int idx) noexcept {
+        return dynamic_cast<CBaseMonster*>(ResolveBaseEntity(idx));
+    }
+    static CSquadMonster* ResolveSquad(int idx) noexcept {
+        return dynamic_cast<CSquadMonster*>(ResolveBaseEntity(idx));
+    }
 #endif
 };
 
@@ -1427,11 +2025,73 @@ void HL_Script_GetEntityAPI2() {}
 void HL_Script_GetNewDLLFunctions() {}
 
 #ifdef HL_ENABLE_STAGE3_CODEGEN
+static Schedule_t* ResolveScriptOrStockSchedule(CBaseMonster* m, int schedId) {
+    if (m == nullptr) {
+        return nullptr;
+    }
+    if (schedId >= hl::scripting::ScriptScheduleRegistry::kFirstScriptScheduleId) {
+        const hl::scripting::ScriptSchedule* s = g_runtime.GetScheduleRegistry().ResolveSchedule(schedId);
+        if (s != nullptr) {
+            return const_cast<Schedule_t*>(reinterpret_cast<const Schedule_t*>(s));
+        }
+        return m->GetScheduleOfType(SCHED_FAIL);
+    }
+    if (schedId < 0) {
+        return nullptr;
+    }
+    return m->GetScheduleOfType(schedId);
+}
+
+void GoldSrcHost::MonsterChangeSchedule(int idx, int schedId) {
+    CBaseMonster* m = ResolveMonster(idx);
+    if (m == nullptr) {
+        return;
+    }
+    if (Schedule_t* target = ResolveScriptOrStockSchedule(m, schedId)) {
+        m->ChangeSchedule(target);
+    }
+}
+
+static void ResetSchedulesForUnloadingModule(std::uint64_t moduleId) {
+    if (gpGlobals == nullptr || g_engfuncs.pfnPEntityOfEntIndex == nullptr) {
+        return;
+    }
+    auto& scheds = g_runtime.GetScheduleRegistry();
+    for (int i = 1; i < gpGlobals->maxEntities; ++i) {
+        edict_t* e = g_engfuncs.pfnPEntityOfEntIndex(i);
+        if (e == nullptr || e->free) {
+            continue;
+        }
+        auto* m = dynamic_cast<CBaseMonster*>(static_cast<CBaseEntity*>(GET_PRIVATE(e)));
+        if (m == nullptr || m->m_pSchedule == nullptr) {
+            continue;
+        }
+        const bool match = (moduleId == 0) ? scheds.OwnsAnySchedulePointer(m->m_pSchedule)
+                                           : scheds.OwnsSchedulePointer(m->m_pSchedule, moduleId);
+        if (match) {
+            m->m_pSchedule = nullptr;
+            m->m_iScheduleIndex = 0;
+        }
+    }
+}
+
 class CScriptedMonster : public CSquadMonster {
 public:
     char m_mapClassname[64] = {};
     hl::scripting::EntityHandle m_scriptHandle;
-    bool m_inScriptCall = false;
+    std::uint32_t m_activeVirtualMask = 0;
+
+    struct ScopedVirtualBit {
+        std::uint32_t* mask;
+        std::uint32_t bit;
+        ScopedVirtualBit(std::uint32_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1u << static_cast<std::uint32_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
 
     void EnsureValidHandle() noexcept {
         if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
@@ -1442,159 +2102,413 @@ public:
         }
     }
 
-    void Spawn() override {
-        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
-            CSquadMonster::Spawn();
-            return;
+    const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
+                                                                 asIScriptFunction*& outFn) noexcept {
+        outFn = nullptr;
+        const std::uint32_t bit = 1u << static_cast<std::uint32_t>(slot);
+        if ((m_activeVirtualMask & bit) != 0u || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
+            return nullptr;
         }
         const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
         if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
-            CSquadMonster::Spawn();
-            return;
+            return nullptr;
         }
-        EnsureValidHandle();
-        const std::uint64_t modId = entry->moduleId;
-        asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr) {
-            CSquadMonster::Spawn();
-            return;
+        asIScriptFunction* fn = entry->vtable.Get(slot);
+        if (fn == nullptr) {
+            return nullptr;
         }
-        asITypeInfo* ti = obj->GetObjectType();
-        asIScriptFunction* fn = ti != nullptr ? ti->GetMethodByDecl("void Spawn()") : nullptr;
-        if (fn != nullptr) {
-            g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-            m_inScriptCall = true;
-            g_runtime.GetContextPool().ExecuteFunction(*fn, modId, false,
-                                                       [obj](asIScriptContext& ctx) { ctx.SetObject(obj); });
-            m_inScriptCall = false;
-            g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        } else {
-            CSquadMonster::Spawn();
-        }
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
+        outFn = fn;
+        return entry;
     }
 
-    void Precache() override {
-        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
-            CSquadMonster::Precache();
-            return;
-        }
-        const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
-        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
-            CSquadMonster::Precache();
-            return;
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = ResolveCallable(slot, fn);
+        if (entry == nullptr || fn == nullptr) {
+            return false;
         }
         EnsureValidHandle();
-        const std::uint64_t modId = entry->moduleId;
         asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
-            CSquadMonster::Precache();
-            return;
+            return false;
         }
-        asITypeInfo* ti = obj->GetObjectType();
-        asIScriptFunction* fn = ti != nullptr ? ti->GetMethodByDecl("void Precache()") : nullptr;
-        if (fn != nullptr) {
-            g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-            m_inScriptCall = true;
-            g_runtime.GetContextPool().ExecuteFunction(*fn, modId, false,
-                                                       [obj](asIScriptContext& ctx) { ctx.SetObject(obj); });
-            m_inScriptCall = false;
-            g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        } else {
-            CSquadMonster::Precache();
-        }
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-    }
-
-    int Classify() override {
-        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
-            return CSquadMonster::Classify();
-        }
-        const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
-        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
-            return CSquadMonster::Classify();
-        }
-        EnsureValidHandle();
         const std::uint64_t modId = entry->moduleId;
-        asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr) {
-            return CSquadMonster::Classify();
-        }
-        int outClass = CSquadMonster::Classify();
-        asITypeInfo* ti = obj->GetObjectType();
-        asIScriptFunction* fn = ti != nullptr ? ti->GetMethodByDecl("int Classify()") : nullptr;
-        if (fn != nullptr) {
-            g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-            m_inScriptCall = true;
-            auto res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false, [obj](asIScriptContext& ctx) { ctx.SetObject(obj); },
-                [&outClass](asIScriptContext& ctx) { outClass = static_cast<int>(ctx.GetReturnDWord()); });
-            m_inScriptCall = false;
-            g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-            if (res.status != hl::scripting::ExecutionStatus::Ok) {
-                outClass = CSquadMonster::Classify();
-            }
-        }
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return outClass;
-    }
-
-    int TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override {
-        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
-            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-        }
-        const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
-        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
-            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-        }
-        EnsureValidHandle();
-        const std::uint64_t modId = entry->moduleId;
-        asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr) {
-            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-        }
-        asITypeInfo* ti = obj->GetObjectType();
-        asIScriptFunction* fn =
-            ti != nullptr ? ti->GetMethodByDecl("int TakeDamage(entvars_t@, entvars_t@, float, int)") : nullptr;
-        int rc = 0;
-        if (fn != nullptr) {
-            edict_t* infE = pevInflictor != nullptr ? ENT(pevInflictor) : nullptr;
-            edict_t* atkE = pevAttacker != nullptr ? ENT(pevAttacker) : nullptr;
-            const int infIdx =
-                (infE != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(infE) : -1;
-            const int atkIdx =
-                (atkE != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(atkE) : -1;
-            auto* infObj = new hl::scripting::ScriptEntVars(
-                &g_runtime, infIdx >= 0 ? g_runtime.MakeEntityHandle(infIdx) : hl::scripting::EntityHandle::Invalid());
-            auto* atkObj = new hl::scripting::ScriptEntVars(
-                &g_runtime, atkIdx >= 0 ? g_runtime.MakeEntityHandle(atkIdx) : hl::scripting::EntityHandle::Invalid());
-            g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-            m_inScriptCall = true;
-            auto res = g_runtime.GetContextPool().ExecuteFunction(
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
                 *fn, modId, false,
-                [obj, infObj, atkObj, flDamage, bitsDamageType](asIScriptContext& ctx) {
+                [obj, &prepare](asIScriptContext& ctx) {
                     ctx.SetObject(obj);
-                    ctx.SetArgObject(0, infObj);
-                    ctx.SetArgObject(1, atkObj);
-                    ctx.SetArgFloat(2, flDamage);
-                    ctx.SetArgDWord(3, static_cast<asDWORD>(bitsDamageType));
+                    prepare(ctx);
                 },
-                [&rc](asIScriptContext& ctx) { rc = static_cast<int>(ctx.GetReturnDWord()); });
-            m_inScriptCall = false;
-            g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-            infObj->Release();
-            atkObj->Release();
-            if (res.status != hl::scripting::ExecutionStatus::Ok) {
-                rc = CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-            }
-        } else {
-            rc = CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+                capture);
         }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
         obj->Release();
         g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void InvokeVoid(hl::scripting::EntityVirtualSlot slot) {
+        if (!InvokeSlot(slot, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            switch (slot) {
+            case hl::scripting::EntityVirtualSlot::Spawn:
+                CSquadMonster::Spawn();
+                break;
+            case hl::scripting::EntityVirtualSlot::Precache:
+                CSquadMonster::Precache();
+                break;
+            case hl::scripting::EntityVirtualSlot::SetYawSpeed:
+                CSquadMonster::SetYawSpeed();
+                break;
+            case hl::scripting::EntityVirtualSlot::CheckAmmo:
+                CSquadMonster::CheckAmmo();
+                break;
+            case hl::scripting::EntityVirtualSlot::DeathSound:
+                CSquadMonster::DeathSound();
+                break;
+            case hl::scripting::EntityVirtualSlot::PainSound:
+                CSquadMonster::PainSound();
+                break;
+            case hl::scripting::EntityVirtualSlot::IdleSound:
+                CSquadMonster::IdleSound();
+                break;
+            case hl::scripting::EntityVirtualSlot::PrescheduleThink:
+                CSquadMonster::PrescheduleThink();
+                break;
+            case hl::scripting::EntityVirtualSlot::GibMonster:
+                CSquadMonster::GibMonster();
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    int InvokeInt(hl::scripting::EntityVirtualSlot slot, int fallback) {
+        int out = fallback;
+        if (InvokeSlot(
+                slot, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return fallback;
+    }
+
+    bool InvokeBool(hl::scripting::EntityVirtualSlot slot, bool fallback) {
+        bool out = fallback;
+        if (InvokeSlot(
+                slot, [](asIScriptContext&) {}, [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out;
+        }
+        return fallback;
+    }
+
+    hl::scripting::ScriptEntVars* AcquireEdictEntVars(entvars_t* raw) {
+        edict_t* e = raw != nullptr ? ENT(raw) : nullptr;
+        const int idx = (e != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+        return g_runtime.GetDispatchRegistry().AcquireEntVars(
+            &g_runtime, idx >= 0 ? g_runtime.MakeEntityHandle(idx) : hl::scripting::EntityHandle::Invalid());
+    }
+
+    void Spawn() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::Spawn);
+    }
+    void Precache() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::Precache);
+    }
+    void KeyValue(KeyValueData* pkvd) override {
+        if (pkvd == nullptr) {
+            return;
+        }
+        std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
+        std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::KeyValue,
+                [&k, &v](asIScriptContext& ctx) {
+                    ctx.SetArgObject(0, &k);
+                    ctx.SetArgObject(1, &v);
+                },
+                [](asIScriptContext&) {})) {
+            CSquadMonster::KeyValue(pkvd);
+        } else {
+            pkvd->fHandled = TRUE;
+        }
+    }
+    void SetYawSpeed() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::SetYawSpeed);
+    }
+    int Classify() override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::Classify, fn) == nullptr) {
+            return CSquadMonster::Classify();
+        }
+        return InvokeInt(hl::scripting::EntityVirtualSlot::Classify, CSquadMonster::Classify());
+    }
+    int ISoundMask() override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::ISoundMask, fn) == nullptr) {
+            return CSquadMonster::ISoundMask();
+        }
+        return InvokeInt(hl::scripting::EntityVirtualSlot::ISoundMask, CSquadMonster::ISoundMask());
+    }
+    int IRelationship(CBaseEntity* pTarget) override {
+        asIScriptFunction* fn = nullptr;
+        if (pTarget == nullptr || pTarget->pev == nullptr ||
+            ResolveCallable(hl::scripting::EntityVirtualSlot::IRelationship, fn) == nullptr) {
+            return CSquadMonster::IRelationship(pTarget);
+        }
+        edict_t* te = ENT(pTarget->pev);
+        hl::scripting::EntityHandle th = (te != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+                                             ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(te))
+                                             : hl::scripting::EntityHandle::Invalid();
+        int out = 0;
+        if (InvokeSlot(
+                hl::scripting::EntityVirtualSlot::IRelationship,
+                [&th](asIScriptContext& ctx) { ctx.SetArgObject(0, &th); },
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return CSquadMonster::IRelationship(pTarget);
+    }
+    Vector GetGunPosition() override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::GetGunPosition, fn) == nullptr) {
+            return CSquadMonster::GetGunPosition();
+        }
+        hl::scripting::Vec3Value out{};
+        if (InvokeSlot(
+                hl::scripting::EntityVirtualSlot::GetGunPosition, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) {
+                    if (auto* p = static_cast<hl::scripting::Vec3Value*>(ctx.GetReturnObject())) {
+                        out = *p;
+                    }
+                })) {
+            return Vector(out.x, out.y, out.z);
+        }
+        return CSquadMonster::GetGunPosition();
+    }
+    void HandleAnimEvent(MonsterEvent_t* pEvent) override {
+        asIScriptFunction* fn = nullptr;
+        if (pEvent == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::HandleAnimEvent, fn) == nullptr) {
+            CSquadMonster::HandleAnimEvent(pEvent);
+            return;
+        }
+        hl::scripting::ScriptMonsterEvent ev{pEvent->event, pEvent->options != nullptr ? pEvent->options : ""};
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::HandleAnimEvent,
+                [&ev](asIScriptContext& ctx) { ctx.SetArgObject(0, &ev); }, [](asIScriptContext&) {})) {
+            CSquadMonster::HandleAnimEvent(pEvent);
+        }
+    }
+    BOOL FCanCheckAttacks() override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::FCanCheckAttacks, fn) == nullptr) {
+            return CSquadMonster::FCanCheckAttacks();
+        }
+        return InvokeBool(hl::scripting::EntityVirtualSlot::FCanCheckAttacks, CSquadMonster::FCanCheckAttacks() != 0)
+                   ? TRUE
+                   : FALSE;
+    }
+    BOOL CheckMeleeAttack1(float flDot, float flDist) override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::CheckMeleeAttack1, fn) == nullptr) {
+            return CSquadMonster::CheckMeleeAttack1(flDot, flDist);
+        }
+        bool out = false;
+        if (InvokeSlot(
+                hl::scripting::EntityVirtualSlot::CheckMeleeAttack1,
+                [flDot, flDist](asIScriptContext& ctx) {
+                    ctx.SetArgFloat(0, flDot);
+                    ctx.SetArgFloat(1, flDist);
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return CSquadMonster::CheckMeleeAttack1(flDot, flDist);
+    }
+    BOOL CheckRangeAttack1(float flDot, float flDist) override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::CheckRangeAttack1, fn) == nullptr) {
+            return CSquadMonster::CheckRangeAttack1(flDot, flDist);
+        }
+        bool out = false;
+        if (InvokeSlot(
+                hl::scripting::EntityVirtualSlot::CheckRangeAttack1,
+                [flDot, flDist](asIScriptContext& ctx) {
+                    ctx.SetArgFloat(0, flDot);
+                    ctx.SetArgFloat(1, flDist);
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return CSquadMonster::CheckRangeAttack1(flDot, flDist);
+    }
+    BOOL CheckRangeAttack2(float flDot, float flDist) override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::CheckRangeAttack2, fn) == nullptr) {
+            return CSquadMonster::CheckRangeAttack2(flDot, flDist);
+        }
+        bool out = false;
+        if (InvokeSlot(
+                hl::scripting::EntityVirtualSlot::CheckRangeAttack2,
+                [flDot, flDist](asIScriptContext& ctx) {
+                    ctx.SetArgFloat(0, flDot);
+                    ctx.SetArgFloat(1, flDist);
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return CSquadMonster::CheckRangeAttack2(flDot, flDist);
+    }
+    void CheckAmmo() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::CheckAmmo);
+    }
+    void SetActivity(Activity NewActivity) override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::SetActivity, fn) == nullptr) {
+            CSquadMonster::SetActivity(NewActivity);
+            return;
+        }
+        const int act = static_cast<int>(NewActivity);
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::SetActivity,
+                [act](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(act)); },
+                [](asIScriptContext&) {})) {
+            CSquadMonster::SetActivity(NewActivity);
+        }
+    }
+    void StartTask(Task_t* pTask) override {
+        asIScriptFunction* fn = nullptr;
+        if (pTask == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::StartTask, fn) == nullptr) {
+            CSquadMonster::StartTask(pTask);
+            return;
+        }
+        hl::scripting::TaskValue t{pTask->iTask, pTask->flData};
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::StartTask, [&t](asIScriptContext& ctx) { ctx.SetArgObject(0, &t); },
+                [](asIScriptContext&) {})) {
+            CSquadMonster::StartTask(pTask);
+        }
+    }
+    void RunTask(Task_t* pTask) override {
+        asIScriptFunction* fn = nullptr;
+        if (pTask == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::RunTask, fn) == nullptr) {
+            CSquadMonster::RunTask(pTask);
+            return;
+        }
+        hl::scripting::TaskValue t{pTask->iTask, pTask->flData};
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::RunTask, [&t](asIScriptContext& ctx) { ctx.SetArgObject(0, &t); },
+                [](asIScriptContext&) {})) {
+            CSquadMonster::RunTask(pTask);
+        }
+    }
+    void DeathSound() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::DeathSound);
+    }
+    void PainSound() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::PainSound);
+    }
+    void IdleSound() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::IdleSound);
+    }
+    void PrescheduleThink() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::PrescheduleThink);
+    }
+    void GibMonster() override {
+        InvokeVoid(hl::scripting::EntityVirtualSlot::GibMonster);
+    }
+    Schedule_t* GetSchedule() override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::GetSchedule, fn) == nullptr) {
+            return CSquadMonster::GetSchedule();
+        }
+        int id = -1;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::GetSchedule, [](asIScriptContext&) {},
+                [&id](asIScriptContext& ctx) { id = static_cast<int>(ctx.GetReturnDWord()); }) ||
+            id < 0) {
+            return CSquadMonster::GetSchedule();
+        }
+        return ResolveScriptOrStockSchedule(this, id);
+    }
+    Schedule_t* GetScheduleOfType(int Type) override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::GetScheduleOfType, fn) == nullptr) {
+            return CSquadMonster::GetScheduleOfType(Type);
+        }
+        int id = -1;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::GetScheduleOfType,
+                [Type](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(Type)); },
+                [&id](asIScriptContext& ctx) { id = static_cast<int>(ctx.GetReturnDWord()); }) ||
+            id < 0) {
+            return CSquadMonster::GetScheduleOfType(Type);
+        }
+        return ResolveScriptOrStockSchedule(this, id);
+    }
+    void TraceAttack(entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult* ptr,
+                     int bitsDamageType) override {
+        asIScriptFunction* fn = nullptr;
+        if (ptr == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::TraceAttack, fn) == nullptr) {
+            CSquadMonster::TraceAttack(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
+            return;
+        }
+        auto* atkObj = AcquireEdictEntVars(pevAttacker);
+        hl::scripting::Vec3Value dir{vecDir.x, vecDir.y, vecDir.z};
+        hl::scripting::ScriptTraceResult tr;
+        tr.fAllSolid = ptr->fAllSolid != 0;
+        tr.fStartSolid = ptr->fStartSolid != 0;
+        tr.fInOpen = ptr->fInOpen != 0;
+        tr.fInWater = ptr->fInWater != 0;
+        tr.flFraction = ptr->flFraction;
+        tr.vecEndPos = {ptr->vecEndPos.x, ptr->vecEndPos.y, ptr->vecEndPos.z};
+        tr.vecPlaneNormal = {ptr->vecPlaneNormal.x, ptr->vecPlaneNormal.y, ptr->vecPlaneNormal.z};
+        tr.pHit = (ptr->pHit != nullptr && !ptr->pHit->free && g_engfuncs.pfnIndexOfEdict != nullptr)
+                      ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(ptr->pHit))
+                      : hl::scripting::EntityHandle::Invalid();
+        tr.iHitgroup = ptr->iHitgroup;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::TraceAttack,
+            [atkObj, flDamage, &dir, &tr, bitsDamageType](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, atkObj);
+                ctx.SetArgFloat(1, flDamage);
+                ctx.SetArgObject(2, &dir);
+                ctx.SetArgObject(3, &tr);
+                ctx.SetArgDWord(4, static_cast<asDWORD>(bitsDamageType));
+            },
+            [](asIScriptContext&) {});
+        g_runtime.GetDispatchRegistry().RecycleEntVars(atkObj);
+        if (!ok) {
+            CSquadMonster::TraceAttack(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
+        }
+    }
+    int TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override {
+        asIScriptFunction* fn = nullptr;
+        if (ResolveCallable(hl::scripting::EntityVirtualSlot::TakeDamage, fn) == nullptr) {
+            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+        }
+        auto* infObj = AcquireEdictEntVars(pevInflictor);
+        auto* atkObj = AcquireEdictEntVars(pevAttacker);
+        int rc = 0;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::TakeDamage,
+            [infObj, atkObj, flDamage, bitsDamageType](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, infObj);
+                ctx.SetArgObject(1, atkObj);
+                ctx.SetArgFloat(2, flDamage);
+                ctx.SetArgDWord(3, static_cast<asDWORD>(bitsDamageType));
+            },
+            [&rc](asIScriptContext& ctx) { rc = static_cast<int>(ctx.GetReturnDWord()); });
+        g_runtime.GetDispatchRegistry().RecycleEntVars(infObj);
+        g_runtime.GetDispatchRegistry().RecycleEntVars(atkObj);
+        if (!ok) {
+            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+        }
         return rc;
     }
 };
@@ -1636,6 +2550,7 @@ void HL_Script_GameDLLInit() {
     g_runtime.GetDispatchRegistry().SetTargetHookSlot(
         "CZombie::TakeDamage", hl::scripting::generated::FindGeneratedHookId("CZombie::TakeDamage"));
     hl::scripting::HookTable::SetEntitySpawnCallback(TrySpawnScriptedEntityTrampoline, &g_runtime);
+    g_runtime.GetScheduleRegistry().SetUnloadCallback(ResetSchedulesForUnloadingModule);
 #endif
     if (!g_cvarsRegistered) {
         CVAR_REGISTER(&g_cvarAsEnable);

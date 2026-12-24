@@ -2,7 +2,7 @@
 
 This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`).
 
-All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a13e837800f9afe7f22b9de95967`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
+All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4c7c8348b87a3492049c0f6bd66`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
 
 ## Summary of Patched Upstream Issues
 
@@ -13,6 +13,7 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 | JIT-003 | `8505a4b` | Performance (`PERF-001`) | `config.hpp`, `runtime.{hpp,cpp}`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` | Fixed in patch (`backedge_suspend_poll`) |
 | JIT-004 | `8505a4b` | Portability / ABI | `config.hpp`, `bytecode2c.cpp`, `runtime.{hpp,cpp}` (`LINUX_GCC_X86`, MSVC guards) | Fixed in patch |
 | JIT-005 | `f7b1a92` | Blocker (AOT `/TC`) | `include/angelsea/detail/bytecode2c.hpp` (`emitted_forward_decls`) | Fixed in patch |
+| JIT-006 | `2a846c8` | Safety / Budgeting | `runtime.{hpp,cpp}`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` (`asea_set_poll_steps_callback`, non-leaf entry call polling) | Fixed in patch |
 
 ## JIT-001: Invalid Enum Values in `JitConfig` Defaults Under UBSan
 
@@ -64,6 +65,15 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 
 - **Fix (`f7b1a92`):** `emit_forward_declaration` previously deduplicated against per-function `FnState::emitted_symbols` while appending to module-wide `forward_declarations`, emitting duplicate `typedef struct { ... } asea_aot_abi<id>;` declarations across functions returning `Vector` or `EHANDLE` (rejected by MSVC `/TC`). Added `ModuleState::emitted_forward_decls` so each module-wide declaration is emitted once.
 
+## JIT-006: Weighted Suspend Steps and Non-Leaf Function-Entry Call Polling
+
+- **Fix (`2a846c8`):** Follows up on the two remaining `JIT-003` caveats:
+  1. Adds `asea_set_poll_steps_callback` (declared via `extern "C"` in `ScriptJitManager.cpp` to avoid pulling private `as_context.h`) so `ScriptContextPool` deducts weighted `budgetSteps` (`256` per loop backedge poll, `64` per non-leaf call-entry poll) instead of counting every callback as `1` step.
+  2. Emits entry polling (`entryLabel == 1`) on non-leaf functions (`asBC_Call`/`asBC_CallIntf`/`asBC_CallPtr` callers) so loop-free mutual recursion hits `ExecutionStatus::Timeout` cleanly in Mode 1 (`SafeFast`) on both MIR JIT and AOT targets.
+  3. Routes peephole-fused `virtins::FusedCompareJump` branches through `emit_cond_branch` so tight `for`/`while` loops cannot bypass backedge suspend polling.
+  4. Transitions `ctx.m_status = asEXECUTION_SUSPENDED` in `asea_poll_suspend` and `asea_poll_suspend_steps` whenever `m_doSuspend` is set (matching `asCContext::Abort()` leaving `m_status == asEXECUTION_ACTIVE`), preventing the VM from re-entering `jitFunction` at `asBC_JitEntry` on suspend/abort.
+- **Guard note:** Standalone contexts without an active `ScriptContextPool` (`g_tlsActivePool == nullptr`) return safely without aborting.
+
 ## Mode 1 (`SafeFast`) vs Mode 2 (`MaxPerf`) Caveats and Open Issues
 
 ### PERF-001 (Resolved in `JIT-003`): Mode 1 (`hack_ignore_suspend = false`) Overhead on Tight Loops
@@ -71,13 +81,13 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 - **Resolution:** `JIT-003` (`8505a4b`) replaced full VM exits on every `asBC_SUSPEND` with periodic backward-branch polling (`asea_poll_suspend` every 256 iterations), bringing Mode 1 (`SafeFast`) to **15×–56×** faster than interpreter Mode 0 across Win32 AOT, Linux x86 AOT, and Linux x64 MIR JIT while preserving `ExecutionStatus::Timeout` preemption. See [BENCHMARKS.md](BENCHMARKS.md).
 - **Historical baseline (pre-`JIT-003` Stage 4):** Mode 1 previously bounced back into the AngelScript VM on every `asBC_SUSPEND`, making compute loops slower than the interpreter (`972–1006 us` vs `539–567 us` Win32 AOT; `1086–1103 us` vs `592–595 us` Linux x86 AOT; `825–838 us` vs `338–348 us` Linux x64 MIR JIT).
 - **Safety trade-off:** Mode 1 (`SafeFast`, default) stays safe against runaway loops (`TIMEOUT`), while Mode 2 (`MaxPerf`, opt-in) disables line-cue preemption inside pure script loops for trusted code only.
-- **Remaining caveats:** Polling is emitted on loop backedges only (pure infinite mutual recursion without loops is not polled on function entry), and each callback currently accounts as 1 step in `ScriptContextPool::OnLineCallback` (so wall-clock `budgetMs` is the primary hard bound in Mode 1).
+- **Remaining caveats:** `JIT-006` (`2a846c8`) adds non-leaf entry call polling and weighted `budgetSteps` accounting (`256` backedge / `64` call-entry), verified by `stage6b_hgrunt_tests`. Leaf functions without loops still incur no polling overhead.
 
 ### Future Upstream Issues to Track
 
 1. **~~`[[gnu::always_inline]]` on MSVC~~ (resolved in `JIT-004`):** Replaced with `ASEA_HOT`/`ASEA_ALWAYS_INLINE` macros guarded for MSVC.
 2. **~~Linux x86 (`-m32`) native-call ABI coverage~~ (resolved in `JIT-004`):** Added `AbiMask::LINUX_GCC_X86` (SysV i386 `this` as first stack arg; complex `sret` returns safely fall back).
-3. **Function-entry suspend poll & step scaling (`JIT-003` follow-up):** Emit polls on function entry to catch loop-free mutual recursion, and pass/scale iteration counts into `ScriptContextPool::OnLineCallback` so `budgetSteps` matches interpreter units 1:1.
+3. **~~Function-entry suspend poll & step scaling~~ (resolved in `JIT-006`):** Added `asea_set_poll_steps_callback` and non-leaf function-entry call polling in `2a846c8`.
 4. **`hack_ignore_context_inspect` / `experimental_spill_on_native_calls`:** When Mode 2 runs scripts whose native bindings inspect call-stack line info or throw script exceptions, verify diagnostic fidelity and frame-variable visibility.
 5. **Compiler warnings in `bytecode2c.cpp` and `vendor/mir/mir-interp.c`:** `-Wmissing-field-initializers`, `-Wunused-parameter`, and GCC 4.4 `long double` union ABI notes appear during GCC 13 builds.
 6. **Non-deterministic `ExportModuleC` / timestamp hygiene & whole-module manifest hash:** Record input `.as` SHA-256 alongside `.externs` if whole-module AOT invalidation is needed in production tooling.
