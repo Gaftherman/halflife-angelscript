@@ -308,6 +308,10 @@ void DispatchSave( edict_t *pent, SAVERESTOREDATA *pSaveData )
 		CSave saveHelper( pSaveData );
 		pEntity->Save( saveHelper );
 
+#ifdef HL_ENABLE_SCRIPTING
+		HL_Script_OnEntitySave( pent );
+#endif
+
 		pTable->size = pSaveData->size - pTable->location;	// Size of entity block is data size written to block
 	}
 }
@@ -386,6 +390,10 @@ int DispatchRestore( edict_t *pent, SAVERESTOREDATA *pSaveData, int globalEntity
 
 		}
 
+#ifdef HL_ENABLE_SCRIPTING
+		HL_Script_OnEntityRestoreBegin( pent );
+#endif
+
 		if ( pEntity->ObjectCaps() & FCAP_MUST_SPAWN )
 		{
 			pEntity->Restore( restoreHelper );
@@ -399,6 +407,11 @@ int DispatchRestore( edict_t *pent, SAVERESTOREDATA *pSaveData, int globalEntity
 
 		// Again, could be deleted, get the pointer again.
 		pEntity = (CBaseEntity *)GET_PRIVATE(pent);
+
+#ifdef HL_ENABLE_SCRIPTING
+		if ( pent && !pent->free && pEntity )
+			HL_Script_OnEntityRestoreComplete( pent );
+#endif
 
 #if 0
 		if ( pEntity && pEntity->pev->globalname && globalEntity ) 

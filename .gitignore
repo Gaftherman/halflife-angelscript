@@ -9,3 +9,6 @@
 /projects/vs2019/Release/
 /projects/vs2019/Debug/
 /projects/vs2019/.vs/
+/.venv-stage3/
+__pycache__/
+*.pyc

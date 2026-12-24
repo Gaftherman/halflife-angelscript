@@ -106,7 +106,8 @@ public:
         asIScriptFunction& function,
         std::uint64_t moduleId,
         bool isLoading,
-        const std::function<void(asIScriptContext&)>& prepareArgs = {});
+        const std::function<void(asIScriptContext&)>& prepareArgs = {},
+        const std::function<void(asIScriptContext&)>& captureReturn = {});
 
     ExecutionResult ResetGlobalVars(
         asIScriptModule& module,

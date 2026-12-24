@@ -160,7 +160,8 @@ ExecutionResult ScriptContextPool::ExecuteFunction(
     asIScriptFunction& function,
     std::uint64_t moduleId,
     bool isLoading,
-    const std::function<void(asIScriptContext&)>& prepareArgs) {
+    const std::function<void(asIScriptContext&)>& prepareArgs,
+    const std::function<void(asIScriptContext&)>& captureReturn) {
     ExecutionResult result;
     if (m_engine == nullptr) {
         result.status = ExecutionStatus::EngineError;
@@ -221,6 +222,9 @@ ExecutionResult ScriptContextPool::ExecuteFunction(
 
     if (execRc == asEXECUTION_FINISHED) {
         result.status = ExecutionStatus::Ok;
+        if (captureReturn) {
+            captureReturn(*ctx);
+        }
     } else if (execRc == asEXECUTION_ABORTED || (!hadPriorTimeout && m_activeBudget->timedOut)) {
         result.status = ExecutionStatus::Timeout;
         ++m_stats.timeoutCount;

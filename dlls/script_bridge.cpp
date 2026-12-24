@@ -1,12 +1,14 @@
 #include "extdll.h"
 #include "util.h"
 #include "cbase.h"
+#include "weapons.h"
 #include "script_bridge.h"
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #include "scripting/runtime/IGoldSrcHost.h"
@@ -226,7 +228,101 @@ public:
             g_engfuncs.pfnClientPrintf(client, print_console, message.c_str());
         }
     }
+
+    std::string GetGeneratedScriptsDir() const override {
+        const std::filesystem::path scriptsDir = std::filesystem::path(GetGameDir()) / "scripts";
+        std::error_code ec;
+        if (std::filesystem::exists(scriptsDir / "hl_generated_base.as", ec)) {
+            return scriptsDir.string();
+        }
+        return "";
+    }
+
+    int GetEntityClassify(int index) const noexcept override {
+        if (!IsEdictSlotLive(index)) {
+            return 0;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        CBaseEntity* base = ent != nullptr ? static_cast<CBaseEntity*>(GET_PRIVATE(ent)) : nullptr;
+        return base != nullptr ? base->Classify() : 0;
+    }
+
+    bool IsEntityAlive(int index) const noexcept override {
+        if (!IsEdictSlotLive(index)) {
+            return false;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        CBaseEntity* base = ent != nullptr ? static_cast<CBaseEntity*>(GET_PRIVATE(ent)) : nullptr;
+        return base != nullptr && base->IsAlive() != 0;
+    }
+
+    int GetWeaponPrimaryAmmoIndex(int index) const noexcept override {
+        if (!IsEdictSlotLive(index)) {
+            return -1;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        CBasePlayerWeapon* wep = ent != nullptr ? dynamic_cast<CBasePlayerWeapon*>(static_cast<CBaseEntity*>(GET_PRIVATE(ent))) : nullptr;
+        return wep != nullptr ? wep->PrimaryAmmoIndex() : -1;
+    }
+
+    int GetWeaponItemSlot(int index) const noexcept override {
+        if (!IsEdictSlotLive(index)) {
+            return 0;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        CBasePlayerWeapon* wep = ent != nullptr ? dynamic_cast<CBasePlayerWeapon*>(static_cast<CBaseEntity*>(GET_PRIVATE(ent))) : nullptr;
+        return wep != nullptr ? wep->iItemSlot() : 0;
+    }
+
+    bool CanWeaponDeploy(int index) const noexcept override {
+        if (!IsEdictSlotLive(index)) {
+            return false;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        CBasePlayerWeapon* wep = ent != nullptr ? dynamic_cast<CBasePlayerWeapon*>(static_cast<CBaseEntity*>(GET_PRIVATE(ent))) : nullptr;
+        return wep != nullptr && wep->CanDeploy() != 0;
+    }
+
+    bool IsWeaponUseable(int index) const noexcept override {
+        if (!IsEdictSlotLive(index)) {
+            return false;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        CBasePlayerWeapon* wep = ent != nullptr ? dynamic_cast<CBasePlayerWeapon*>(static_cast<CBaseEntity*>(GET_PRIVATE(ent))) : nullptr;
+        return wep != nullptr && wep->IsUseable() != 0;
+    }
+
+    int ApplyEntityTakeDamage(int index, float damage, int bitsDamageType) override {
+        if (!IsEdictSlotLive(index)) {
+            return 0;
+        }
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr) {
+            return 0;
+        }
+        CBaseEntity* base = static_cast<CBaseEntity*>(GET_PRIVATE(ent));
+        if (base == nullptr) {
+            return 0;
+        }
+        edict_t* world = g_engfuncs.pfnPEntityOfEntIndex(0);
+        entvars_t* worldVars = world != nullptr ? &world->v : &ent->v;
+        return base->TakeDamage(worldVars, worldVars, damage, bitsDamageType);
+    }
 };
+
+using TypedZombieTakeDamageOrigFn = int (*)(void*, entvars_s*, entvars_s*, float, int);
+thread_local TypedZombieTakeDamageOrigFn g_tlsZombieOrigFn = nullptr;
+
+int CallTypedZombieOrig(void* self, void* inflictor, void* attacker, float damage, int bitsDamageType) {
+    return g_tlsZombieOrigFn != nullptr
+        ? g_tlsZombieOrigFn(
+            self,
+            static_cast<entvars_s*>(inflictor),
+            static_cast<entvars_s*>(attacker),
+            damage,
+            bitsDamageType)
+        : 0;
+}
 
 GoldSrcHost g_host;
 hl::scripting::ScriptRuntime g_runtime;
@@ -331,6 +427,143 @@ void Cmd_AsGc() {
     TraceLog("[hl_as] gc passes=%u remaining=%u\n", passes, remaining);
 }
 
+void Cmd_AsDispatchStatus() {
+    ServerPrintLine(g_runtime.FormatDispatchStatus());
+}
+
+#ifdef HL_ENABLE_STAGE3_TEST_COMMANDS
+CBaseEntity* FindOrCreateTestZombie(const char* targetname) {
+    edict_t* found = nullptr;
+    if (targetname != nullptr && targetname[0] != '\0') {
+        found = g_engfuncs.pfnFindEntityByString(nullptr, "targetname", targetname);
+    }
+    if (FNullEnt(found) || found->free) {
+        found = g_engfuncs.pfnFindEntityByString(nullptr, "classname", "monster_zombie");
+    }
+    if (FNullEnt(found) || found->free) {
+        found = g_engfuncs.pfnCreateNamedEntity(g_engfuncs.pfnAllocString("monster_zombie"));
+        if (FNullEnt(found)) {
+            return nullptr;
+        }
+        Vector spawnPos(0.0f, 0.0f, 64.0f);
+        edict_t* sp = g_engfuncs.pfnFindEntityByString(nullptr, "classname", "info_player_deathmatch");
+        if (FNullEnt(sp) || sp->free) {
+            sp = g_engfuncs.pfnFindEntityByString(nullptr, "classname", "info_player_start");
+        }
+        if (!FNullEnt(sp) && !sp->free) {
+            spawnPos = sp->v.origin;
+        }
+        found->v.origin = spawnPos;
+        if (targetname != nullptr && targetname[0] != '\0') {
+            found->v.targetname = g_engfuncs.pfnAllocString(targetname);
+        }
+        DispatchSpawn(found);
+    }
+    if (found->v.health <= 0.0f) {
+        found->v.health = 100.0f;
+    }
+    found->v.takedamage = DAMAGE_YES;
+    return static_cast<CBaseEntity*>(GET_PRIVATE(found));
+}
+
+void Cmd_AsStage3TestZombie() {
+    float dmg = 10.0f;
+    int bits = DMG_GENERIC;
+    const char* tname = "stage3_test_zombie";
+    if (g_engfuncs.pfnCmd_Argc != nullptr && g_engfuncs.pfnCmd_Argv != nullptr) {
+        const int argc = g_engfuncs.pfnCmd_Argc();
+        if (argc >= 2) {
+            dmg = static_cast<float>(std::atof(g_engfuncs.pfnCmd_Argv(1)));
+        }
+        if (argc >= 3) {
+            bits = std::atoi(g_engfuncs.pfnCmd_Argv(2));
+        }
+        if (argc >= 4) {
+            tname = g_engfuncs.pfnCmd_Argv(3);
+        }
+    }
+    EnsureRuntimeInitFromCommand();
+    CBaseEntity* z = FindOrCreateTestZombie(tname);
+    if (z == nullptr || z->pev == nullptr) {
+        ServerPrintLine("[hl_as][stage3_test_zombie] failed to find or create monster_zombie");
+        return;
+    }
+    const int idx = g_engfuncs.pfnIndexOfEdict(ENT(z->pev));
+    const float hpBefore = z->pev->health;
+    edict_t* world = g_engfuncs.pfnPEntityOfEntIndex(0);
+    entvars_t* src = world != nullptr ? &world->v : z->pev;
+    const int rc = z->TakeDamage(src, src, dmg, bits);
+    const float hpAfter = z->pev->health;
+    const auto& st = g_runtime.GetDispatchRegistry().GetStats();
+    TraceLog("[hl_as][stage3_test_zombie] edict=%d rc=%d hp_before=%.2f hp_after=%.2f delta=%.2f events=%llu override_calls=%llu original_calls=%llu fallback_calls=%llu dup_blocked=%llu reentry_blocked=%llu\n",
+        idx,
+        rc,
+        hpBefore,
+        hpAfter,
+        hpBefore - hpAfter,
+        static_cast<unsigned long long>(st.events),
+        static_cast<unsigned long long>(st.overrideCalls),
+        static_cast<unsigned long long>(st.originalCalls),
+        static_cast<unsigned long long>(st.fallbackCalls),
+        static_cast<unsigned long long>(st.duplicateOrigBlocked),
+        static_cast<unsigned long long>(st.reentryBlocked));
+}
+
+void Cmd_AsStage3GameplayDamage() {
+    float magnitude = 50.0f;
+    const char* tname = "stage3_gameplay_zombie";
+    if (g_engfuncs.pfnCmd_Argc != nullptr && g_engfuncs.pfnCmd_Argv != nullptr) {
+        const int argc = g_engfuncs.pfnCmd_Argc();
+        if (argc >= 2) {
+            magnitude = static_cast<float>(std::atof(g_engfuncs.pfnCmd_Argv(1)));
+        }
+        if (argc >= 3) {
+            tname = g_engfuncs.pfnCmd_Argv(2);
+        }
+    }
+    EnsureRuntimeInitFromCommand();
+    CBaseEntity* z = FindOrCreateTestZombie(tname);
+    if (z == nullptr || z->pev == nullptr) {
+        ServerPrintLine("[hl_as][stage3_gameplay] failed to find or create monster_zombie");
+        return;
+    }
+    z->pev->health = 100.0f;
+    z->pev->takedamage = DAMAGE_YES;
+    const int idx = g_engfuncs.pfnIndexOfEdict(ENT(z->pev));
+    const float hpBefore = z->pev->health;
+    const auto beforeSt = g_runtime.GetDispatchRegistry().GetStats();
+
+    edict_t* expEnt = g_engfuncs.pfnCreateNamedEntity(g_engfuncs.pfnAllocString("env_explosion"));
+    if (FNullEnt(expEnt)) {
+        ServerPrintLine("[hl_as][stage3_gameplay] failed to create env_explosion");
+        return;
+    }
+    expEnt->v.origin = z->pev->origin + Vector(0.0f, 0.0f, 16.0f);
+    expEnt->v.spawnflags = (2 | 4 | 8 | 16);
+    KeyValueData kvd{};
+    kvd.szClassName = const_cast<char*>("env_explosion");
+    kvd.szKeyName = const_cast<char*>("iMagnitude");
+    char magBuf[32];
+    std::snprintf(magBuf, sizeof(magBuf), "%.0f", magnitude);
+    kvd.szValue = magBuf;
+    DispatchKeyValue(expEnt, &kvd);
+    DispatchSpawn(expEnt);
+    DispatchUse(expEnt, ENT(z->pev));
+
+    const float hpAfter = z->pev->health;
+    const auto afterSt = g_runtime.GetDispatchRegistry().GetStats();
+    TraceLog("[hl_as][stage3_gameplay] edict=%d mag=%.0f hp_before=%.2f hp_after=%.2f delta=%.2f events_delta=%llu override_delta=%llu original_delta=%llu\n",
+        idx,
+        magnitude,
+        hpBefore,
+        hpAfter,
+        hpBefore - hpAfter,
+        static_cast<unsigned long long>(afterSt.events - beforeSt.events),
+        static_cast<unsigned long long>(afterSt.overrideCalls - beforeSt.overrideCalls),
+        static_cast<unsigned long long>(afterSt.originalCalls - beforeSt.originalCalls));
+}
+#endif
+
 }
 
 void HL_Script_GiveFnptrsToDll() {
@@ -361,6 +594,11 @@ void HL_Script_GameDLLInit() {
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_map_reload"), Cmd_AsMapReload);
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_map_unload"), Cmd_AsMapUnload);
     g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_gc"), Cmd_AsGc);
+    g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_dispatch_status"), Cmd_AsDispatchStatus);
+#ifdef HL_ENABLE_STAGE3_TEST_COMMANDS
+    g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_stage3_test_zombie"), Cmd_AsStage3TestZombie);
+    g_engfuncs.pfnAddServerCommand(const_cast<char*>("as_stage3_gameplay_damage"), Cmd_AsStage3GameplayDamage);
+#endif
 
     if (ShouldTrace()) {
         TraceLog("[hl_as][trace] GameDLLInit enabled=%d budget_ms=%.0f budget_steps=%.0f\n",
@@ -405,6 +643,69 @@ void HL_Script_OnEntitySpawn(edict_t* pent) {
         return;
     }
     g_runtime.OnEntitySpawn(g_engfuncs.pfnIndexOfEdict(pent));
+}
+
+void HL_Script_OnEntitySave(edict_t* pent) {
+    if (pent == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+        return;
+    }
+    g_runtime.OnEntitySave(g_engfuncs.pfnIndexOfEdict(pent));
+}
+
+void HL_Script_OnEntityRestoreBegin(edict_t* pent) {
+    if (pent == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+        return;
+    }
+    const int idx = g_engfuncs.pfnIndexOfEdict(pent);
+    g_runtime.OnEntityRestoreBegin(idx);
+    if (ShouldTrace()) {
+        TraceLog("[hl_as][trace] EntityRestoreBegin index=%d map_epoch=%llu\n",
+            idx,
+            static_cast<unsigned long long>(g_runtime.GetMapEpoch()));
+    }
+}
+
+void HL_Script_OnEntityRestoreComplete(edict_t* pent) {
+    if (pent == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+        return;
+    }
+    const int idx = g_engfuncs.pfnIndexOfEdict(pent);
+    g_runtime.OnEntityRestoreComplete(idx);
+    if (ShouldTrace()) {
+        TraceLog("[hl_as][trace] EntityRestoreComplete index=%d map_epoch=%llu\n",
+            idx,
+            static_cast<unsigned long long>(g_runtime.GetMapEpoch()));
+    }
+}
+
+extern "C" int HL_Script_Dispatch_CZombie_TakeDamage(
+    int edictIndex,
+    struct entvars_s* pevInflictor,
+    struct entvars_s* pevAttacker,
+    float flDamage,
+    int bitsDamageType,
+    int (*origFn)(void* self, struct entvars_s* pevInflictor, struct entvars_s* pevAttacker, float flDamage, int bitsDamageType),
+    void* self) {
+    edict_t* infEnt = pevInflictor != nullptr ? ENT(pevInflictor) : nullptr;
+    edict_t* atkEnt = pevAttacker != nullptr ? ENT(pevAttacker) : nullptr;
+    const int infIdx = (infEnt != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+        ? g_engfuncs.pfnIndexOfEdict(infEnt) : -1;
+    const int atkIdx = (atkEnt != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+        ? g_engfuncs.pfnIndexOfEdict(atkEnt) : -1;
+    const TypedZombieTakeDamageOrigFn prevOrig = g_tlsZombieOrigFn;
+    g_tlsZombieOrigFn = origFn;
+    const int rc = g_runtime.DispatchZombieTakeDamage(
+        edictIndex,
+        infIdx,
+        atkIdx,
+        flDamage,
+        bitsDamageType,
+        CallTypedZombieOrig,
+        self,
+        pevInflictor,
+        pevAttacker);
+    g_tlsZombieOrigFn = prevOrig;
+    return rc;
 }
 
 void HL_Script_OnServerActivate(edict_t* pEdictList, int edictCount, int clientMax) {

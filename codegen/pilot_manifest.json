@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "pilot_name": "stage3_zombie_pilot",
+  "base_classes": [
+    {
+      "name": "CBaseMonster",
+      "qualified_name": "CBaseMonster",
+      "header_file": "dlls/basemonster.h",
+      "probe_includes": [
+        "extdll.h",
+        "util.h",
+        "cbase.h",
+        "monsters.h"
+      ],
+      "adapter_type": "CBaseMonsterAdapter",
+      "script_class": "CBaseMonster",
+      "generated_variant": {
+        "script_class": "CZombiePilotVariant",
+        "base_class": "CBaseMonster",
+        "description": "Generated pilot variant inheriting from CBaseMonster; all non-TakeDamage methods are script_api_only."
+      },
+      "methods": [
+        {
+          "name": "Classify",
+          "return_type": "int",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "IsAlive",
+          "return_type": "bool",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "Spawn",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "Precache",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "OnTakeDamage",
+          "return_type": "int",
+          "params": ["float damage", "int bitsDamageType"],
+          "dispatch_mode": "script_api_only"
+        }
+      ]
+    },
+    {
+      "name": "CBasePlayerWeapon",
+      "qualified_name": "CBasePlayerWeapon",
+      "header_file": "dlls/weapons.h",
+      "probe_includes": [
+        "extdll.h",
+        "util.h",
+        "cbase.h",
+        "weapons.h"
+      ],
+      "adapter_type": "CBasePlayerWeaponAdapter",
+      "script_class": "CBasePlayerWeapon",
+      "methods": [
+        {
+          "name": "PrimaryAmmoIndex",
+          "return_type": "int",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "iItemSlot",
+          "return_type": "int",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "CanDeploy",
+          "return_type": "bool",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "IsUseable",
+          "return_type": "bool",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "Spawn",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "Precache",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "PrimaryAttack",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "SecondaryAttack",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        },
+        {
+          "name": "Reload",
+          "return_type": "void",
+          "params": [],
+          "dispatch_mode": "script_api_only"
+        }
+      ]
+    }
+  ],
+  "dispatch_hooks": [
+    {
+      "id": "CZombie.TakeDamage",
+      "source_file": "dlls/zombie.cpp",
+      "class_name": "CZombie",
+      "method_name": "TakeDamage",
+      "qualified_name": "CZombie::TakeDamage",
+      "canonical_return": "int",
+      "canonical_params": [
+        "entvars_s *",
+        "entvars_s *",
+        "float",
+        "int"
+      ],
+      "param_names": [
+        "pevInflictor",
+        "pevAttacker",
+        "flDamage",
+        "bitsDamageType"
+      ],
+      "calling_convention": {
+        "win32_msvc": "thiscall",
+        "linux_gcc_x86": "cdecl"
+      },
+      "dispatch_mode": "around_once_with_fallback",
+      "original_symbol_suffix": "__hl_as_orig_TakeDamage",
+      "bridge_function": "HL_Script_Dispatch_CZombie_TakeDamage"
+    }
+  ]
+}

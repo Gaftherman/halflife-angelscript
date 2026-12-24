@@ -54,7 +54,7 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
         return false;
     }
 
-    m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks);
+    m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities);
     m_initialized = true;
     m_pluginsLoaded = false;
 
@@ -69,6 +69,8 @@ int ScriptRuntime::Shutdown() noexcept {
     }
 
     try {
+        m_entities.ClearAll();
+        m_dispatch.ClearAll();
         m_modules.UnloadAll();
         m_hooks.ClearAll();
         if (m_engine.IsValid()) {
@@ -162,10 +164,30 @@ void ScriptRuntime::OnEntityFreed(int edictIndex) {
     if (edictIndex < 0) {
         return;
     }
+    m_entities.InvalidateEdict(edictIndex);
     if (static_cast<std::size_t>(edictIndex) >= m_slotGenerations.size()) {
         EnsureSlotGenerationsSized(edictIndex + 1);
     }
     ++m_slotGenerations[static_cast<std::size_t>(edictIndex)];
+}
+
+void ScriptRuntime::OnEntitySave(int edictIndex) {
+    (void)edictIndex;
+}
+
+void ScriptRuntime::OnEntityRestoreBegin(int edictIndex) {
+    if (edictIndex < 0) {
+        return;
+    }
+    m_entities.InvalidateEdict(edictIndex);
+    if (static_cast<std::size_t>(edictIndex) >= m_slotGenerations.size()) {
+        EnsureSlotGenerationsSized(edictIndex + 1);
+    }
+    ++m_slotGenerations[static_cast<std::size_t>(edictIndex)];
+}
+
+void ScriptRuntime::OnEntityRestoreComplete(int edictIndex) {
+    (void)edictIndex;
 }
 
 void ScriptRuntime::OnServerActivate(int edictCount, int clientMax) {
@@ -363,6 +385,69 @@ bool ScriptRuntime::UnregisterScriptCommand(const std::string& name) {
     return m_hooks.UnregisterCommand(moduleId, isLoading, name);
 }
 
+bool ScriptRuntime::RegisterZombieTakeDamage(asIScriptFunction* func) {
+    const std::uint64_t moduleId = m_pool.GetCurrentModuleId();
+    const bool isLoading = m_pool.IsCurrentModuleLoading();
+    return m_dispatch.RegisterZombieTakeDamage(moduleId, isLoading, func);
+}
+
+bool ScriptRuntime::UnregisterZombieTakeDamage() {
+    const std::uint64_t moduleId = m_pool.GetCurrentModuleId();
+    const bool isLoading = m_pool.IsCurrentModuleLoading();
+    return m_dispatch.UnregisterZombieTakeDamage(moduleId, isLoading);
+}
+
+int ScriptRuntime::DispatchZombieTakeDamage(
+    int edictIndex,
+    int inflictorIndex,
+    int attackerIndex,
+    float damage,
+    int bitsDamageType,
+    ZombieTakeDamageOrigFn origFn,
+    void* selfPtr,
+    void* inflictorPtr,
+    void* attackerPtr) {
+    if (!m_initialized) {
+        return origFn != nullptr ? origFn(selfPtr, inflictorPtr, attackerPtr, damage, bitsDamageType) : 0;
+    }
+    SyncBudgetFromHost();
+    const EntityHandle selfHandle = MakeEntityHandle(edictIndex);
+    const EntityHandle infHandle = inflictorIndex >= 0 ? MakeEntityHandle(inflictorIndex) : EntityHandle::Invalid();
+    const EntityHandle atkHandle = attackerIndex >= 0 ? MakeEntityHandle(attackerIndex) : EntityHandle::Invalid();
+    return m_dispatch.DispatchZombieTakeDamage(
+        m_pool,
+        m_modules,
+        *m_host,
+        edictIndex,
+        selfHandle,
+        infHandle,
+        atkHandle,
+        damage,
+        bitsDamageType,
+        origFn,
+        selfPtr,
+        inflictorPtr,
+        attackerPtr);
+}
+
+bool ScriptRuntime::RegisterEntityFactory(const std::string& name, EntityFactoryKind kind, asIScriptFunction* func) {
+    const std::uint64_t moduleId = m_pool.GetCurrentModuleId();
+    const bool isLoading = m_pool.IsCurrentModuleLoading();
+    return m_entities.RegisterFactory(moduleId, isLoading, name, kind, func);
+}
+
+asIScriptObject* ScriptRuntime::CreateEntityInstance(const std::string& name, EntityFactoryKind kind, EntityHandle handle) {
+    if (!m_initialized) {
+        return nullptr;
+    }
+    SyncBudgetFromHost();
+    return m_entities.CreateInstance(*this, name, kind, handle);
+}
+
+bool ScriptRuntime::ReleaseEntityInstance(EntityHandle handle) noexcept {
+    return m_entities.ReleaseInstanceByHandle(handle);
+}
+
 EntityHandle ScriptRuntime::MakeEntityHandle(int edictIndex) const noexcept {
     if (m_host == nullptr || m_mapEpoch == 0 || edictIndex < 0 || edictIndex >= m_host->GetMaxEntities()) {
         return EntityHandle::Invalid();
@@ -448,15 +533,25 @@ std::string ScriptRuntime::FormatStatus() const {
     return oss.str();
 }
 
+std::string ScriptRuntime::FormatDispatchStatus() const {
+    return m_dispatch.FormatStatus() +
+        " factories=" + std::to_string(m_entities.GetFactoryCount()) +
+        " instances=" + std::to_string(m_entities.GetInstanceCount());
+}
+
 IGoldSrcHost& ScriptRuntime::GetHost() noexcept { return *m_host; }
 const IGoldSrcHost& ScriptRuntime::GetHost() const noexcept { return *m_host; }
 ScriptEngine& ScriptRuntime::GetEngine() noexcept { return m_engine; }
 ScriptContextPool& ScriptRuntime::GetContextPool() noexcept { return m_pool; }
 ScriptHookRegistry& ScriptRuntime::GetHookRegistry() noexcept { return m_hooks; }
 ScriptModuleManager& ScriptRuntime::GetModuleManager() noexcept { return m_modules; }
+ScriptDispatchRegistry& ScriptRuntime::GetDispatchRegistry() noexcept { return m_dispatch; }
+ScriptEntityRegistry& ScriptRuntime::GetEntityRegistry() noexcept { return m_entities; }
 const ScriptContextPool& ScriptRuntime::GetContextPool() const noexcept { return m_pool; }
 const ScriptHookRegistry& ScriptRuntime::GetHookRegistry() const noexcept { return m_hooks; }
 const ScriptModuleManager& ScriptRuntime::GetModuleManager() const noexcept { return m_modules; }
+const ScriptDispatchRegistry& ScriptRuntime::GetDispatchRegistry() const noexcept { return m_dispatch; }
+const ScriptEntityRegistry& ScriptRuntime::GetEntityRegistry() const noexcept { return m_entities; }
 
 void ScriptRuntime::EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept {
     auto* self = static_cast<ScriptRuntime*>(userData);
@@ -519,6 +614,7 @@ void ScriptRuntime::CleanupMapSessionIfOpen(const char* reason) {
     m_mapSessionOpen = false;
     m_mapActivated = false;
     if (m_initialized) {
+        m_entities.ClearInstances();
         m_modules.UnloadMapModule();
         m_modules.FlushPendingUnloads();
         m_lastGcObjects = m_pool.RunBoundedGC(4);

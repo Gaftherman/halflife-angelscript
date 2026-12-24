@@ -8,33 +8,12 @@
 #include <scriptbuilder/scriptbuilder.h>
 
 #include "scripting/runtime/IGoldSrcHost.h"
+#include "scripting/runtime/ScriptDispatchRegistry.h"
+#include "scripting/runtime/ScriptEntityRegistry.h"
 
 namespace hl::scripting {
 
 namespace {
-
-struct IncludeContext {
-    std::string scriptsRoot;
-    IGoldSrcHost* host = nullptr;
-};
-
-int IncludeCallbackTrampoline(const char* include, const char* from, CScriptBuilder* builder, void* userParam) {
-    auto* ctx = static_cast<IncludeContext*>(userParam);
-    if (ctx == nullptr || builder == nullptr || include == nullptr) {
-        return asERROR;
-    }
-
-    std::string resolved;
-    std::string err;
-    if (!ScriptModuleManager::ResolveSafeScriptPath(ctx->scriptsRoot, include, from != nullptr ? from : "", resolved, err)) {
-        if (ctx->host != nullptr) {
-            ctx->host->LogError("[hl_as][include] " + err);
-        }
-        return asERROR;
-    }
-
-    return builder->AddSectionFromFile(resolved.c_str());
-}
 
 std::string Trim(const std::string& value) {
     std::size_t start = 0;
@@ -52,6 +31,34 @@ std::string NormalizeSlashes(const std::string& path) {
     std::string out = path;
     std::replace(out.begin(), out.end(), '\\', '/');
     return out;
+}
+
+struct IncludeContext {
+    std::string scriptsRoot;
+    std::string generatedRoot;
+    IGoldSrcHost* host = nullptr;
+};
+
+int IncludeCallbackTrampoline(const char* include, const char* from, CScriptBuilder* builder, void* userParam) {
+    auto* ctx = static_cast<IncludeContext*>(userParam);
+    if (ctx == nullptr || builder == nullptr || include == nullptr) {
+        return asERROR;
+    }
+
+    if (!ctx->generatedRoot.empty() && NormalizeSlashes(Trim(include)) == "hl_generated_base.as") {
+        return asSUCCESS;
+    }
+
+    std::string resolved;
+    std::string err;
+    if (!ScriptModuleManager::ResolveSafeScriptPath(ctx->scriptsRoot, include, from != nullptr ? from : "", resolved, err)) {
+        if (ctx->host != nullptr) {
+            ctx->host->LogError("[hl_as][include] " + err);
+        }
+        return asERROR;
+    }
+
+    return builder->AddSectionFromFile(resolved.c_str());
 }
 
 bool IsWithinRoot(const std::filesystem::path& root, const std::filesystem::path& candidate) {
@@ -80,11 +87,15 @@ bool ScriptModuleManager::Attach(
     asIScriptEngine& engine,
     IGoldSrcHost& host,
     ScriptContextPool& pool,
-    ScriptHookRegistry& registry) {
+    ScriptHookRegistry& registry,
+    ScriptDispatchRegistry* dispatchRegistry,
+    ScriptEntityRegistry* entityRegistry) {
     m_engine = &engine;
     m_host = &host;
     m_pool = &pool;
     m_registry = &registry;
+    m_dispatch = dispatchRegistry;
+    m_entities = entityRegistry;
     return true;
 }
 
@@ -223,8 +234,15 @@ bool ScriptModuleManager::RequestUnloadById(std::uint64_t moduleId) {
     if (m_registry != nullptr) {
         m_registry->RemoveModule(moduleId);
     }
+    if (m_dispatch != nullptr) {
+        m_dispatch->RemoveModule(moduleId);
+    }
+    if (m_entities != nullptr) {
+        m_entities->RemoveModule(moduleId);
+    }
 
-    if (rec->activeInvocations > 0 || (m_pool != nullptr && m_pool->GetDepth() > 0)) {
+    if (rec->activeInvocations > 0 || (m_pool != nullptr && m_pool->GetDepth() > 0) ||
+        (m_dispatch != nullptr && m_dispatch->GetDispatchDepth() > 0)) {
         if (std::find(m_pendingUnloads.begin(), m_pendingUnloads.end(), moduleId) == m_pendingUnloads.end()) {
             m_pendingUnloads.push_back(moduleId);
         }
@@ -272,6 +290,9 @@ void ScriptModuleManager::FlushPendingUnloads() {
     if (m_registry != nullptr && m_registry->GetDispatchDepth() > 0) {
         return;
     }
+    if (m_dispatch != nullptr && m_dispatch->GetDispatchDepth() > 0) {
+        return;
+    }
 
     std::vector<std::uint64_t> remaining;
     for (std::uint64_t id : m_pendingUnloads) {
@@ -305,6 +326,11 @@ bool ScriptModuleManager::IsAnyInvocationActive() const noexcept {
 std::string ScriptModuleManager::GetModuleName(std::uint64_t moduleId) const {
     const ModuleRecord* rec = FindById(moduleId);
     return rec != nullptr ? rec->logicalName : "";
+}
+
+asIScriptModule* ScriptModuleManager::GetModuleById(std::uint64_t moduleId) const noexcept {
+    const ModuleRecord* rec = FindById(moduleId);
+    return rec != nullptr ? rec->asModule : nullptr;
 }
 
 std::string ScriptModuleManager::GetActiveMapModuleName() const {
@@ -419,10 +445,22 @@ bool ScriptModuleManager::LoadModuleInternal(
 
     ScriptContextPool::LoadingScope loadingScope(*m_pool);
     m_registry->BeginStaging(moduleId, replaceModuleId);
+    if (m_dispatch != nullptr) {
+        m_dispatch->BeginStaging(moduleId, replaceModuleId);
+    }
+    if (m_entities != nullptr) {
+        m_entities->BeginStaging(moduleId, replaceModuleId);
+    }
 
     auto failAndRollback = [&](const std::string& reason) {
         outError = reason;
         m_registry->AbortStaging(moduleId);
+        if (m_dispatch != nullptr) {
+            m_dispatch->AbortStaging(moduleId);
+        }
+        if (m_entities != nullptr) {
+            m_entities->AbortStaging(moduleId);
+        }
         if (ModuleRecord* r = FindById(moduleId)) {
             r->state = ModuleState::Unloading;
             r->asModule = nullptr;
@@ -438,8 +476,10 @@ bool ScriptModuleManager::LoadModuleInternal(
         return false;
     };
 
+    const std::string generatedDir = m_host->GetGeneratedScriptsDir();
     IncludeContext incCtx;
     incCtx.scriptsRoot = scriptsRoot;
+    incCtx.generatedRoot = generatedDir;
     incCtx.host = m_host;
 
     CScriptBuilder builder;
@@ -448,6 +488,17 @@ bool ScriptModuleManager::LoadModuleInternal(
     int rc = builder.StartNewModule(m_engine, asModName.c_str());
     if (rc < 0) {
         return failAndRollback("StartNewModule failed for " + logicalName + " (" + std::to_string(rc) + ")");
+    }
+
+    if (!generatedDir.empty()) {
+        const std::filesystem::path baseAs = std::filesystem::path(generatedDir) / "hl_generated_base.as";
+        std::error_code baseEc;
+        if (std::filesystem::exists(baseAs, baseEc) && std::filesystem::is_regular_file(baseAs, baseEc)) {
+            rc = builder.AddSectionFromFile(baseAs.string().c_str());
+            if (rc < 0) {
+                return failAndRollback("AddSectionFromFile failed for hl_generated_base.as (" + std::to_string(rc) + ")");
+            }
+        }
     }
 
     rc = builder.AddSectionFromFile(resolvedPath.c_str());
@@ -484,6 +535,12 @@ bool ScriptModuleManager::LoadModuleInternal(
     }
 
     m_registry->CommitStaging(moduleId, replaceModuleId);
+    if (m_dispatch != nullptr) {
+        m_dispatch->CommitStaging(moduleId, replaceModuleId);
+    }
+    if (m_entities != nullptr) {
+        m_entities->CommitStaging(moduleId, replaceModuleId);
+    }
     if (ModuleRecord* r = FindById(moduleId)) {
         r->state = ModuleState::Active;
     }
@@ -505,6 +562,12 @@ void ScriptModuleManager::FinalizeUnload(std::uint64_t moduleId) {
     rec->state = ModuleState::Unloading;
     if (m_registry != nullptr) {
         m_registry->RemoveModule(moduleId);
+    }
+    if (m_dispatch != nullptr) {
+        m_dispatch->RemoveModule(moduleId);
+    }
+    if (m_entities != nullptr) {
+        m_entities->RemoveModule(moduleId);
     }
     rec->asModule = nullptr;
     if (m_pool != nullptr) {

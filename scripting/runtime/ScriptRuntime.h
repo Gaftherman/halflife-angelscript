@@ -7,6 +7,8 @@
 #include "scripting/ScriptEngine.h"
 #include "scripting/runtime/EntityHandle.h"
 #include "scripting/runtime/ScriptContextPool.h"
+#include "scripting/runtime/ScriptDispatchRegistry.h"
+#include "scripting/runtime/ScriptEntityRegistry.h"
 #include "scripting/runtime/ScriptHookRegistry.h"
 #include "scripting/runtime/ScriptModuleManager.h"
 
@@ -38,6 +40,9 @@ public:
     void OnWorldSpawnEnd();
     void OnEntitySpawn(int edictIndex);
     void OnEntityFreed(int edictIndex);
+    void OnEntitySave(int edictIndex);
+    void OnEntityRestoreBegin(int edictIndex);
+    void OnEntityRestoreComplete(int edictIndex);
     void OnServerActivate(int edictCount, int clientMax);
     void OnStartFrame();
     bool OnClientConnect(int clientIndex, const char* name, const char* address);
@@ -59,11 +64,29 @@ public:
     bool RegisterScriptCommand(const std::string& name, CommandScope scope, asIScriptFunction* func);
     bool UnregisterScriptCommand(const std::string& name);
 
+    bool RegisterZombieTakeDamage(asIScriptFunction* func);
+    bool UnregisterZombieTakeDamage();
+    int DispatchZombieTakeDamage(
+        int edictIndex,
+        int inflictorIndex,
+        int attackerIndex,
+        float damage,
+        int bitsDamageType,
+        ZombieTakeDamageOrigFn origFn,
+        void* selfPtr,
+        void* inflictorPtr,
+        void* attackerPtr);
+
+    bool RegisterEntityFactory(const std::string& name, EntityFactoryKind kind, asIScriptFunction* func);
+    asIScriptObject* CreateEntityInstance(const std::string& name, EntityFactoryKind kind, EntityHandle handle);
+    bool ReleaseEntityInstance(EntityHandle handle) noexcept;
+
     EntityHandle MakeEntityHandle(int edictIndex) const noexcept;
     int ResolveEntityHandle(const EntityHandle& handle) const noexcept;
     bool IsHandleValid(const EntityHandle& handle) const noexcept;
 
     std::string FormatStatus() const;
+    std::string FormatDispatchStatus() const;
 
     IGoldSrcHost& GetHost() noexcept;
     const IGoldSrcHost& GetHost() const noexcept;
@@ -71,9 +94,13 @@ public:
     ScriptContextPool& GetContextPool() noexcept;
     ScriptHookRegistry& GetHookRegistry() noexcept;
     ScriptModuleManager& GetModuleManager() noexcept;
+    ScriptDispatchRegistry& GetDispatchRegistry() noexcept;
+    ScriptEntityRegistry& GetEntityRegistry() noexcept;
     const ScriptContextPool& GetContextPool() const noexcept;
     const ScriptHookRegistry& GetHookRegistry() const noexcept;
     const ScriptModuleManager& GetModuleManager() const noexcept;
+    const ScriptDispatchRegistry& GetDispatchRegistry() const noexcept;
+    const ScriptEntityRegistry& GetEntityRegistry() const noexcept;
 
 private:
     static void EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept;
@@ -92,6 +119,8 @@ private:
     ScriptEngine m_engine;
     ScriptContextPool m_pool;
     ScriptHookRegistry m_hooks;
+    ScriptDispatchRegistry m_dispatch;
+    ScriptEntityRegistry m_entities;
     ScriptModuleManager m_modules;
 
     std::vector<std::uint32_t> m_slotGenerations;

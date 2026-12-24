@@ -6,6 +6,8 @@
 
 #include "scripting/runtime/EntityHandle.h"
 #include "scripting/runtime/IGoldSrcHost.h"
+#include "scripting/runtime/ScriptDispatchRegistry.h"
+#include "scripting/runtime/ScriptEntityRegistry.h"
 #include "scripting/runtime/ScriptHookRegistry.h"
 #include "scripting/runtime/ScriptRuntime.h"
 
@@ -387,6 +389,135 @@ void ServerClientPrint(int clientIndex, const std::string& message) {
     rt->GetHost().ClientPrint(clientIndex, message);
 }
 
+bool DispatchRegisterZombieTakeDamage(asIScriptFunction* cb) {
+    if (cb == nullptr) {
+        return false;
+    }
+    bool ok = false;
+    if (ScriptRuntime* rt = GetActiveRuntime()) {
+        ok = rt->RegisterZombieTakeDamage(cb);
+    }
+    cb->Release();
+    return ok;
+}
+
+bool DispatchUnregisterZombieTakeDamage() {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr ? rt->UnregisterZombieTakeDamage() : false;
+}
+
+bool DispatchHasZombieTakeDamageOverride() {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr && rt->GetDispatchRegistry().HasActiveOverride();
+}
+
+bool RegisterFactoryByName(const std::string& name, const std::string& funcName, EntityFactoryKind kind) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || name.empty() || funcName.empty()) {
+        return false;
+    }
+    const std::uint64_t moduleId = rt->GetContextPool().GetCurrentModuleId();
+    asIScriptModule* mod = rt->GetModuleManager().GetModuleById(moduleId);
+    if (mod == nullptr) {
+        return false;
+    }
+    asIScriptFunction* fn = mod->GetFunctionByName(funcName.c_str());
+    if (fn == nullptr || fn->GetParamCount() != 1) {
+        return false;
+    }
+    asIScriptEngine& engine = rt->GetEngine().Ref();
+    const char* expectedAdapter = (kind == EntityFactoryKind::Monster)
+        ? "CBaseMonsterAdapter"
+        : "CBasePlayerWeaponAdapter";
+    const int expectedAdapterTypeId = engine.GetTypeIdByDecl(expectedAdapter);
+    if (expectedAdapterTypeId < 0) {
+        return false;
+    }
+    int paramTypeId = 0;
+    asDWORD paramFlags = 0;
+    if (fn->GetParam(0, &paramTypeId, &paramFlags) < 0 || paramFlags != asTM_NONE) {
+        return false;
+    }
+    if ((paramTypeId & asTYPEID_OBJHANDLE) == 0 ||
+        (paramTypeId & asTYPEID_MASK_SEQNBR) != (expectedAdapterTypeId & asTYPEID_MASK_SEQNBR)) {
+        return false;
+    }
+    const int retTypeId = fn->GetReturnTypeId();
+    if ((retTypeId & asTYPEID_OBJHANDLE) == 0 || (retTypeId & asTYPEID_SCRIPTOBJECT) == 0) {
+        return false;
+    }
+    const char* expectedBase = (kind == EntityFactoryKind::Monster)
+        ? "CBaseMonster"
+        : "CBasePlayerWeapon";
+    asITypeInfo* retInfo = engine.GetTypeInfoById(retTypeId);
+    if (retInfo == nullptr) {
+        return false;
+    }
+    bool derivesBase = false;
+    for (asITypeInfo* cur = retInfo; cur != nullptr; cur = cur->GetBaseType()) {
+        if (std::string(cur->GetName()) == expectedBase) {
+            derivesBase = true;
+            break;
+        }
+    }
+    if (!derivesBase) {
+        return false;
+    }
+    return rt->RegisterEntityFactory(name, kind, fn);
+}
+
+bool EntityFactoryRegisterMonster(const std::string& name, const std::string& funcName) {
+    return RegisterFactoryByName(name, funcName, EntityFactoryKind::Monster);
+}
+
+bool EntityFactoryRegisterWeapon(const std::string& name, const std::string& funcName) {
+    return RegisterFactoryByName(name, funcName, EntityFactoryKind::Weapon);
+}
+
+bool EntityFactorySpawnMonsterInstance(const std::string& name, const EntityHandle& handle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "EntityFactory::SpawnMonsterInstance")) {
+        return false;
+    }
+    asIScriptObject* obj = rt->CreateEntityInstance(name, EntityFactoryKind::Monster, handle);
+    if (obj == nullptr) {
+        return false;
+    }
+    obj->Release();
+    return true;
+}
+
+bool EntityFactorySpawnWeaponInstance(const std::string& name, const EntityHandle& handle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectMutationDuringLoad(*rt, "EntityFactory::SpawnWeaponInstance")) {
+        return false;
+    }
+    asIScriptObject* obj = rt->CreateEntityInstance(name, EntityFactoryKind::Weapon, handle);
+    if (obj == nullptr) {
+        return false;
+    }
+    obj->Release();
+    return true;
+}
+
+bool EntityFactoryReleaseInstance(const EntityHandle& handle) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr) {
+        return false;
+    }
+    return rt->ReleaseEntityInstance(handle);
+}
+
+asUINT EntityFactoryGetFactoryCount() {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr ? static_cast<asUINT>(rt->GetEntityRegistry().GetFactoryCount()) : 0u;
+}
+
+asUINT EntityFactoryGetInstanceCount() {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr ? static_cast<asUINT>(rt->GetEntityRegistry().GetInstanceCount()) : 0u;
+}
+
 int CheckRc(int rc, const char* context, std::string& outError) {
     if (rc < 0) {
         outError = std::string(context) + " failed with code " + std::to_string(rc);
@@ -560,6 +691,100 @@ int RegisterRuntimeBindings(asIScriptEngine& engine, ScriptRuntime& runtime, std
         rc = CheckRc(engine.RegisterGlobalFunction("bool SetEntityHealth(const EntityHandle &in, float)", asFUNCTION(ServerSetEntityHealth), asCALL_CDECL), "Server::SetEntityHealth", outError);
         if (rc < 0) return rc;
         rc = CheckRc(engine.RegisterGlobalFunction("void ClientPrint(int, const string &in)", asFUNCTION(ServerClientPrint), asCALL_CDECL), "Server::ClientPrint", outError);
+        if (rc < 0) return rc;
+    }
+
+    rc = CheckRc(engine.RegisterObjectType("CBaseMonsterAdapter", 0, asOBJ_REF), "type CBaseMonsterAdapter", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("CBaseMonsterAdapter", asBEHAVE_ADDREF, "void f()", asMETHOD(CBaseMonsterAdapter, AddRef), asCALL_THISCALL), "CBaseMonsterAdapter::AddRef", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("CBaseMonsterAdapter", asBEHAVE_RELEASE, "void f()", asMETHOD(CBaseMonsterAdapter, Release), asCALL_THISCALL), "CBaseMonsterAdapter::Release", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "bool IsValid() const", asMETHOD(CBaseMonsterAdapter, IsValid), asCALL_THISCALL), "CBaseMonsterAdapter::IsValid", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "EntityHandle GetHandle() const", asMETHOD(CBaseMonsterAdapter, GetHandle), asCALL_THISCALL), "CBaseMonsterAdapter::GetHandle", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "string GetClassname() const", asMETHOD(CBaseMonsterAdapter, GetClassname), asCALL_THISCALL), "CBaseMonsterAdapter::GetClassname", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "int Classify() const", asMETHOD(CBaseMonsterAdapter, Classify), asCALL_THISCALL), "CBaseMonsterAdapter::Classify", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "bool IsAlive() const", asMETHOD(CBaseMonsterAdapter, IsAlive), asCALL_THISCALL), "CBaseMonsterAdapter::IsAlive", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBaseMonsterAdapter", "int ApplyTakeDamage(float, int)", asMETHOD(CBaseMonsterAdapter, ApplyTakeDamage), asCALL_THISCALL), "CBaseMonsterAdapter::ApplyTakeDamage", outError);
+    if (rc < 0) return rc;
+
+    rc = CheckRc(engine.RegisterObjectType("CBasePlayerWeaponAdapter", 0, asOBJ_REF), "type CBasePlayerWeaponAdapter", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("CBasePlayerWeaponAdapter", asBEHAVE_ADDREF, "void f()", asMETHOD(CBasePlayerWeaponAdapter, AddRef), asCALL_THISCALL), "CBasePlayerWeaponAdapter::AddRef", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("CBasePlayerWeaponAdapter", asBEHAVE_RELEASE, "void f()", asMETHOD(CBasePlayerWeaponAdapter, Release), asCALL_THISCALL), "CBasePlayerWeaponAdapter::Release", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "bool IsValid() const", asMETHOD(CBasePlayerWeaponAdapter, IsValid), asCALL_THISCALL), "CBasePlayerWeaponAdapter::IsValid", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "EntityHandle GetHandle() const", asMETHOD(CBasePlayerWeaponAdapter, GetHandle), asCALL_THISCALL), "CBasePlayerWeaponAdapter::GetHandle", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "string GetClassname() const", asMETHOD(CBasePlayerWeaponAdapter, GetClassname), asCALL_THISCALL), "CBasePlayerWeaponAdapter::GetClassname", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "int PrimaryAmmoIndex() const", asMETHOD(CBasePlayerWeaponAdapter, PrimaryAmmoIndex), asCALL_THISCALL), "CBasePlayerWeaponAdapter::PrimaryAmmoIndex", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "int GetItemSlot() const", asMETHOD(CBasePlayerWeaponAdapter, GetItemSlot), asCALL_THISCALL), "CBasePlayerWeaponAdapter::GetItemSlot", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "bool CanDeploy() const", asMETHOD(CBasePlayerWeaponAdapter, CanDeploy), asCALL_THISCALL), "CBasePlayerWeaponAdapter::CanDeploy", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("CBasePlayerWeaponAdapter", "bool IsUseable() const", asMETHOD(CBasePlayerWeaponAdapter, IsUseable), asCALL_THISCALL), "CBasePlayerWeaponAdapter::IsUseable", outError);
+    if (rc < 0) return rc;
+
+    rc = CheckRc(engine.RegisterObjectType("TakeDamageContext", 0, asOBJ_REF), "type TakeDamageContext", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("TakeDamageContext", asBEHAVE_ADDREF, "void f()", asMETHOD(TakeDamageContext, AddRef), asCALL_THISCALL), "TakeDamageContext::AddRef", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("TakeDamageContext", asBEHAVE_RELEASE, "void f()", asMETHOD(TakeDamageContext, Release), asCALL_THISCALL), "TakeDamageContext::Release", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "bool IsExpired() const", asMETHOD(TakeDamageContext, IsExpired), asCALL_THISCALL), "TakeDamageContext::IsExpired", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "bool HasCalledOriginal() const", asMETHOD(TakeDamageContext, HasCalledOriginal), asCALL_THISCALL), "TakeDamageContext::HasCalledOriginal", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "int CallOriginal(float, int)", asMETHOD(TakeDamageContext, CallOriginal), asCALL_THISCALL), "TakeDamageContext::CallOriginal", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "EntityHandle GetSelf() const", asMETHOD(TakeDamageContext, GetSelf), asCALL_THISCALL), "TakeDamageContext::GetSelf", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "EntityHandle GetInflictor() const", asMETHOD(TakeDamageContext, GetInflictor), asCALL_THISCALL), "TakeDamageContext::GetInflictor", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "EntityHandle GetAttacker() const", asMETHOD(TakeDamageContext, GetAttacker), asCALL_THISCALL), "TakeDamageContext::GetAttacker", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "float GetDamage() const", asMETHOD(TakeDamageContext, GetDamage), asCALL_THISCALL), "TakeDamageContext::GetDamage", outError);
+    if (rc < 0) return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("TakeDamageContext", "int GetBitsDamageType() const", asMETHOD(TakeDamageContext, GetBitsDamageType), asCALL_THISCALL), "TakeDamageContext::GetBitsDamageType", outError);
+    if (rc < 0) return rc;
+
+    rc = CheckRc(engine.RegisterFuncdef("int ZombieTakeDamageCallback(TakeDamageContext@)"), "funcdef ZombieTakeDamageCallback", outError);
+    if (rc < 0) return rc;
+
+    {
+        ScopedNamespace ns(engine, "Dispatch");
+        rc = CheckRc(engine.RegisterGlobalFunction("bool RegisterZombieTakeDamage(ZombieTakeDamageCallback@)", asFUNCTION(DispatchRegisterZombieTakeDamage), asCALL_CDECL), "Dispatch::RegisterZombieTakeDamage", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool UnregisterZombieTakeDamage()", asFUNCTION(DispatchUnregisterZombieTakeDamage), asCALL_CDECL), "Dispatch::UnregisterZombieTakeDamage", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool HasZombieTakeDamageOverride()", asFUNCTION(DispatchHasZombieTakeDamageOverride), asCALL_CDECL), "Dispatch::HasZombieTakeDamageOverride", outError);
+        if (rc < 0) return rc;
+    }
+
+    {
+        ScopedNamespace ns(engine, "EntityFactory");
+        rc = CheckRc(engine.RegisterGlobalFunction("bool RegisterMonster(const string &in, const string &in)", asFUNCTION(EntityFactoryRegisterMonster), asCALL_CDECL), "EntityFactory::RegisterMonster", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool RegisterWeapon(const string &in, const string &in)", asFUNCTION(EntityFactoryRegisterWeapon), asCALL_CDECL), "EntityFactory::RegisterWeapon", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool SpawnMonsterInstance(const string &in, const EntityHandle &in)", asFUNCTION(EntityFactorySpawnMonsterInstance), asCALL_CDECL), "EntityFactory::SpawnMonsterInstance", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool SpawnWeaponInstance(const string &in, const EntityHandle &in)", asFUNCTION(EntityFactorySpawnWeaponInstance), asCALL_CDECL), "EntityFactory::SpawnWeaponInstance", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("bool ReleaseInstance(const EntityHandle &in)", asFUNCTION(EntityFactoryReleaseInstance), asCALL_CDECL), "EntityFactory::ReleaseInstance", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("uint GetFactoryCount()", asFUNCTION(EntityFactoryGetFactoryCount), asCALL_CDECL), "EntityFactory::GetFactoryCount", outError);
+        if (rc < 0) return rc;
+        rc = CheckRc(engine.RegisterGlobalFunction("uint GetInstanceCount()", asFUNCTION(EntityFactoryGetInstanceCount), asCALL_CDECL), "EntityFactory::GetInstanceCount", outError);
         if (rc < 0) return rc;
     }
 
