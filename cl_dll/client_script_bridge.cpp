@@ -7,10 +7,10 @@
 #include "scripting/client/ClientScriptRuntime.h"
 #include "scripting/client/IClientHost.h"
 
-#include "cl_util.h"
-#include "client_script_bridge.h"
-#include "cvardef.h"
 #include "hud.h"
+#include "cl_util.h"
+#include "cvardef.h"
+#include "client_script_bridge.h"
 
 #ifdef FillRGBA
 #undef FillRGBA

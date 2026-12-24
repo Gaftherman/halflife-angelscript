@@ -1,8 +1,8 @@
-#include "script_bridge.h"
-#include "cbase.h"
 #include "extdll.h"
 #include "util.h"
+#include "cbase.h"
 #include "weapons.h"
+#include "script_bridge.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -15,11 +15,11 @@
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/hl1/ScriptRuntime.h"
 #ifdef HL_ENABLE_STAGE3_CODEGEN
-#include "as_hooks_gen.h"
-#include "monsters.h"
 #include "schedule.h"
+#include "monsters.h"
 #include "squadmonster.h"
 #include "stage5_fields_gen.h"
+#include "as_hooks_gen.h"
 #endif
 
 namespace {
