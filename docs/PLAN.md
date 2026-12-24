@@ -67,9 +67,9 @@ Implemented on `codex/hl1-stage4-jit-client-mod` from Stage 3 published SHA `7c5
 5. **Profiling and benchmarks:** Zero-alloc 4096-sample ring buffer in `ScriptContextPool` exposed via `as_profile [reset]` and `cl_as_profile [reset]`. Full Mode 0/1/2 results recorded in [BENCHMARKS.md](BENCHMARKS.md).
 6. **CI workflow:** `.github/workflows/hl1-stage4.yml` validates Win32, Linux x86, and Linux x64 strict sanitizer builds, exports, CTests, and AOT round-trip parity/rejection.
 
-## Stage 5. Native GoldSrc API, Zero-`self` Class Overrides, Member Exposure, and Unified Metadata (In Progress)
+## Stage 5. Native GoldSrc API, Zero-`self` Class Overrides, Member Exposure, and Unified Metadata (Candidate `fa7445e7adc8051cc91a0a2bd89761d9a6403711` Verified)
 
-Base: Stage 4 published SHA `6073f533fd6ad59f08d0ea262692aed906af9310` (`exp/angelscript-hl1`, working branch `codex/hl1-stage5-native-api`).
+Implemented on `codex/hl1-stage5-native-api` from Stage 4 published SHA `6073f533fd6ad59f08d0ea262692aed906af9310`, reviewed `VERDICT: NO BLOCKERS` by Neon High pass 2 (`review/neon-review.txt`), and independently verified `VERDICT: PASS` at candidate `fa7445e7adc8051cc91a0a2bd89761d9a6403711` (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage5-evidence/pass1/STATUS.md`):
 
 1. **Clean cut of legacy adapters:** Removed `CBaseMonsterAdapter`, `CBasePlayerWeaponAdapter`, `TakeDamageContext`, `CZombiePilotVariant`, `EntityHandle` (as AS type name), `Dispatch::RegisterZombieTakeDamage`/`UnregisterZombieTakeDamage`/`HasZombieTakeDamageOverride`, and `EntityFactory::RegisterMonster`/`RegisterWeapon`. Exposed native GoldSrc types `EHANDLE`, `Vector`, `entvars_t` (ref-counted handle-backed wrapper, never raw `entvars_t*`), and `globalvars_t` (`gpGlobals`).
 2. **Zero-`self` class-method overrides only:** Scripts override engine hooks by declaring `[Override("CZombie")]` on a class inheriting from `CZombie` and `[Override("CZombie::TakeDamage")]` on its `TakeDamage` method (free-function overrides are rejected). Optional `[Name("...")]` defaults to `<module>::<Class>::<Method>`; collisions abort staging atomically. `[Priority(N)]` chains multiple overrides before invoking the original C++ body once; calling `CBaseMonster::TakeDamage` / `CBaseEntity::TakeDamage` executes the base implementation and marks the active frame completed.
