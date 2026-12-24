@@ -230,7 +230,7 @@ Stage 3 adds `cmake/Stage3Codegen.cmake`, `codegen/pilot_manifest.json`, `tools/
   - Win32: `cmake --preset server-stage3-win32 -B <build-dir> -DHL_BUILD_CODEGEN_TESTS=ON -DHL_ENABLE_STAGE3_TEST_COMMANDS=ON -DHL_STAGE3_PYTHON=<python>`, `cmake --build <build-dir> --config Release --parallel`, `ctest --test-dir <build-dir> -C Release --output-on-failure --no-tests=error`.
   - Linux x86: `cmake --preset server-stage3-linux-x86 -B <build-dir> -DHL_BUILD_CODEGEN_TESTS=ON -DHL_ENABLE_STAGE3_TEST_COMMANDS=ON`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
   - Linux x64 sanitizers: `cmake --preset stage3-linux-x64-sanitizers -B <build-dir>`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
-- **GitHub Actions CI:** `.github/workflows/hl1-stage3.yml` runs `server-stage3-win32-release`, `server-stage3-linux-x86-release`, and `stage3-linux-x64-sanitizers`, verifying pinned submodules, patch SHA-256, `pilot_manifest.json` SHA-256, single `CZombie::TakeDamage` symbol on Linux, exports/architecture, CTest pass counts, and binary hashes.
+- **GitHub Actions CI:** `.github/workflows/hl1-stage3.yml` runs `server-stage3-win32-release`, `server-stage3-linux-x86-release`, and `stage3-linux-x64-sanitizers`, verifying pinned submodules, patch SHA-256, `codegen/hl1_types.json` SHA-256, single `CZombie::TakeDamage` symbol on Linux, exports/architecture, CTest pass counts, and binary hashes.
 
 ## Stage 4. `angelscript-jit`, Client Scripting, and Modern Mod Packaging
 

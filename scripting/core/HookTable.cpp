@@ -2,14 +2,16 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 
 namespace hl::scripting {
 
 namespace {
 
 std::array<std::atomic<std::uint8_t>, HookTable::kMaxHooks> g_activeFlags{};
-std::atomic<EntitySpawnCallback> g_spawnCb{nullptr};
-std::atomic<void*> g_spawnUserData{nullptr};
+std::mutex g_spawnMutex;
+EntitySpawnCallback g_spawnCb = nullptr;
+void* g_spawnUserData = nullptr;
 
 } // namespace
 
@@ -44,16 +46,23 @@ int HookTable::GetActiveCount() noexcept {
 }
 
 void HookTable::SetEntitySpawnCallback(EntitySpawnCallback cb, void* userData) noexcept {
-    g_spawnUserData.store(userData, std::memory_order_release);
-    g_spawnCb.store(cb, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_spawnMutex);
+    g_spawnCb = cb;
+    g_spawnUserData = userData;
 }
 
 int HookTable::TrySpawnEntity(const char* mapClassname, entvars_s* pev) {
-    const EntitySpawnCallback cb = g_spawnCb.load(std::memory_order_acquire);
+    EntitySpawnCallback cb = nullptr;
+    void* userData = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_spawnMutex);
+        cb = g_spawnCb;
+        userData = g_spawnUserData;
+    }
     if (cb == nullptr || mapClassname == nullptr || pev == nullptr) {
         return 0;
     }
-    return cb(mapClassname, pev, g_spawnUserData.load(std::memory_order_acquire));
+    return cb(mapClassname, pev, userData);
 }
 
 } // namespace hl::scripting

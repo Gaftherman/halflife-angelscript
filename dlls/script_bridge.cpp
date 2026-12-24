@@ -1429,12 +1429,21 @@ void HL_Script_GetNewDLLFunctions() {}
 #ifdef HL_ENABLE_STAGE3_CODEGEN
 class CScriptedMonster : public CSquadMonster {
 public:
-    std::string m_mapClassname;
+    char m_mapClassname[64] = {};
     hl::scripting::EntityHandle m_scriptHandle;
     bool m_inScriptCall = false;
 
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            edict_t* entEdict = ENT(pev);
+            if (entEdict != nullptr) {
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
+            }
+        }
+    }
+
     void Spawn() override {
-        if (m_inScriptCall || !g_runtime.IsInitialized()) {
+        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
             CSquadMonster::Spawn();
             return;
         }
@@ -1443,6 +1452,7 @@ public:
             CSquadMonster::Spawn();
             return;
         }
+        EnsureValidHandle();
         const std::uint64_t modId = entry->moduleId;
         asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
@@ -1466,7 +1476,7 @@ public:
     }
 
     void Precache() override {
-        if (m_inScriptCall || !g_runtime.IsInitialized()) {
+        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
             CSquadMonster::Precache();
             return;
         }
@@ -1475,6 +1485,7 @@ public:
             CSquadMonster::Precache();
             return;
         }
+        EnsureValidHandle();
         const std::uint64_t modId = entry->moduleId;
         asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
@@ -1498,13 +1509,14 @@ public:
     }
 
     int Classify() override {
-        if (m_inScriptCall || !g_runtime.IsInitialized()) {
+        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
             return CSquadMonster::Classify();
         }
         const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
         if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
             return CSquadMonster::Classify();
         }
+        EnsureValidHandle();
         const std::uint64_t modId = entry->moduleId;
         asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
@@ -1531,13 +1543,14 @@ public:
     }
 
     int TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override {
-        if (m_inScriptCall || !g_runtime.IsInitialized()) {
+        if (m_inScriptCall || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
             return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
         }
         const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
         if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
             return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
         }
+        EnsureValidHandle();
         const std::uint64_t modId = entry->moduleId;
         asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
@@ -1588,21 +1601,26 @@ public:
 
 static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s* pev, void* userData) {
     auto* rt = static_cast<hl::scripting::ScriptRuntime*>(userData);
-    if (rt == nullptr || !rt->IsInitialized() || !rt->GetEntityReplacements().HasReplacements()) {
+    if (rt == nullptr || mapClassname == nullptr || pev == nullptr || !rt->IsInitialized() ||
+        !rt->GetEntityReplacements().HasReplacements()) {
+        return 0;
+    }
+    if (std::strlen(mapClassname) >= sizeof(CScriptedMonster::m_mapClassname)) {
         return 0;
     }
     if (rt->GetEntityReplacements().Find(mapClassname) == nullptr) {
         return 0;
     }
-    edict_t* entEdict = pev != nullptr ? ENT(pev) : nullptr;
-    if (entEdict == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+    edict_t* entEdict = ENT(pev);
+    if (entEdict == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr || GET_PRIVATE(entEdict) != nullptr) {
         return 0;
     }
-    CScriptedMonster* ent = GetClassPtr(reinterpret_cast<CScriptedMonster*>(pev));
+    CScriptedMonster* ent = new (pev) CScriptedMonster;
     if (ent == nullptr) {
         return 0;
     }
-    ent->m_mapClassname = mapClassname;
+    ent->pev = pev;
+    std::snprintf(ent->m_mapClassname, sizeof(ent->m_mapClassname), "%s", mapClassname);
     ent->m_scriptHandle = rt->MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
     asIScriptObject* obj = rt->CreateReplacedEntityInstance(ent->m_mapClassname, ent->m_scriptHandle);
     if (obj != nullptr) {

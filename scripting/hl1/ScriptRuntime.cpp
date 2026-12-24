@@ -71,6 +71,10 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
         m_pool.DetachCallbacks();
         m_pool.DrainAndRelease();
         m_lastRemainingRefs = m_engine.Shutdown();
+        if (m_lastRemainingRefs != 0) {
+            m_jit.DetachBeforeEngineShutdown();
+        }
+        m_jit.ResetAfterEngineShutdown();
         return false;
     }
     m_initialized = true;

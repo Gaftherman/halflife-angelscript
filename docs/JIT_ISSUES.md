@@ -66,23 +66,18 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 
 ## Mode 1 (`SafeFast`) vs Mode 2 (`MaxPerf`) Caveats and Open Issues
 
-### PERF-001: Mode 1 (`hack_ignore_suspend = false`) Is Slower Than the Interpreter on Tight Loops
+### PERF-001 (Resolved in `JIT-003`): Mode 1 (`hack_ignore_suspend = false`) Overhead on Tight Loops
 
-- **Observed behavior (50x in-process loops across all three platforms):**
-  - Win32 MSVC x86 AOT: `bench_compute` M0 `539–567 us` vs M1 `972–1006 us` vs M2 `14–15 us` (~36.6×); `bench_arrays` M0 `2258–2274 us` vs M1 `3238–3344 us` vs M2 `119–130 us` (~18.2×); `bench_native` M0 `608–622 us` vs M1 `664–667 us` vs M2 `489–496 us` (~1.25×).
-  - Linux x86 GCC 13 `-m32` AOT: `bench_compute` M0 `592–595 us` vs M1 `1086–1103 us` vs M2 `14–15 us` (~40.6×); `bench_arrays` M0 `2453–2538 us` vs M1 `3681–3733 us` vs M2 `74–130 us` (~26.3×); `bench_native` M0 `185–199 us` vs M1 `1030–1107 us` vs M2 `52–69 us` (~3.2×).
-  - Linux x64 GCC 13 MIR JIT: `bench_compute` M0 `338–348 us` vs M1 `825–838 us` vs M2 `14 us` (~24.5×); `bench_arrays` M0 `1662–1813 us` vs M1 `2806–2859 us` vs M2 `107–108 us` (~16.0×); `bench_native` M0 `129–132 us` vs M1 `224–226 us` vs M2 `23 us` (~5.6×).
-  - See [BENCHMARKS.md](BENCHMARKS.md) for full tables including percentiles and HLDS smokes.
-- **Root cause:** Mode 1 keeps `asEP_BUILD_WITHOUT_LINE_CUES = 0` and `hack_ignore_suspend = false` to preserve strict `SetLineCallback` timeout/step enforcement inside `ScriptContextPool`. Every `asBC_SUSPEND` instruction exits compiled code back into the AngelScript VM dispatch loop, turning tight loops into transition-overhead benchmarks.
-- **Safety trade-off:**
-  - **Mode 1 (`SafeFast`, default):** Safe against runaway/infinite loops (`while (true) {}` aborts with `TIMEOUT`), suitable for untrusted/mod scripts and general gameplay hooks, but incurs line-callback VM bounce overhead on compute-heavy loops.
-  - **Mode 2 (`MaxPerf`, opt-in):** Sets `asEP_BUILD_WITHOUT_LINE_CUES = 1`, `hack_ignore_suspend = true`, and enables the `CScriptArray` `array_access` fast path (`eager = true`). Delivers massive speedups (up to ~36x on Win32 x86 AOT compute), **but disables step/time preemption inside pure script loops** (an infinite loop will hang the thread). Use Mode 2 only for trusted scripts and controlled benchmarks.
-- **Future upstream/project work:** Implement a lightweight periodic/loop-backedge poll (e.g., decrementing an atomic/context step counter or deadline check only on backward branches instead of exiting to the VM on every line cue) so Mode 1 achieves both timeout safety and near-Mode-2 speed.
+- **Resolution:** `JIT-003` (`8505a4b`) replaced full VM exits on every `asBC_SUSPEND` with periodic backward-branch polling (`asea_poll_suspend` every 256 iterations), bringing Mode 1 (`SafeFast`) to **15×–56×** faster than interpreter Mode 0 across Win32 AOT, Linux x86 AOT, and Linux x64 MIR JIT while preserving `ExecutionStatus::Timeout` preemption. See [BENCHMARKS.md](BENCHMARKS.md).
+- **Historical baseline (pre-`JIT-003` Stage 4):** Mode 1 previously bounced back into the AngelScript VM on every `asBC_SUSPEND`, making compute loops slower than the interpreter (`972–1006 us` vs `539–567 us` Win32 AOT; `1086–1103 us` vs `592–595 us` Linux x86 AOT; `825–838 us` vs `338–348 us` Linux x64 MIR JIT).
+- **Safety trade-off:** Mode 1 (`SafeFast`, default) stays safe against runaway loops (`TIMEOUT`), while Mode 2 (`MaxPerf`, opt-in) disables line-cue preemption inside pure script loops for trusted code only.
+- **Remaining caveats:** Polling is emitted on loop backedges only (pure infinite mutual recursion without loops is not polled on function entry), and each callback currently accounts as 1 step in `ScriptContextPool::OnLineCallback` (so wall-clock `budgetMs` is the primary hard bound in Mode 1).
 
 ### Future Upstream Issues to Track
 
-1. **`[[gnu::always_inline]]` on MSVC:** `src/angelsea/detail/runtime.cpp:41` uses GCC/Clang attribute syntax directly; verify/guard with `__forceinline` under MSVC to stay warning-clean on higher warning levels.
-2. **Linux x86 (`-m32`) native-call ABI coverage:** `AbiMask` currently defines `WINDOWS_MSVC_X86` but no `LINUX_GCC_X86`; 32-bit Linux falls back to `GENERIC` / VM helpers for unsupported native calls.
-3. **`hack_ignore_context_inspect` / `experimental_spill_on_native_calls`:** When Mode 2 runs scripts whose native bindings inspect call-stack line info or throw script exceptions, verify diagnostic fidelity and frame-variable visibility.
-4. **Compiler warnings in `bytecode2c.cpp` and `vendor/mir/mir-interp.c`:** `-Wmissing-field-initializers`, `-Wunused-parameter`, and GCC 4.4 `long double` union ABI notes appear during GCC 13 builds.
-5. **Non-deterministic `ExportModuleC` / timestamp hygiene & whole-module manifest hash:** Record input `.as` SHA-256 alongside `.externs` if whole-module AOT invalidation is needed in production tooling.
+1. **~~`[[gnu::always_inline]]` on MSVC~~ (resolved in `JIT-004`):** Replaced with `ASEA_HOT`/`ASEA_ALWAYS_INLINE` macros guarded for MSVC.
+2. **~~Linux x86 (`-m32`) native-call ABI coverage~~ (resolved in `JIT-004`):** Added `AbiMask::LINUX_GCC_X86` (SysV i386 `this` as first stack arg; complex `sret` returns safely fall back).
+3. **Function-entry suspend poll & step scaling (`JIT-003` follow-up):** Emit polls on function entry to catch loop-free mutual recursion, and pass/scale iteration counts into `ScriptContextPool::OnLineCallback` so `budgetSteps` matches interpreter units 1:1.
+4. **`hack_ignore_context_inspect` / `experimental_spill_on_native_calls`:** When Mode 2 runs scripts whose native bindings inspect call-stack line info or throw script exceptions, verify diagnostic fidelity and frame-variable visibility.
+5. **Compiler warnings in `bytecode2c.cpp` and `vendor/mir/mir-interp.c`:** `-Wmissing-field-initializers`, `-Wunused-parameter`, and GCC 4.4 `long double` union ABI notes appear during GCC 13 builds.
+6. **Non-deterministic `ExportModuleC` / timestamp hygiene & whole-module manifest hash:** Record input `.as` SHA-256 alongside `.externs` if whole-module AOT invalidation is needed in production tooling.

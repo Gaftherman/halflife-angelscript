@@ -135,6 +135,11 @@ bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoadi
 
     auto existing = m_active.find(mapClassname);
     if (existing != m_active.end()) {
+        if (existing->second.moduleId != moduleId) {
+            Release(entry);
+            outError = "Entity replacement collision for \"" + mapClassname + "\" across active modules";
+            return false;
+        }
         Release(existing->second);
         existing->second = std::move(entry);
     } else {
