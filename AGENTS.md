@@ -1,6 +1,6 @@
 # Repository Instructions
 
-Stages 0 through 12 are finished, verified, and published on `exp/angelscript-hl1` at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`. Stage 13 (named C++ namespaces, true 1:1 client API parity, and documentation sync) passed independent Pass 1 verification at `fbd1877cc301654df108cb544788ba83b8925acc` and is publishing to `exp/angelscript-hl1` (with `archive/hl1-aot-legacy` frozen at the published SHA); Stage 14 will introduce a clean-room in-process x86-32 AsmJit JIT backend and retire offline AOT.
+Stages 0 through 13 are finished, verified, and published on `exp/angelscript-hl1` at `2ae24c82bca76d954e193a180735c3e8909cb336` (with the legacy offline AOT snapshot frozen on `archive/hl1-aot-legacy` at the same commit). Stage 14 (clean-room unified `asmjit/asmjit` in-process JIT for Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers, with complete offline AOT and `external/angelscript-jit` removal) is active on `codex/hl1-stage14-asmjit-x86-remove-aot`.
 
 The active stage and its exit criteria are defined in [docs/PLAN.md](docs/PLAN.md). Consult [docs/BUILD.md](docs/BUILD.md), [docs/TESTING.md](docs/TESTING.md), [docs/HANDOFF.md](docs/HANDOFF.md), and [docs/JIT_BACKEND_EVAL.md](docs/JIT_BACKEND_EVAL.md) before modifying build profiles, tests, or branches.
 

@@ -27,8 +27,9 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 10 published SHA | `8a5b2f7b1cdc35d8e69257eca4722aa6c1a94f2f` (verified candidate `1a1f8109d17dea60d0759f22d439ce53f5afe8ca`; 5/5 workflows green) |
 | Stage 11 published SHA | `d621dea57c9e8f56441b851e8a3812c3872e3363` (5/5 workflows green: `51754764858`, `51754764956`, `51754764887`, `51754764833`, `51754764950`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage11-evidence/publish/RELEASE.md`) |
 | Stage 12 published SHA | `a642a52a45d11fe65e779e07d96ff62b6b9d2028` (5/5 workflows green: `51760203823`, `51760203815`, `51760203916`, `51760203805`, `51760203901`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage12-evidence/publish/RELEASE.md`) |
-| Stage 13 working branch | `codex/hl1-stage13-client-1to1-namespaces-docs` (verified candidate `fbd1877cc301654df108cb544788ba83b8925acc`, from `a642a52a45d11fe65e779e07d96ff62b6b9d2028`) |
-| Planned AOT archive branch | `archive/hl1-aot-legacy` (frozen at Stage 13 published SHA before Stage 14 removes AOT) |
+| Stage 13 published SHA | `2ae24c82bca76d954e193a180735c3e8909cb336` (5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA) |
+| Stage 14 working branch | `codex/hl1-stage14-asmjit-x86-remove-aot` (from `2ae24c82bca76d954e193a180735c3e8909cb336`) |
+| AOT archive branch (frozen) | `archive/hl1-aot-legacy` (`2ae24c82bca76d954e193a180735c3e8909cb336`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
 
@@ -79,8 +80,8 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 10 | **Finished, published, and verified** | Published at `8a5b2f7b1cdc35d8e69257eca4722aa6c1a94f2f` (`1a1f8109d17dea60d0759f22d439ce53f5afe8ca`); 5/5 workflows green. |
 | 11 | **Finished, published, and verified** | Published at `d621dea57c9e8f56441b851e8a3812c3872e3363`; 5/5 workflows green (`51754764858`, `51754764956`, `51754764887`, `51754764833`, `51754764950`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage11-evidence/publish/RELEASE.md`. |
 | 12 | **Finished, published, and verified** | Published at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`; 5/5 workflows green (`51760203823`, `51760203815`, `51760203916`, `51760203805`, `51760203901`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage12-evidence/publish/RELEASE.md`. |
-| 13 | **Verified (`fbd1877`), publishing** | Independent `pass1` **PASS** (Hygiene `105/105`, Stage 0 `scout` `104/104` stripped hashes matched, Win32 `16/16`, Linux x86 `16/16`, Linux x64 sanitizers `19/19` `0` findings, `11/11` server + `5/5` client AOT `0` warnings `fallbacks=0`, `3/3` codegen determinism, live HLDS `c1a3a` on both hosts). Freeze `archive/hl1-aot-legacy` at published SHA. |
-| 14 | **Planned** | Clean-room in-process x86-32 AsmJit JIT (Zlib) replacing offline AOT; delete AOT tooling from active branch after verification. |
+| 13 | **Finished, published, and verified** | Published at `2ae24c82bca76d954e193a180735c3e8909cb336`; 5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA. |
+| 14 | **In verification** | `codex/hl1-stage14-asmjit-x86-remove-aot`: unified clean-room `asmjit/asmjit` (`c5e044a02494a0f01c2399940b7cd50e59880d67`, Zlib) backend across Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers; AOT and `angelscript-jit` removed; Win32 `18/18`, Linux x86 `18/18`, Linux x64 sanitizers `9/9` (`0` findings), hygiene `122/122` PASS. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
 

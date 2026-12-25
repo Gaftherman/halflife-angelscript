@@ -20,14 +20,12 @@ concurrency:
 env:
   EXPECTED_ANGELSCRIPT_SHA: 4857f0b48a3122967478417c1270ecef1f4fe590
   EXPECTED_ASBIND20_SHA: 345570625e978efc0fe1a6f1536f9450490708a4
-  EXPECTED_ANGELSCRIPT_JIT_SHA: 680351afa50b01563a85c7d5686e13ec1bc88861
-  EXPECTED_FMT_SHA: 407c905e45ad75fc29bf0f9bb7c5c2fd3475976f
-  EXPECTED_MIR_SHA: e317b0455fa22dcf4b75b4cb5dc960465041fa34
+  EXPECTED_ASMJIT_SHA: c5e044a02494a0f01c2399940b7cd50e59880d67
   STAGE3_DOCKER_TAG: hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18
 
 jobs:
-  stage4-win32-server-client-aot:
-    name: stage4-win32-server-client-aot
+  stage4-win32-server-client-jit:
+    name: stage4-win32-server-client-jit
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
@@ -40,17 +38,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+          git submodule update --init external/angelscript external/asbind20 external/asmjit
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $checks = @(
             @{ Path = "external/angelscript"; Expected = $env:EXPECTED_ANGELSCRIPT_SHA },
             @{ Path = "external/asbind20"; Expected = $env:EXPECTED_ASBIND20_SHA },
-            @{ Path = "external/angelscript-jit"; Expected = $env:EXPECTED_ANGELSCRIPT_JIT_SHA },
-            @{ Path = "external/angelscript-jit/vendor/fmt"; Expected = $env:EXPECTED_FMT_SHA },
-            @{ Path = "external/angelscript-jit/vendor/mir"; Expected = $env:EXPECTED_MIR_SHA }
+            @{ Path = "external/asmjit"; Expected = $env:EXPECTED_ASMJIT_SHA }
           )
           foreach ($c in $checks) {
             $actual = (& git -C $c.Path rev-parse HEAD).Trim()
@@ -71,7 +65,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r tools/requirements-stage3.txt
 
-      - name: Build and verify Stage 4 Win32 server, client, and AOT round-trip
+      - name: Build and verify Stage 4/14 Win32 server, client, and AsmJit JIT
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -80,18 +74,14 @@ jobs:
 
           $effectiveSha = (& git rev-parse HEAD).Trim()
           $asPatchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "cmake/patches/angelscript-2.39.0-alignment.patch").Hash.ToLowerInvariant()
-          $jitPatchSha = (Get-FileHash -Algorithm SHA256 -LiteralPath "cmake/patches/angelscript-jit-hl1.patch").Hash.ToLowerInvariant()
           $pyExe = (& python -c "import sys; print(sys.executable)").Trim()
 
           @(
             "effective_head_sha=$effectiveSha"
             "angelscript_sha=$env:EXPECTED_ANGELSCRIPT_SHA"
             "asbind20_sha=$env:EXPECTED_ASBIND20_SHA"
-            "angelscript_jit_sha=$env:EXPECTED_ANGELSCRIPT_JIT_SHA"
-            "fmt_sha=$env:EXPECTED_FMT_SHA"
-            "mir_sha=$env:EXPECTED_MIR_SHA"
+            "asmjit_sha=$env:EXPECTED_ASMJIT_SHA"
             "angelscript_patch_sha256=$asPatchSha"
-            "angelscript_jit_patch_sha256=$jitPatchSha"
             "preset=server-stage4-win32"
           ) | Out-File -FilePath (Join-Path $outDir "manifest.txt") -Encoding utf8
 
@@ -109,7 +99,6 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
           $vsInstall = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
           $dumpbin = Get-ChildItem -Path (Join-Path $vsInstall "VC\Tools\MSVC") -Recurse -Filter "dumpbin.exe" | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1 -ExpandProperty FullName
-          $vcvars = Join-Path $vsInstall "VC\Auxiliary\Build\vcvarsall.bat"
 
           foreach ($pair in @(
             @{ Name = "hl.dll"; Syms = @("GiveFnptrsToDll", "GetEntityAPI2", "GetNewDLLFunctions") },
@@ -130,28 +119,6 @@ jobs:
             }
           }
 
-          $aotDir = Join-Path $outDir "aot"
-          New-Item -ItemType Directory -Path $aotDir -Force | Out-Null
-          $aotExe = Join-Path $buildDir "tools\Release\hl_as_aot_compiler.exe"
-          $shim = Get-ChildItem -Path (Join-Path $buildDir "external\angelscript-jit-staged") -Recurse -Filter "msvc_shim.h" | Select-Object -First 1 -ExpandProperty FullName
-          if ([string]::IsNullOrWhiteSpace($shim)) { throw "Missing msvc_shim.h in staged angelscript-jit tree" }
-          & $aotExe --script "tests/scripting/stage4_bench/bench_compute.as" --out-base (Join-Path $aotDir "bench_compute") --mode 1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmd /c "`"$vcvars`" x86 >nul && cl /nologo /TC /O2 /Oi /Ot /GL /LD /MT /FI`"$shim`" /DASEA_SUPPORT=1 /Fe:`"$aotDir\bench_compute.aot.dll`" /Fo:`"$aotDir\bench_compute.obj`" `"$aotDir\bench_compute.c`" /link /LTCG"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $aotExe --script "tests/scripting/stage4_bench/bench_compute.as" --verify-load (Join-Path $aotDir "bench_compute") --mode 1 --run-cmd CmdBenchCompute 2>&1 | Tee-Object -FilePath (Join-Path $outDir "aot-verify.log")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tampered = Join-Path $aotDir "bench_compute_tampered.as"
-          (Get-Content -Raw -LiteralPath "tests/scripting/stage4_bench/bench_compute.as").Replace("200", "201") | Set-Content -NoNewline -LiteralPath $tampered
-          & $aotExe --script $tampered --verify-load (Join-Path $aotDir "bench_compute") --mode 1 --expect-reject 2>&1 | Tee-Object -FilePath (Join-Path $outDir "aot-tamper.log")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          python tools/build_mod_aot.py --client --game-dir "mod/half-life-angelscript" --build-dir $buildDir --out-dir (Join-Path $outDir "client-aot") --mode 1 --extra "hud_health_1to1.as" --extra "ev_glock_1to1.as" 2>&1 | Tee-Object -FilePath (Join-Path $outDir "client-aot.log")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          python tools/build_mod_aot.py --game-dir "mod/half-life-angelscript" --build-dir $buildDir --out-dir (Join-Path $outDir "server-aot") --mode 1 --extra "entities/monster_human_grunt.as" --extra "weapons/weapon_crowbar.as" --extra "weapons/weapon_glock.as" --extra "items/item_healthkit.as" --extra "entities/func_door_showcase.as" --extra "entities/monster_barney_showcase.as" --extra "entities/monster_ichthyosaur_showcase.as" --extra "entities/rpg_rocket_showcase.as" --extra "rules/gamerules_showcase.as" 2>&1 | Tee-Object -FilePath (Join-Path $outDir "server-aot.log")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
           $lines = @()
           foreach ($n in @("hl.dll", "client.dll")) {
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $outDir $n)).Hash.ToLowerInvariant()
@@ -163,11 +130,11 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage4-win32-server-client-aot
+          name: stage4-win32-server-client-jit
           path: ${{ runner.temp }}/stage4-win32
 
-  stage4-linux-x86-server-client-aot:
-    name: stage4-linux-x86-server-client-aot
+  stage4-linux-x86-server-client-jit:
+    name: stage4-linux-x86-server-client-jit
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -180,15 +147,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
-          git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+          git submodule update --init external/angelscript external/asbind20 external/asmjit
           test "$(git -C external/angelscript rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_SHA}"
           test "$(git -C external/asbind20 rev-parse HEAD)" = "${EXPECTED_ASBIND20_SHA}"
-          test "$(git -C external/angelscript-jit rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_JIT_SHA}"
-          test "$(git -C external/angelscript-jit/vendor/fmt rev-parse HEAD)" = "${EXPECTED_FMT_SHA}"
-          test "$(git -C external/angelscript-jit/vendor/mir rev-parse HEAD)" = "${EXPECTED_MIR_SHA}"
+          test "$(git -C external/asmjit rev-parse HEAD)" = "${EXPECTED_ASMJIT_SHA}"
 
-      - name: Build and verify Stage 4 Linux x86 server, client, and AOT round-trip
+      - name: Build and verify Stage 4/14 Linux x86 server, client, and AsmJit JIT
         shell: bash
         run: |
           set -euo pipefail
@@ -197,17 +161,13 @@ jobs:
 
           EFFECTIVE_SHA="$(git rev-parse HEAD)"
           AS_PATCH_SHA="$(sha256sum cmake/patches/angelscript-2.39.0-alignment.patch | awk '{print $1}')"
-          JIT_PATCH_SHA="$(sha256sum cmake/patches/angelscript-jit-hl1.patch | awk '{print $1}')"
 
           cat > "${OUT_DIR}/manifest.txt" <<EOF
           effective_head_sha=${EFFECTIVE_SHA}
           angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
           asbind20_sha=${EXPECTED_ASBIND20_SHA}
-          angelscript_jit_sha=${EXPECTED_ANGELSCRIPT_JIT_SHA}
-          fmt_sha=${EXPECTED_FMT_SHA}
-          mir_sha=${EXPECTED_MIR_SHA}
+          asmjit_sha=${EXPECTED_ASMJIT_SHA}
           angelscript_patch_sha256=${AS_PATCH_SHA}
-          angelscript_jit_patch_sha256=${JIT_PATCH_SHA}
           preset=server-stage4-linux-x86
           EOF
 
@@ -245,14 +205,6 @@ jobs:
               for sym in Initialize F HUD_Init HUD_VidInit HUD_Redraw HUD_Shutdown; do
                 grep -qE "[[:space:]]${sym}$" /out/client.so.exports.txt
               done
-              mkdir -p /out/aot
-              /tmp/build-s4-x86/tools/hl_as_aot_compiler --script tests/scripting/stage4_bench/bench_compute.as --out-base /out/aot/bench_compute --mode 1
-              gcc-13 -m32 -shared -O3 -msse2 -mfpmath=sse -fno-math-errno -fvisibility=hidden -flto -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o /out/aot/bench_compute.aot.so /out/aot/bench_compute.c -lm
-              /tmp/build-s4-x86/tools/hl_as_aot_compiler --script tests/scripting/stage4_bench/bench_compute.as --verify-load /out/aot/bench_compute --mode 1 --run-cmd CmdBenchCompute 2>&1 | tee /out/aot-verify.log
-              sed "s/200/201/g" tests/scripting/stage4_bench/bench_compute.as > /tmp/tampered.as
-              /tmp/build-s4-x86/tools/hl_as_aot_compiler --script /tmp/tampered.as --verify-load /out/aot/bench_compute --mode 1 --expect-reject 2>&1 | tee /out/aot-tamper.log
-              python3 tools/build_mod_aot.py --client --game-dir mod/half-life-angelscript --build-dir /tmp/build-s4-x86 --out-dir /out/client-aot --mode 1 --extra hud_health_1to1.as --extra ev_glock_1to1.as 2>&1 | tee /out/client-aot.log
-              python3 tools/build_mod_aot.py --game-dir mod/half-life-angelscript --build-dir /tmp/build-s4-x86 --out-dir /out/server-aot --mode 1 --extra entities/monster_human_grunt.as --extra weapons/weapon_crowbar.as --extra weapons/weapon_glock.as --extra items/item_healthkit.as --extra entities/func_door_showcase.as --extra entities/monster_barney_showcase.as --extra entities/monster_ichthyosaur_showcase.as --extra entities/rpg_rocket_showcase.as --extra rules/gamerules_showcase.as 2>&1 | tee /out/server-aot.log
               (cd /out && sha256sum hl.so client.so > hashes.sha256)
             '
 
@@ -260,7 +212,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: stage4-linux-x86-server-client-aot
+          name: stage4-linux-x86-server-client-jit
           path: ${{ runner.temp }}/stage4-linux-x86
 
   stage4-linux-x64-jit-sanitizers:
@@ -277,15 +229,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git submodule update --init external/angelscript external/asbind20 external/angelscript-jit
-          git -C external/angelscript-jit submodule update --init vendor/fmt vendor/mir
+          git submodule update --init external/angelscript external/asbind20 external/asmjit
           test "$(git -C external/angelscript rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_SHA}"
           test "$(git -C external/asbind20 rev-parse HEAD)" = "${EXPECTED_ASBIND20_SHA}"
-          test "$(git -C external/angelscript-jit rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_JIT_SHA}"
-          test "$(git -C external/angelscript-jit/vendor/fmt rev-parse HEAD)" = "${EXPECTED_FMT_SHA}"
-          test "$(git -C external/angelscript-jit/vendor/mir rev-parse HEAD)" = "${EXPECTED_MIR_SHA}"
+          test "$(git -C external/asmjit rev-parse HEAD)" = "${EXPECTED_ASMJIT_SHA}"
 
-      - name: Build and test Stage 4 MIR JIT with strict ASan/LSan/UBSan
+      - name: Build and test Stage 4/14 AsmJit JIT with strict ASan/LSan/UBSan
         shell: bash
         run: |
           set -euo pipefail
@@ -294,17 +243,13 @@ jobs:
 
           EFFECTIVE_SHA="$(git rev-parse HEAD)"
           AS_PATCH_SHA="$(sha256sum cmake/patches/angelscript-2.39.0-alignment.patch | awk '{print $1}')"
-          JIT_PATCH_SHA="$(sha256sum cmake/patches/angelscript-jit-hl1.patch | awk '{print $1}')"
 
           cat > "${OUT_DIR}/manifest.txt" <<EOF
           effective_head_sha=${EFFECTIVE_SHA}
           angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
           asbind20_sha=${EXPECTED_ASBIND20_SHA}
-          angelscript_jit_sha=${EXPECTED_ANGELSCRIPT_JIT_SHA}
-          fmt_sha=${EXPECTED_FMT_SHA}
-          mir_sha=${EXPECTED_MIR_SHA}
+          asmjit_sha=${EXPECTED_ASMJIT_SHA}
           angelscript_patch_sha256=${AS_PATCH_SHA}
-          angelscript_jit_patch_sha256=${JIT_PATCH_SHA}
           preset=stage4-linux-x64-jit-sanitizers
           EOF
 
@@ -321,11 +266,11 @@ jobs:
               cmake --build /tmp/build-s4-jit-san --parallel 2>&1 | tee /out/cmake-build.log
               ctest --test-dir /tmp/build-s4-jit-san --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
               cp /tmp/build-s4-jit-san/tests/scripting/stage4_jit_tests /out/
+              cp /tmp/build-s4-jit-san/tests/scripting/stage14_jit_tests /out/
               cp /tmp/build-s4-jit-san/tests/scripting/client_runtime_tests /out/
               cp /tmp/build-s4-jit-san/tests/scripting/stage11_client_tests /out/
               cp /tmp/build-s4-jit-san/tests/scripting/stage12_showcase_tests /out/
-              cp /tmp/build-s4-jit-san/tools/hl_as_aot_compiler /out/
-              (cd /out && sha256sum stage4_jit_tests client_runtime_tests stage11_client_tests stage12_showcase_tests hl_as_aot_compiler > hashes.sha256)
+              (cd /out && sha256sum stage4_jit_tests stage14_jit_tests client_runtime_tests stage11_client_tests stage12_showcase_tests > hashes.sha256)
             '
 
       - name: Upload Stage 4 Linux x64 JIT sanitizer artifact

@@ -56,3 +56,13 @@ In live HLDS on `c1a3a` (Stage 10 Pass 1, 4 entity mods with `2,213` AOT functio
 2. Add pinned `asmjit/asmjit` (Zlib) under `external/asmjit` (`ASMJIT_STATIC=TRUE`, `ASMJIT_NO_FOREIGN=TRUE`, `ASMJIT_NO_UJIT=TRUE`).
 3. Build clean-room `scripting/jit/` implementing `asIJITCompilerV2` for Win32 x86 and Linux i386 with SSE2 baseline, optional AVX2, HL1 intrinsics, cooperative polling, and fast dispatch.
 4. Delete all AOT artifacts from the active branch (`tools/hl_as_aot_compiler.cpp`, `tools/build_mod_aot.py`, `--build-aot`, `TryLoadAot`/`ExportModuleC`, `scripts/aot/`, and CI AOT steps) once Stage 14 passes the official `test_feature` suite and benchmarks on Win32, Linux x86, and Linux x64 sanitizers.
+
+
+## Stage 14 Implemented Architecture (Unified `asmjit/asmjit` Backend)
+
+Stage 14 executed the transition plan above on `codex/hl1-stage14-asmjit-x86-remove-aot`:
+- **Archive branch:** `archive/hl1-aot-legacy` frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`.
+- **Pinned dependency:** `external/asmjit` (`asmjit/asmjit` at `c5e044a02494a0f01c2399940b7cd50e59880d67`, Zlib license, static `/MT` and `-m32` / `-m64`).
+- **Removed:** `external/angelscript-jit`, `cmake/patches/angelscript-jit-hl1.patch`, `tools/hl_as_aot_compiler.cpp`, `tools/build_mod_aot.py`, and all AOT CMake/CI/packaging steps.
+- **Unified backend:** Clean-room `hl::scripting::jit` under `scripting/jit/` (`asIJITCompilerV2`) running identically across Win32 x86, Linux x86 `-m32`, and Linux x64 strict ASan/LSan/UBSan with runtime CPU detection (`CpuInfo::host()`, SSE2 mandatory baseline, AVX2/FMA detected).
+- **Verified results:** See [BENCHMARKS.md](BENCHMARKS.md) and [JIT_ISSUES.md](JIT_ISSUES.md).

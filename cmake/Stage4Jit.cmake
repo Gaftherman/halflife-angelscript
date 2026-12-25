@@ -1,238 +1,123 @@
-option(HL_ENABLE_JIT "Enable angelscript-jit (x64 MIR JIT and x86 AOT)" OFF)
-option(HL_BUILD_STAGE4_TESTS "Build Stage 4 JIT/AOT, client runtime, and template CTests" OFF)
+option(HL_ENABLE_JIT "Enable unified in-process AsmJit native JIT (Win32 x86, Linux x86, Linux x64)" OFF)
+option(HL_BUILD_STAGE4_TESTS "Build Stage 4/14 JIT, client runtime, official JIT suite, and template CTests" OFF)
 
-set(HL_JIT_SRC_DIR "${CMAKE_SOURCE_DIR}/external/angelscript-jit")
-set(HL_JIT_PATCH_FILE "${CMAKE_SOURCE_DIR}/cmake/patches/angelscript-jit-hl1.patch")
-
-foreach(_hl_jit_req IN ITEMS
-  "${HL_JIT_SRC_DIR}/CMakeLists.txt"
-  "${HL_JIT_SRC_DIR}/include/angelsea.hpp"
-  "${HL_JIT_SRC_DIR}/include/angelsea/config.hpp"
-  "${HL_JIT_SRC_DIR}/vendor/fmt/CMakeLists.txt"
-  "${HL_JIT_SRC_DIR}/vendor/mir/mir.h"
-  "${HL_JIT_PATCH_FILE}"
-)
-  if(NOT EXISTS "${_hl_jit_req}")
-    message(FATAL_ERROR "Required angelscript-jit dependency missing: ${_hl_jit_req}")
-  endif()
-endforeach()
-
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${HL_JIT_PATCH_FILE}"
-  "${HL_JIT_SRC_DIR}/include/angelsea/config.hpp"
-)
-
-file(SIZE "${HL_JIT_PATCH_FILE}" _hl_jit_patch_size)
-if(NOT _hl_jit_patch_size GREATER 0)
-  message(FATAL_ERROR "Required angelscript-jit patch is empty: ${HL_JIT_PATCH_FILE}")
+set(HL_ASMJIT_SRC_DIR "${CMAKE_SOURCE_DIR}/external/asmjit")
+if(NOT EXISTS "${HL_ASMJIT_SRC_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "Required asmjit dependency missing: ${HL_ASMJIT_SRC_DIR}/CMakeLists.txt")
 endif()
 
-find_package(Git REQUIRED)
-file(SHA256 "${HL_JIT_PATCH_FILE}" _hl_jit_patch_sha)
-file(SHA256 "${HL_JIT_SRC_DIR}/include/angelsea/config.hpp" _hl_jit_cfg_sha)
-string(SUBSTRING "${_hl_jit_patch_sha}" 0 16 _hl_jit_patch_short)
-string(SUBSTRING "${_hl_jit_cfg_sha}" 0 16 _hl_jit_cfg_short)
-set(_hl_jit_stage_parent "${CMAKE_BINARY_DIR}/external/angelscript-jit-staged")
-set(_hl_jit_stage_root "${_hl_jit_stage_parent}/${_hl_jit_patch_short}-${_hl_jit_cfg_short}")
-set(_hl_jit_stage_tmp "${_hl_jit_stage_parent}/${_hl_jit_patch_short}-${_hl_jit_cfg_short}.tmp")
-set(_hl_jit_stage_marker "${_hl_jit_stage_root}/.stage-complete")
-set(_hl_jit_expected_marker "patch_sha256=${_hl_jit_patch_sha}\nconfig_sha256=${_hl_jit_cfg_sha}\n")
-set(_hl_jit_ready FALSE)
-if(EXISTS "${_hl_jit_stage_marker}")
-  file(READ "${_hl_jit_stage_marker}" _hl_jit_actual)
-  if("${_hl_jit_actual}" STREQUAL "${_hl_jit_expected_marker}")
-    set(_hl_jit_ready TRUE)
-  endif()
-endif()
-if(NOT _hl_jit_ready)
-  file(READ "${HL_JIT_PATCH_FILE}" _hl_jit_patch_raw)
-  string(REPLACE "\r\n" "\n" _hl_jit_patch_lf "${_hl_jit_patch_raw}")
-  set(_hl_jit_header_lines "")
-  string(REGEX MATCHALL "(^|\n)--- [^\n]+" _hl_jit_minus "${_hl_jit_patch_lf}")
-  string(REGEX MATCHALL "(^|\n)\\+\\+\\+ [^\n]+" _hl_jit_plus "${_hl_jit_patch_lf}")
-  list(APPEND _hl_jit_header_lines ${_hl_jit_minus} ${_hl_jit_plus})
-  set(_hl_jit_touched 0)
-  foreach(_hl_jit_line IN LISTS _hl_jit_header_lines)
-    string(REGEX REPLACE "^\n" "" _hl_jit_line "${_hl_jit_line}")
-    string(REGEX REPLACE "^(--- |\\+\\+\\+ )" "" _hl_jit_rel "${_hl_jit_line}")
-    string(REGEX REPLACE "\t.*$" "" _hl_jit_rel "${_hl_jit_rel}")
-    string(STRIP "${_hl_jit_rel}" _hl_jit_rel)
-    if(_hl_jit_rel STREQUAL "/dev/null")
-      continue()
-    endif()
-    string(REGEX REPLACE "^(a/|b/)" "" _hl_jit_rel "${_hl_jit_rel}")
-    if(NOT _hl_jit_rel MATCHES "^(include|src)/"
-       OR _hl_jit_rel MATCHES "(^|/)\\.\\.($|/)"
-       OR _hl_jit_rel MATCHES "\\\\"
-       OR _hl_jit_rel MATCHES ":")
-      message(FATAL_ERROR "Unsafe or unexpected patch target path in ${HL_JIT_PATCH_FILE}: ${_hl_jit_rel}")
-    endif()
-    math(EXPR _hl_jit_touched "${_hl_jit_touched} + 1")
-  endforeach()
-  if(_hl_jit_touched EQUAL 0)
-    message(FATAL_ERROR "No include/ or src/ file paths found in patch: ${HL_JIT_PATCH_FILE}")
-  endif()
+_hl_save_var(ASMJIT_STATIC _hl_has_asmjit_static _hl_saved_asmjit_static)
+_hl_save_var(ASMJIT_TEST _hl_has_asmjit_test _hl_saved_asmjit_test)
+_hl_save_var(ASMJIT_NO_NATVIS _hl_has_asmjit_natvis _hl_saved_asmjit_natvis)
+_hl_save_var(ASMJIT_NO_INSTALL _hl_has_asmjit_inst _hl_saved_asmjit_inst)
+_hl_save_var(ASMJIT_NO_FOREIGN _hl_has_asmjit_foreign _hl_saved_asmjit_foreign)
+_hl_save_var(ASMJIT_NO_AARCH64 _hl_has_asmjit_a64 _hl_saved_asmjit_a64)
+_hl_save_var(ASMJIT_NO_UJIT _hl_has_asmjit_ujit _hl_saved_asmjit_ujit)
+_hl_save_var(CMAKE_POLICY_DEFAULT_CMP0077 _hl_jit_has_cmp77 _hl_jit_saved_cmp77)
+_hl_save_var(CMAKE_MSVC_RUNTIME_LIBRARY _hl_jit_has_msvc_rt _hl_jit_saved_msvc_rt)
 
-  file(REMOVE_RECURSE "${_hl_jit_stage_tmp}" "${_hl_jit_stage_root}")
-  file(MAKE_DIRECTORY "${_hl_jit_stage_tmp}")
-  file(COPY "${HL_JIT_SRC_DIR}/" DESTINATION "${_hl_jit_stage_tmp}"
-    PATTERN ".git" EXCLUDE
-    PATTERN "tests/vendor" EXCLUDE
-    PATTERN "vendor/angelscript" EXCLUDE
-    PATTERN "vendor/mir/c-tests" EXCLUDE
-    PATTERN "vendor/mir/c-benchmarks" EXCLUDE
-    PATTERN "vendor/mir/mir-tests" EXCLUDE
-    PATTERN "vendor/mir/adt-tests" EXCLUDE
-    PATTERN "vendor/fmt/test" EXCLUDE
-    PATTERN "vendor/fmt/doc" EXCLUDE
-  )
-  foreach(_hl_jit_step IN ITEMS check apply)
-    if(_hl_jit_step STREQUAL "check")
-      set(_hl_jit_args --check --ignore-whitespace --whitespace=nowarn "${HL_JIT_PATCH_FILE}")
-    else()
-      set(_hl_jit_args --ignore-whitespace --whitespace=nowarn "${HL_JIT_PATCH_FILE}")
-    endif()
-    execute_process(
-      COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${_hl_jit_stage_parent}"
-        "${GIT_EXECUTABLE}" -c core.autocrlf=false apply ${_hl_jit_args}
-      WORKING_DIRECTORY "${_hl_jit_stage_tmp}"
-      RESULT_VARIABLE _hl_jit_apply_rc
-      ERROR_VARIABLE _hl_jit_apply_err
-    )
-    if(NOT _hl_jit_apply_rc EQUAL 0)
-      file(REMOVE_RECURSE "${_hl_jit_stage_tmp}")
-      message(FATAL_ERROR "Failed to ${_hl_jit_step} angelscript-jit patch: ${_hl_jit_apply_err}")
-    endif()
-  endforeach()
-  file(WRITE "${_hl_jit_stage_tmp}/.stage-complete" "${_hl_jit_expected_marker}")
-  file(RENAME "${_hl_jit_stage_tmp}" "${_hl_jit_stage_root}")
-endif()
-set(HL_JIT_BUILD_SRC_DIR "${_hl_jit_stage_root}")
-
-set(ASEA_ANGELSCRIPT_SYSTEM ON CACHE BOOL "" FORCE)
-set(ASEA_ANGELSCRIPT_ROOT "${HL_AS_SDK_DIR}" CACHE STRING "" FORCE)
-set(ASEA_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-set(ASEA_FMT_SYSTEM OFF CACHE BOOL "" FORCE)
-set(ASEA_MIR_SYSTEM OFF CACHE BOOL "" FORCE)
-set(ASEA_FMT_ROOT "${HL_JIT_BUILD_SRC_DIR}/vendor/fmt" CACHE STRING "" FORCE)
-set(ASEA_MIR_ROOT "${HL_JIT_BUILD_SRC_DIR}/vendor/mir" CACHE STRING "" FORCE)
-if(CMAKE_SIZEOF_VOID_P EQUAL 4)
-  set(ASEA_NO_MIR ON CACHE BOOL "" FORCE)
-else()
-  set(ASEA_NO_MIR OFF CACHE BOOL "" FORCE)
-endif()
-
-set(_hl_jit_saved_msvc_rt "")
-set(_hl_jit_had_msvc_rt FALSE)
-if(DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
-  set(_hl_jit_had_msvc_rt TRUE)
-  set(_hl_jit_saved_msvc_rt "${CMAKE_MSVC_RUNTIME_LIBRARY}")
-endif()
+set(ASMJIT_STATIC ON CACHE BOOL "" FORCE)
+set(ASMJIT_TEST OFF CACHE BOOL "" FORCE)
+set(ASMJIT_NO_NATVIS ON CACHE BOOL "" FORCE)
+set(ASMJIT_NO_INSTALL ON CACHE BOOL "" FORCE)
+set(ASMJIT_NO_FOREIGN ON CACHE BOOL "" FORCE)
+set(ASMJIT_NO_AARCH64 ON CACHE BOOL "" FORCE)
+set(ASMJIT_NO_UJIT ON CACHE BOOL "" FORCE)
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-set(_hl_jit_saved_cmp0077 "")
-set(_hl_jit_had_cmp0077 FALSE)
-if(DEFINED CMAKE_POLICY_DEFAULT_CMP0077)
-  set(_hl_jit_had_cmp0077 TRUE)
-  set(_hl_jit_saved_cmp0077 "${CMAKE_POLICY_DEFAULT_CMP0077}")
-endif()
-set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 add_subdirectory(
-  "${HL_JIT_BUILD_SRC_DIR}"
-  "${CMAKE_BINARY_DIR}/external/angelscript-jit-build"
+  "${HL_ASMJIT_SRC_DIR}"
+  "${CMAKE_BINARY_DIR}/external/asmjit-build"
   EXCLUDE_FROM_ALL
 )
-if(_hl_jit_had_cmp0077)
-  set(CMAKE_POLICY_DEFAULT_CMP0077 "${_hl_jit_saved_cmp0077}")
-else()
-  unset(CMAKE_POLICY_DEFAULT_CMP0077)
-endif()
 
-if(_hl_jit_had_msvc_rt)
-  set(CMAKE_MSVC_RUNTIME_LIBRARY "${_hl_jit_saved_msvc_rt}")
-else()
-  unset(CMAKE_MSVC_RUNTIME_LIBRARY)
-endif()
+_hl_restore_var(CMAKE_POLICY_DEFAULT_CMP0077 _hl_jit_has_cmp77 _hl_jit_saved_cmp77)
+_hl_restore_var(CMAKE_MSVC_RUNTIME_LIBRARY _hl_jit_has_msvc_rt _hl_jit_saved_msvc_rt)
+_hl_restore_var(ASMJIT_STATIC _hl_has_asmjit_static _hl_saved_asmjit_static)
+_hl_restore_var(ASMJIT_TEST _hl_has_asmjit_test _hl_saved_asmjit_test)
+_hl_restore_var(ASMJIT_NO_NATVIS _hl_has_asmjit_natvis _hl_saved_asmjit_natvis)
+_hl_restore_var(ASMJIT_NO_INSTALL _hl_has_asmjit_inst _hl_saved_asmjit_inst)
+_hl_restore_var(ASMJIT_NO_FOREIGN _hl_has_asmjit_foreign _hl_saved_asmjit_foreign)
+_hl_restore_var(ASMJIT_NO_AARCH64 _hl_has_asmjit_a64 _hl_saved_asmjit_a64)
+_hl_restore_var(ASMJIT_NO_UJIT _hl_has_asmjit_ujit _hl_saved_asmjit_ujit)
 
-if(TARGET asea_angelscript)
-  target_link_libraries(asea_angelscript INTERFACE angelscript)
-endif()
-
-foreach(_hl_jit_tgt IN ITEMS angelsea fmt asea_mir)
-  if(TARGET "${_hl_jit_tgt}")
-    get_target_property(_hl_tgt_type "${_hl_jit_tgt}" TYPE)
-    if(NOT _hl_tgt_type STREQUAL "INTERFACE_LIBRARY")
-      if(MSVC)
-        set_target_properties("${_hl_jit_tgt}" PROPERTIES
-          MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
-        )
-      endif()
-      if(UNIX AND NOT APPLE)
-        set_target_properties("${_hl_jit_tgt}" PROPERTIES
-          POSITION_INDEPENDENT_CODE ON
-        )
-      endif()
-      if(HL_SCRIPT_SANITIZERS AND NOT _hl_jit_tgt STREQUAL "fmt")
-        target_compile_options("${_hl_jit_tgt}" PRIVATE
-          -fsanitize=address,undefined
-          -fno-sanitize-recover=all
-          -fno-omit-frame-pointer
-        )
-      endif()
-    endif()
+if(TARGET asmjit)
+  if(MSVC)
+    set_target_properties(asmjit PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
   endif()
-endforeach()
-
-target_link_libraries(hl_script_runtime PRIVATE angelsea)
-target_compile_definitions(hl_script_runtime PUBLIC HL_ENABLE_JIT=1)
-if(CMAKE_SIZEOF_VOID_P EQUAL 4)
-  target_compile_definitions(hl_script_runtime PUBLIC ASEA_NO_MIR=1)
+  if(UNIX AND NOT APPLE)
+    set_target_properties(asmjit PROPERTIES
+      POSITION_INDEPENDENT_CODE ON
+    )
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(asmjit PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
 endif()
 
-add_executable(hl_as_aot_compiler "${CMAKE_SOURCE_DIR}/tools/hl_as_aot_compiler.cpp")
-target_compile_features(hl_as_aot_compiler PRIVATE cxx_std_20)
-target_include_directories(hl_as_aot_compiler PRIVATE "${CMAKE_SOURCE_DIR}/engine")
-target_link_libraries(hl_as_aot_compiler PRIVATE hl_script_runtime angelsea)
-target_compile_definitions(hl_as_aot_compiler PRIVATE HL_ENABLE_JIT=1)
-if(CMAKE_SIZEOF_VOID_P EQUAL 4)
-  target_compile_definitions(hl_as_aot_compiler PRIVATE ASEA_NO_MIR=1)
-endif()
-set_target_properties(hl_as_aot_compiler PROPERTIES
+set(HL_AS_JIT_SOURCES
+  "${CMAKE_SOURCE_DIR}/scripting/jit/AsmJitCompiler.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/BytecodeAnalysis.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/BytecodeHelpers.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/EmitCalls.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/EmitControlFlow.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/EmitHl1Intrinsics.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/EmitNumeric.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/EmitStackMemory.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/Emitter.cpp"
+)
+
+add_library(hl_as_jit STATIC ${HL_AS_JIT_SOURCES})
+target_compile_features(hl_as_jit PUBLIC cxx_std_20)
+target_include_directories(hl_as_jit
+  PUBLIC "${CMAKE_SOURCE_DIR}"
+  PRIVATE "${HL_AS_SDK_DIR}/angelscript/source"
+)
+target_link_libraries(hl_as_jit PUBLIC angelscript asmjit::asmjit)
+set_target_properties(hl_as_jit PROPERTIES
   CXX_STANDARD 20
   CXX_STANDARD_REQUIRED ON
-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
 )
 if(MSVC)
-  set_target_properties(hl_as_aot_compiler PROPERTIES
+  set_target_properties(hl_as_jit PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
   )
+  target_compile_options(hl_as_jit PRIVATE /W3 /GR)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    target_compile_options(hl_as_jit PRIVATE /arch:SSE2)
+  endif()
+elseif(UNIX AND NOT APPLE)
+  set_target_properties(hl_as_jit PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(hl_as_jit PRIVATE -fno-strict-aliasing)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    target_compile_options(hl_as_jit PRIVATE -msse2 -mfpmath=sse)
+  endif()
 endif()
 if(HL_SCRIPT_SANITIZERS)
-  target_compile_options(hl_as_aot_compiler PRIVATE
-    -fsanitize=address,undefined
-    -fno-sanitize-recover=all
-    -fno-omit-frame-pointer
-  )
-  target_link_options(hl_as_aot_compiler PRIVATE
+  target_compile_options(hl_as_jit PRIVATE
     -fsanitize=address,undefined
     -fno-sanitize-recover=all
     -fno-omit-frame-pointer
   )
 endif()
+
+target_link_libraries(hl_script_runtime PRIVATE hl_as_jit)
+target_compile_definitions(hl_script_runtime PUBLIC HL_ENABLE_JIT=1)
 
 if(HL_BUILD_STAGE4_TESTS)
   add_executable(stage4_jit_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage4JitTests.cpp")
   target_compile_features(stage4_jit_tests PRIVATE cxx_std_20)
-  target_link_libraries(stage4_jit_tests PRIVATE hl_script_runtime angelsea)
-  target_compile_definitions(stage4_jit_tests PRIVATE
-    HL_ENABLE_JIT=1
-    HL_JIT_SRC_DIR="${HL_JIT_BUILD_SRC_DIR}"
-  )
-  if(CMAKE_SIZEOF_VOID_P EQUAL 4)
-    target_compile_definitions(stage4_jit_tests PRIVATE ASEA_NO_MIR=1)
-  endif()
+  target_link_libraries(stage4_jit_tests PRIVATE hl_script_runtime hl_as_jit)
+  target_compile_definitions(stage4_jit_tests PRIVATE HL_ENABLE_JIT=1)
   set_target_properties(stage4_jit_tests PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
@@ -255,12 +140,126 @@ if(HL_BUILD_STAGE4_TESTS)
       -fno-omit-frame-pointer
     )
   endif()
-  add_test(
-    NAME stage4_jit_tests
-    COMMAND stage4_jit_tests
+  add_test(NAME stage4_jit_tests COMMAND stage4_jit_tests)
+
+  add_executable(stage14_jit_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage14JitTests.cpp")
+  target_compile_features(stage14_jit_tests PRIVATE cxx_std_20)
+  target_link_libraries(stage14_jit_tests PRIVATE hl_script_runtime hl_as_jit)
+  target_compile_definitions(stage14_jit_tests PRIVATE HL_ENABLE_JIT=1)
+  set_target_properties(stage14_jit_tests PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
   )
+  if(MSVC)
+    set_target_properties(stage14_jit_tests PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
   if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests PROPERTIES
+    target_compile_options(stage14_jit_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage14_jit_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage14_jit_tests COMMAND stage14_jit_tests)
+
+  file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tfj_manifest_text)
+  string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tfj_match "${_hl_tfj_manifest_text}")
+  if(NOT _hl_tfj_match)
+    message(FATAL_ERROR "Failed to parse test_feature source list for test_feature_jit from ${HL_AS_TEST_FEATURE_MANIFEST}")
+  endif()
+  string(REGEX REPLACE "[ \t\r\n]+" ";" _hl_tfj_raw_sources "${CMAKE_MATCH_1}")
+  set(_hl_tfj_sources "")
+  foreach(_hl_entry IN LISTS _hl_tfj_raw_sources)
+    if(_hl_entry STREQUAL "")
+      continue()
+    endif()
+    set(_hl_abs_src "${_hl_entry}")
+    cmake_path(ABSOLUTE_PATH _hl_abs_src BASE_DIRECTORY "${HL_AS_TEST_FEATURE_DIR}/projects/cmake" NORMALIZE)
+    if(NOT _hl_abs_src IN_LIST _hl_common_addons_norm)
+      list(APPEND _hl_tfj_sources "${_hl_abs_src}")
+    endif()
+  endforeach()
+
+  add_library(hl_tfj_shim STATIC "${CMAKE_SOURCE_DIR}/tests/scripting/TestFeatureJitMain.cpp")
+  target_compile_features(hl_tfj_shim PRIVATE cxx_std_20)
+  target_link_libraries(hl_tfj_shim PUBLIC hl_as_jit)
+  set_target_properties(hl_tfj_shim PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+  )
+
+  add_executable(test_feature_jit ${_hl_tfj_sources})
+  target_include_directories(test_feature_jit PRIVATE "${HL_AS_TEST_FEATURE_DIR}/source")
+  target_link_libraries(test_feature_jit PRIVATE hl_tfj_shim hl_script_addons angelscript)
+  set_target_properties(test_feature_jit PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/test_feature_jit"
+  )
+  set(_hl_tfj_shim_sources "")
+  foreach(_hl_src IN LISTS _hl_tfj_sources)
+    if(_hl_src MATCHES "/test_feature/source/"
+       AND NOT _hl_src MATCHES "/test_addon_debugger\\.cpp$"
+       AND NOT _hl_src MATCHES "/test_compiler\\.cpp$"
+       AND NOT _hl_src MATCHES "/test_debug\\.cpp$"
+       AND NOT _hl_src MATCHES "/test_shared\\.cpp$"
+       AND NOT _hl_src MATCHES "/test_getset\\.cpp$"
+       AND NOT _hl_src MATCHES "/test_saveload\\.cpp$"
+       AND NOT _hl_src MATCHES "/utils\\.cpp$")
+      list(APPEND _hl_tfj_shim_sources "${_hl_src}")
+    endif()
+  endforeach()
+  set_target_properties(test_feature_jit PROPERTIES HL_USE_TFJ_SHIM ON)
+  if(MSVC)
+    set_source_files_properties(${_hl_tfj_shim_sources} PROPERTIES
+      COMPILE_OPTIONS "$<$<BOOL:$<TARGET_PROPERTY:HL_USE_TFJ_SHIM>>:/FI${CMAKE_SOURCE_DIR}/tests/scripting/TestFeatureJitShim.h>"
+    )
+    set_target_properties(hl_tfj_shim test_feature_jit PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  else()
+    set_source_files_properties(${_hl_tfj_shim_sources} PROPERTIES
+      COMPILE_OPTIONS "$<$<BOOL:$<TARGET_PROPERTY:HL_USE_TFJ_SHIM>>:-include>;$<$<BOOL:$<TARGET_PROPERTY:HL_USE_TFJ_SHIM>>:${CMAKE_SOURCE_DIR}/tests/scripting/TestFeatureJitShim.h>"
+    )
+  endif()
+  if(WIN32)
+    target_link_libraries(test_feature_jit PRIVATE ws2_32)
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    foreach(_hl_tfj_tgt IN ITEMS hl_tfj_shim test_feature_jit)
+      target_compile_options(${_hl_tfj_tgt} PRIVATE
+        -fsanitize=address,undefined
+        -fno-sanitize-recover=all
+        -fno-omit-frame-pointer
+      )
+    endforeach()
+    target_link_options(test_feature_jit PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+
+  add_test(
+    NAME test_feature_jit
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_FEATURE_EXE=$<TARGET_FILE:test_feature_jit>"
+      "-DFIXTURE_SCRIPTS_DIR=${HL_AS_TEST_FEATURE_DIR}/bin/scripts"
+      "-DSCRATCH_ROOT=${CMAKE_BINARY_DIR}/test_feature_jit_runs"
+      "-DSANITIZERS_ENABLED=${HL_SCRIPT_SANITIZERS}"
+      -P "${CMAKE_SOURCE_DIR}/cmake/RunTestFeature.cmake"
+  )
+
+  if(HL_SCRIPT_SANITIZERS)
+    set_tests_properties(stage4_jit_tests stage14_jit_tests test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

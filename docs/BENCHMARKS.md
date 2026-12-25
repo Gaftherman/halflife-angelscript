@@ -224,3 +224,33 @@ Replacing flattened underscore shortcuts (`gHUD_*`, `p*API::`, `Client::`, `Hud:
 | --- | ---: | ---: | ---: | ---: | --- |
 | **Win32 `hlds.exe`** Mode 1 (AOT) | 727 | 0 / 0 / 1 / 1 / 9 | 26 | 37 / 3 / 103 / 509 | `exceptions=0 timeouts=0 remaining_refs=0` |
 | **Linux x86 `hlds_linux`** Mode 1 (AOT) | 703 | 1 / 1 / 2 / 3 / 4 | 26 | 70 / 1 / 505 / 623 | `exceptions=0 timeouts=0 remaining_refs=0` |
+
+
+## Stage 14 Update: Unified Clean-Room AsmJit JIT (`asmjit-x86` / `asmjit-x64`)
+
+Stage 14 removes `external/angelscript-jit`, `cmake/patches/angelscript-jit-hl1.patch`, `tools/hl_as_aot_compiler.cpp`, and `tools/build_mod_aot.py` from the active branch (frozen on `archive/hl1-aot-legacy` at `2ae24c82bca76d954e193a180735c3e8909cb336`), replacing them with a clean-room `asIJITCompilerV2` backend under `scripting/jit/` powered by pinned `asmjit/asmjit` (`c5e044a02494a0f01c2399940b7cd50e59880d67`, Zlib).
+
+### `stage4_jit_tests` (20x `ComputeSum(40)` + `CScriptArray::opIndex` + `MathSqrt`)
+
+| Platform & Backend | Mode 0 VM (`total_us` / `inv_p50`) | Mode 1 SafeFast (`total_us` incl. compile / `inv_p50`) | Mode 2 MaxPerf (`total_us` / `inv_p50` / `inv_p99`) | Speedup vs VM |
+| --- | ---: | ---: | ---: | ---: |
+| **Win32 `asmjit-x86`** (`/MT` Release) | `2,347` / `110` | `1,372` / **`7`** (`TIMEOUT` at `steps=2001`) | **`145`** / **`6`** / **`7`** | **`15.71x` M1 p50 / `16.19x` M2 total (`18.33x` p50)** |
+| **Linux x86 `asmjit-x86`** (`-m32` Release) | `2,805` / `116` | `1,638` / **`7`** (`TIMEOUT` at `steps=2001`) | **`123`** / **`5`** / **`7`** | **`16.57x` M1 p50 / `22.80x` M2 total (`23.20x` p50)** |
+| **Linux x64 `asmjit-x64`** (ASan/LSan/UBSan) | `13,119` / `635` | `8,446` / **`16`** (`TIMEOUT` at `steps=2001`) | **`236`** / **`8`** / **`22`** | **`39.69x` M1 p50 / `55.59x` M2 total (`79.38x` p50)** |
+
+### Entity & Client Benchmarks (`stage7`, `stage8`, `stage9`, `stage11`)
+
+Note: In Stage 14, `stage7`/`stage8`/`stage9` invoke the timed loop function only 1-2 times, so Mode 1 lazy compilation (`hitsBeforeCompile=8`) remains in the VM during those single-call loops (`compiled_funcs=0` printed prior to execution). `Vector` value-returning operators (`opAdd`/`opSub`/`opMul`/`opNeg`/`Normalize`), `VecGet`/`VecSet`, and POD constructors still route through `JitCallSysFunc`.
+
+| Suite | Platform | C++ Ref | Mode 0 VM | Mode 1 SafeFast | Mode 2 MaxPerf | M2 vs VM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `stage7_weapon_perf_tests --bench` | Win32 `asmjit-x86` | `6.36 ns` | `548.82 ns` | `513.78 ns` | `450.87 ns` | `1.22x` |
+| `stage7_weapon_perf_tests --bench` | Linux x86 `asmjit-x86` | `0.62 ns` | `747.59 ns` | `546.91 ns` | `499.80 ns` | `1.50x` |
+| `stage8_universal_api_bench` | Win32 `asmjit-x86` | `2.15` / `3.33 ns` | `590.61 ns` | `592.73 ns` | `423.81 ns` | `1.39x` |
+| `stage8_universal_api_bench` | Linux x86 `asmjit-x86` | `1.23` / `3.58 ns` | `715.29 ns` | `737.20 ns` | `478.73 ns` | `1.49x` |
+| `stage9_jit009_bench` | Win32 `asmjit-x86` | `1.65` / `3.08 ns` | `587.96 ns` | `624.35 ns` | `424.27 ns` | `1.39x` |
+| `stage9_jit009_bench` | Linux x86 `asmjit-x86` | `1.29` / `3.00 ns` | `720.86 ns` | `752.36 ns` | `486.03 ns` | `1.48x` |
+| `stage11_client_tests` | Win32 `asmjit-x86` | client HUD/event | `9,834.8 ns` | `6,144.8 ns` (`1.60x`) | `5,476.4 ns` | **`1.80x`** |
+| `stage11_client_tests` | Linux x86 `asmjit-x86` | client HUD/event | `12,563.0 ns` | `8,077.7 ns` (`1.56x`) | `7,328.2 ns` | **`1.71x`** |
+
+`stage9_jit009_bench` fast `Think()` (`ExecuteVoidNoArgFast`): Win32 `110.25 ns` (vs C++ `0.42 ns`), Linux x86 `123.33 ns` (vs C++ `0.63 ns`).

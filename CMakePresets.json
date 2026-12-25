@@ -220,7 +220,7 @@
     },
     {
       "name": "server-stage4-win32",
-      "displayName": "Stage 4 Server+Client+AOT Win32 Release (VS 2022 v143 /MT)",
+      "displayName": "Stage 4/14 Server+Client+AsmJit Win32 Release (VS 2022 v143 /MT)",
       "generator": "Visual Studio 17 2022",
       "architecture": "Win32",
       "toolset": "v143",
@@ -247,7 +247,7 @@
     },
     {
       "name": "server-stage4-linux-x86",
-      "displayName": "Stage 4 Server+Client+AOT Linux x86 Release (Ninja GCC 13 -m32)",
+      "displayName": "Stage 4/14 Server+Client+AsmJit Linux x86 Release (Ninja GCC 13 -m32)",
       "generator": "Ninja",
       "toolchainFile": "${sourceDir}/cmake/toolchain-linux-x86.cmake",
       "binaryDir": "${sourceDir}/build/server-stage4-linux-x86",
@@ -274,7 +274,7 @@
     },
     {
       "name": "stage4-linux-x64-jit-sanitizers",
-      "displayName": "Stage 4 Full Tests + MIR JIT Linux x64 Sanitizers (Ninja RelWithDebInfo ASan+UBSan+LSan)",
+      "displayName": "Stage 4/14 Full Tests + AsmJit Linux x64 Sanitizers (Ninja RelWithDebInfo ASan+UBSan+LSan)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/stage4-linux-x64-jit-sanitizers",
       "cacheVariables": {

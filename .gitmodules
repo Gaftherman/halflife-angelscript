@@ -4,6 +4,6 @@
 [submodule "external/asbind20"]
 	path = external/asbind20
 	url = https://github.com/HenryAWE/asbind20
-[submodule "external/angelscript-jit"]
-	path = external/angelscript-jit
-	url = https://github.com/angelscript-tools/angelscript-jit.git
+[submodule "external/asmjit"]
+	path = external/asmjit
+	url = https://github.com/asmjit/asmjit.git

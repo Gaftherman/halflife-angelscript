@@ -352,3 +352,14 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
 - **Hygiene enforcement:** Run `python tools/check_code_hygiene.py --source-root . --require-clang-format`. In addition to comment hygiene and formatting, it now scans `templates/hl1-as-mod/scripts/`, rejects any anonymous C++ `namespace {` block in first-party headers/sources, and rejects legacy client shortcuts (`gHUD_`, `pEfxAPI::`, `pEventAPI::`, `pTriAPI::`, `Client::`, `Hud::`) in `.as` files, `scripting/client/`, and `cl_dll/client_script_bridge.cpp`.
 - **1:1 client scripting API:** Client scripts now use `CHud gHUD` (`gHUD.m_scrinfo`, `gHUD.GetSpriteIndex`, `gHUD.GetSprite`, `gHUD.GetSpriteRect`, `gHUD.DrawHudNumber`, etc.), `SCREENINFO` (5 scalar fields: `iSize`, `iWidth`, `iHeight`, `iFlags`, `iCharHeight`), `cl_enginefunc_t gEngfuncs` (`gEngfuncs.pEfxAPI.*`, `gEngfuncs.pEventAPI.*`, `gEngfuncs.pTriAPI.*`, `gEngfuncs.GetClientTime()`, `gEngfuncs.pfnGetLevelName()`, `gEngfuncs.pfnGetScreenInfo(...)`), `ScreenWidth`/`ScreenHeight` global properties, `UnpackRGB`, `ScaleColors` (using `&out` output parameters to keep safe default AngelScript references), `FillRGBA`, `DrawString`, `ConsolePrint`, `PlaySound`, and `hud.h` constants (`RGB_YELLOWISH`, `RGB_REDISH`, `RGB_GREENISH`, `HIDEHUD_*`, `WEAPON_SUIT`, `FADE_TIME`).
 - **AOT archive preparation:** Offline AOT remains available during Stage 13 for regression parity; after Stage 13 publishes to `exp/angelscript-hl1`, that commit will be frozen on `archive/hl1-aot-legacy` before Stage 14 introduces the in-process x86-32 AsmJit JIT and deletes AOT from the active branch.
+
+
+## Stage 14 Build Notes (Unified AsmJit JIT, Zero AOT)
+
+- Submodules required: `external/angelscript` (`4857f0b48a3122967478417c1270ecef1f4fe590`), `external/asbind20` (`345570625e978efc0fe1a6f1536f9450490708a4`), and `external/asmjit` (`c5e044a02494a0f01c2399940b7cd50e59880d67`, Zlib).
+- `cmake/Stage4Jit.cmake` builds static `asmjit` (`ASMJIT_STATIC=ON`, `ASMJIT_NO_AARCH64=ON`, `ASMJIT_NO_FOREIGN=ON`, `ASMJIT_NO_UJIT=ON`), `hl_as_jit`, `stage4_jit_tests`, `stage14_jit_tests`, and `test_feature_jit` (with `TestFeatureJitShim.h` isolated via `$<$<BOOL:$<TARGET_PROPERTY:HL_USE_TFJ_SHIM>>:...>`).
+- No offline AOT compiler or `.aot.dll` / `.aot.so` build step exists on the active branch. The legacy AOT toolchain is preserved solely on the frozen `archive/hl1-aot-legacy` branch (`2ae24c82bca76d954e193a180735c3e8909cb336`).
+- Presets:
+  - Win32: `cmake --preset server-stage4-win32 && cmake --build --preset server-stage4-win32 --config Release`
+  - Linux x86 (Docker): `cmake --preset server-stage4-linux-x86 && cmake --build --preset server-stage4-linux-x86`
+  - Linux x64 sanitizers (Docker `--security-opt seccomp=unconfined`): `cmake --preset stage4-linux-x64-jit-sanitizers && cmake --build --preset stage4-linux-x64-jit-sanitizers`

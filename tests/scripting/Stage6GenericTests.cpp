@@ -238,8 +238,8 @@ bool TestReplaceEntityAndPool(const std::string& genDir, const std::filesystem::
 }
 
 bool TestJitMode1TimeoutAndSpeed(const std::string& genDir, const std::filesystem::path& tmpDir) {
-    if (!hl::scripting::ScriptJitManager::HasMirBackend()) {
-        std::cout << "[stage6_generic_tests] MIR backend absent; skipping live JIT-003 timing check\n";
+    if (!hl::scripting::ScriptJitManager::HasNativeJitBackend()) {
+        std::cout << "[stage6_generic_tests] native JIT backend absent; skipping live JIT-003 timing check\n";
         return true;
     }
 

@@ -364,7 +364,7 @@ void RunLongLoop() {
     for (int i = 0; i < 4; ++i) {
         loopRes = rt.GetContextPool().ExecuteFunction(*loopFn, 1, false);
     }
-    if (ScriptJitManager::HasMirBackend()) {
+    if (ScriptJitManager::HasNativeJitBackend()) {
         Require(
             loopRes.status == ExecutionStatus::Timeout,
             ("JIT-006 exact budgetSteps aborts TightLoop (status=" + std::to_string(static_cast<int>(loopRes.status)) +

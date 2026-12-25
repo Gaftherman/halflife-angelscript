@@ -626,17 +626,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
     }
 
     if (m_jit != nullptr && m_jit->IsAttached()) {
-        const bool safeName = !logicalName.empty() && logicalName.find('/') == std::string::npos &&
-                              logicalName.find('\\') == std::string::npos &&
-                              logicalName.find("..") == std::string::npos && logicalName.find(':') == std::string::npos;
-        if (safeName) {
-            const std::string aotStem = (kind == ModuleKind::Map) ? ("map_" + logicalName) : logicalName;
-            const std::filesystem::path aotBase = std::filesystem::path(scriptsRoot) / "aot" / aotStem;
-            std::string aotDiag;
-            m_jit->TryLoadAot(*mod, aotBase.string(), aotDiag);
-            if (!aotDiag.empty() && m_host != nullptr) {
-                m_host->LogInfo("[hl_as][jit] " + logicalName + ": " + aotDiag);
-            }
+        if (m_host != nullptr) {
+            m_host->LogInfo("[hl_as][jit] " + logicalName + ": backend=" + ScriptJitManager::BackendName() +
+                            " compiled_funcs=" + std::to_string(m_jit->GetStats().compiledFunctions));
         }
     }
 

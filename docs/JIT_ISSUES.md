@@ -121,3 +121,35 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 4. **`hack_ignore_context_inspect` / `experimental_spill_on_native_calls`:** When Mode 2 runs scripts whose native bindings inspect call-stack line info or throw script exceptions, verify diagnostic fidelity and frame-variable visibility.
 5. **Compiler warnings in `bytecode2c.cpp` and `vendor/mir/mir-interp.c`:** `-Wmissing-field-initializers`, `-Wunused-parameter`, and GCC 4.4 `long double` union ABI notes appear during GCC 13 builds.
 6. **Non-deterministic `ExportModuleC` / timestamp hygiene & whole-module manifest hash:** Record input `.as` SHA-256 alongside `.externs` if whole-module AOT invalidation is needed in production tooling.
+
+
+## Stage 14: Clean-Room `AsmJit` Status and AngelScript 2.39.0 Quirks
+
+Stage 14 removed `external/angelscript-jit` (`angelsea`/MIR/fmt), `cmake/patches/angelscript-jit-hl1.patch`, `tools/hl_as_aot_compiler.cpp`, and `tools/build_mod_aot.py` from the active branch. The Stage 13 AOT snapshot remains frozen at `archive/hl1-aot-legacy` (`2ae24c82bca76d954e193a180735c3e8909cb336`). All historical `JIT-001` through `JIT-009` entries above apply only to that archived branch.
+
+### Upstream AngelScript 2.39.0 Quirk: Leading `asBC_SUSPEND` and `declaredAtProgramPos` (`as_bytecode.cpp:1505`)
+
+- **Symptom:** With `asEP_INCLUDE_JIT_INSTRUCTIONS=1`, AngelScript inserts `asBC_JitEntry` at word offset `0` before the leading `asBC_SUSPEND`, `VarDecl`, and `ObjInfo` instructions. `asCByteCode::ExtractLineNumbers` (`as_bytecode.cpp:1505`) walks `curr->prev` past `asBC_VarDecl` and `asBC_ObjInfo`, but does not skip `asBC_JitEntry`. As a result:
+  1. A redundant leading `asBC_SUSPEND` remains at function entry (even though `asCContext::PrepareScriptFunction()` already invokes `CallLineCallback()` on entry).
+  2. First-line local variables record `declaredAtProgramPos = 2` instead of `0`, so `IsVarInScope(0)` returns `false` during the entry callback at `programPointer = 0`.
+- **Mitigation:** `scripting/jit/EmitControlFlow.cpp` skips the redundant leading entry `asBC_SUSPEND` (non-jump-target preceded only by `asBC_JitEntry`/`asBC_Block`/`asBC_LABEL`), and `Mode 1` (`SafeFast`) enforces step/deadline budgets via `EmitBackedgePoll` and `EmitEntryPoll` instead of per-line VM bails. `external/angelscript` and `cmake/patches/angelscript-2.39.0-alignment.patch` remain unmodified.
+
+### `test_feature_jit` Shim Exclusions (6 Test Files + `utils.cpp`)
+
+In `cmake/Stage4Jit.cmake`, `TestFeatureJitShim.h` is scoped strictly to `test_feature_jit` via `$<$<BOOL:$<TARGET_PROPERTY:HL_USE_TFJ_SHIM>>:...>` (leaving baseline `test_feature` 100% unmodified). Six official test files and `utils.cpp` are excluded from the shim while remaining compiled and executed inside `test_feature_jit` using unmodified `asCreateScriptEngine`:
+
+1. `test_addon_debugger.cpp` and `test_debug.cpp`: hit the upstream `asEP_INCLUDE_JIT_INSTRUCTIONS=1` leading `declaredAtProgramPos` / bytecode-offset (`0, 6, 10, 5, 11`) expectations.
+2. `test_compiler.cpp`: asserts default `asEP_JIT_INTERFACE_VERSION == 1` when testing v1 `asIJITCompiler`.
+3. `test_shared.cpp`, `test_getset.cpp`, and `test_saveload.cpp`: assert hardcoded non-JIT `SaveByteCode` CRC32 checksums that change when `asBC_JitEntry` is emitted.
+4. `utils.cpp`: defines the un-macro'd `ValidateByteCode` symbol and never calls `asCreateScriptEngine`.
+
+All remaining official test suites in `test_feature_jit` pass 100% on Win32 x86 (`8.19s`), Linux x86 `-m32` (`4.00s`), and Linux x64 strict ASan/LSan/UBSan (`36.13s`, 0 findings).
+
+### Bugs Caught and Fixed During Stage 14 Bring-Up
+
+1. **`EmitControlFlow.cpp` / `EmitNumeric.cpp` / `EmitStackMemory.cpp`:** Eliminated `xor_` clobbering `EFLAGS` between `cmp`/`ucomiss`/`ucomisd` and `cmovcc`, fixed `asBC_LoadRObjR` and `asBC_VAR`, and loaded 64-bit addresses into registers before storing on x86-64.
+2. **`Emitter.cpp` (`BaseRAPass` null `live_in()` UB/crash):** Only bind `m_instLabels[i]` when `inst.isJumpTarget || inst.hasJitEntry`, and skip unreachable dead instructions after `m_lastWasExit`.
+3. **`BytecodeHelpers.cpp` (`JitCallBoundFunc`):** Handle `asFUNC_SYSTEM` alongside `asFUNC_SCRIPT` and set `m_needToCleanupArgs = true` for unbound imports, matching `as_context.cpp:3076-3095`.
+4. **`BytecodeHelpers.cpp` (`JitCallThiscall1`) & `EmitStackMemory.cpp`:** Store returned pointer in `regs->valueRegister` and wire `TryEmitHl1Intrinsic` into `asBC_Thiscall1` (`CScriptArray::opIndex`).
+5. **`EmitHl1Intrinsics.cpp`:** Clamped negative inputs to `0` before `sqrtss` to match `MathSqrt(x)`, routed null `CScriptArray` handles to `JitChkRef` (`TXT_NULL_POINTER_ACCESS`), and added full 64-bit `epoch` + `free` + `serial` + `isLoading` Mode 1 liveness guards for `entvars_t` `FloatGet`/`FloatSet`/`IntGet`/`IntSet` plus SSE2 `Vector::Length`/`Length2D`/`DotProduct`.
+6. **`ScriptJitManager.cpp`:** Kept `SetJITCompiler` attached until `ShutDownAndRelease()` completes (required by AngelScript 2.39.0 `CleanFunction` v2 contract) and lowered `SafeFast` `hitsBeforeCompile` from `250` to `8`.

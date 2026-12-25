@@ -330,8 +330,6 @@ using namespace hl::scripting::tests::stage9_bench;
 int main(int argc, char** argv) {
     Require(argc >= 2, "usage: stage9_jit009_bench <gen_scripts_dir>");
     const std::filesystem::path genDir = argv[1];
-    const char* exportDirEnv = std::getenv("HL_STAGE9_EXPORT_AOT_DIR");
-    const char* aotDirEnv = std::getenv("HL_STAGE9_AOT_DIR");
 
     const std::string scriptSrc = R"(#include "hl_generated_extern.as"
 
@@ -472,21 +470,10 @@ float BenchTick(entvars_t@ pev, int iters) {
         asIScriptModule* mod = FindMod(rt, "stage9_bench");
         Require(mod != nullptr, "stage9_bench module");
 
-        if (mode >= 1 && exportDirEnv != nullptr && exportDirEnv[0] != '\0') {
-            std::filesystem::create_directories(exportDirEnv);
-            const std::string outBase =
-                (std::filesystem::path(exportDirEnv) / ("stage9_bench_m" + std::to_string(mode))).string();
-            std::string diag;
-            Require(rt.GetJitManager().ExportModuleC(*mod, outBase, diag), "ExportModuleC: " + diag);
-            std::cout << "[stage9][aot] exported " << outBase << ".c\n";
-        }
-        if (mode >= 1 && aotDirEnv != nullptr && aotDirEnv[0] != '\0') {
-            const std::string base =
-                (std::filesystem::path(aotDirEnv) / ("stage9_bench_m" + std::to_string(mode))).string();
-            std::string diag;
-            const std::size_t loaded = rt.GetJitManager().TryLoadAot(*mod, base, diag);
-            Require(loaded > 0, "TryLoadAot failed: " + diag);
-            std::cout << "[stage9][aot] mode=" << mode << " loaded=" << loaded << " diag=" << diag << "\n";
+        if (mode >= 1) {
+            const JitStats js = rt.GetJitManager().GetStats();
+            std::cout << "[stage9][jit] mode=" << mode << " backend=" << ScriptJitManager::BackendName()
+                      << " compiled_funcs=" << js.compiledFunctions << " intrinsics=" << js.intrinsicHits << "\n";
         }
 
         // Verify JIT-009a POD constructors

@@ -2,17 +2,14 @@
 
 #include <cstddef>
 #include <cstring>
-#include <filesystem>
 #include <sstream>
 
 #ifdef HL_ENABLE_JIT
-#include <angelsea.hpp>
 #include <scriptarray/scriptarray.h>
 
-extern "C" {
-using asea_poll_steps_cb = void (*)(asIScriptContext* ctx, asDWORD steps);
-void asea_set_poll_steps_callback(asea_poll_steps_cb cb);
-}
+#include "scripting/jit/AsmJitCompiler.h"
+#include "scripting/jit/BytecodeHelpers.h"
+#include "scripting/jit/JitCpuFeatures.h"
 #endif
 #include "scripting/core/ScriptContextPool.h"
 #include "scripting/hl1/IGoldSrcHost.h"
@@ -28,7 +25,7 @@ struct ArrayLayoutProbe : CScriptArray {
     }
 };
 
-bool ComputeScriptArrayLayout(angelsea::JitConfig::ArrayAccess& out) {
+bool ComputeScriptArrayLayout(jit::ArrayAccessLayout& out) {
     asIScriptEngine* probeEngine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
     if (probeEngine == nullptr) {
         return false;
@@ -66,20 +63,34 @@ bool ComputeScriptArrayLayout(angelsea::JitConfig::ArrayAccess& out) {
     if (!ok) {
         return false;
     }
-    out.template_name = "array";
-    out.template_namespace = "";
-    out.index_method = "opIndex";
-    out.buffer_offset = bufferOffset;
-    out.count_offset = countOffset;
-    out.data_offset = dataOffset;
+    out.templateName = "array";
+    out.templateNamespace = "";
+    out.indexMethod = "opIndex";
+    out.bufferOffset = bufferOffset;
+    out.countOffset = countOffset;
+    out.dataOffset = dataOffset;
     return true;
 }
 
-const angelsea::JitConfig::ArrayAccess& CachedArrayLayout() {
-    static angelsea::JitConfig::ArrayAccess cached{};
+const jit::ArrayAccessLayout& CachedArrayLayout() {
+    static jit::ArrayAccessLayout cached{};
     static const bool valid = ComputeScriptArrayLayout(cached);
     (void)valid;
     return cached;
+}
+
+JitStats CopyStats(const jit::JitCompilerStats& src) noexcept {
+    JitStats dst;
+    dst.compiledFunctions = src.compiledFunctions;
+    dst.releasedFunctions = src.releasedFunctions;
+    dst.fallbackFunctions = src.fallbackFunctions;
+    dst.totalCodeBytes = src.totalCodeBytes;
+    dst.activeCodeBytes = src.activeCodeBytes;
+    dst.intrinsicHits = src.intrinsicHits;
+    dst.directNativeCalls = src.directNativeCalls;
+    dst.inlinedCallees = src.inlinedCallees;
+    dst.hoistedGuards = src.hoistedGuards;
+    return dst;
 }
 
 } // namespace jit_manager_detail
@@ -102,13 +113,13 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.stackElision = false;
         opts.ignoreSuspend = false;
         opts.ignoreContextInspect = false;
+        opts.backedgeSuspendPoll = false;
         opts.vec3Intrinsic = false;
         opts.mathIntrinsic = false;
         opts.entVarsUnchecked = false;
+        opts.inlineSmallCallees = false;
         opts.eager = false;
-        opts.useBuiltinExpect = false;
         opts.hitsBeforeCompile = 0;
-        opts.mirOptLevel = 0;
     } else if (mode == JitMode::SafeFast) {
         opts.registerLocals = true;
         opts.directNativeCall = true;
@@ -125,10 +136,9 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.scalarReplaceVec3 = true;
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
+        opts.inlineSmallCallees = true;
         opts.eager = false;
-        opts.useBuiltinExpect = true;
-        opts.hitsBeforeCompile = 250;
-        opts.mirOptLevel = 2;
+        opts.hitsBeforeCompile = 8;
     } else {
         opts.registerLocals = true;
         opts.directNativeCall = true;
@@ -145,43 +155,30 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.scalarReplaceVec3 = true;
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
+        opts.inlineSmallCallees = true;
         opts.eager = true;
-        opts.useBuiltinExpect = true;
         opts.hitsBeforeCompile = 0;
-        opts.mirOptLevel = 2;
     }
     return opts;
 }
 
 const char* ScriptJitManager::BackendName() noexcept {
 #ifdef HL_ENABLE_JIT
-#if defined(ASEA_NO_MIR) && ASEA_NO_MIR
-    return "aot-x86";
+#if defined(__x86_64__) || defined(_M_X64)
+    return "asmjit-x64";
 #else
-    return "mir-jit-x64";
+    return "asmjit-x86";
 #endif
 #else
     return "disabled";
 #endif
 }
 
-bool ScriptJitManager::HasMirBackend() noexcept {
+bool ScriptJitManager::HasNativeJitBackend() noexcept {
 #ifdef HL_ENABLE_JIT
-#if defined(ASEA_NO_MIR) && ASEA_NO_MIR
-    return false;
-#else
-    return true;
-#endif
+    return jit::DetectCpuCapabilities().hasSse2;
 #else
     return false;
-#endif
-}
-
-const char* ScriptJitManager::AotExtension() noexcept {
-#ifdef _WIN32
-    return ".aot.dll";
-#else
-    return ".aot.so";
 #endif
 }
 
@@ -193,7 +190,7 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         ResetAfterEngineShutdown();
     }
     m_options = options;
-    m_stats = JitStats{};
+    m_lastStats = JitStats{};
 
     if (options.mode == JitMode::Off) {
         m_engine = &engine;
@@ -205,6 +202,13 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     outError = "JIT support was not compiled into this binary (HL_ENABLE_JIT=OFF)";
     return true;
 #else
+    const jit::CpuCapabilities caps = jit::DetectCpuCapabilities();
+    if (!caps.hasSse2) {
+        m_engine = &engine;
+        outError = "SSE2 CPU feature not detected; falling back to AngelScript VM";
+        return true;
+    }
+
     int rc = engine.SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1);
     if (rc < 0) {
         outError = "Failed to set asEP_INCLUDE_JIT_INSTRUCTIONS: " + std::to_string(rc);
@@ -223,38 +227,47 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         }
     }
 
-    angelsea::JitConfig cfg;
-    cfg.triggers.hits_before_func_compile = options.hitsBeforeCompile;
-    cfg.triggers.eager = options.eager;
-    cfg.mir_optimization_level = options.mirOptLevel;
-    cfg.hack_ignore_suspend = options.ignoreSuspend;
-    cfg.hack_ignore_context_inspect = options.ignoreContextInspect;
-    cfg.backedge_suspend_poll = options.backedgeSuspendPoll;
-    cfg.vec3_intrinsic.enabled = options.vec3Intrinsic;
-    cfg.math_intrinsic.enabled = options.mathIntrinsic;
-    cfg.scalar_replace_vec3 = options.scalarReplaceVec3;
-    cfg.hoist_loop_guards = options.hoistLoopGuards;
+    jit::JitConfig cfg;
+    cfg.eager = options.eager;
+    cfg.hitsBeforeCompile = options.hitsBeforeCompile;
+    cfg.registerLocals = options.registerLocals;
+    cfg.directNativeCall = options.directNativeCall;
+    cfg.fastScriptReturn = options.fastScriptReturn;
+    cfg.backedgeSuspendPoll = options.backedgeSuspendPoll;
+    cfg.ignoreSuspend = options.ignoreSuspend;
+    cfg.vec3Intrinsic = options.vec3Intrinsic;
+    cfg.mathIntrinsic = options.mathIntrinsic;
+    cfg.podCtorIntrinsic = options.podCtorIntrinsic;
+    cfg.scalarReplaceVec3 = options.scalarReplaceVec3;
+    cfg.hoistLoopGuards = options.hoistLoopGuards;
+    cfg.inlineEntVarsRefcount = options.inlineEntVarsRefcount;
+    cfg.entVarsUnchecked = options.entVarsUnchecked;
+    cfg.inlineSmallCallees = options.inlineSmallCallees;
+    cfg.arrayAccessFastPath = options.arrayAccessFastPath && (options.ignoreSuspend || options.backedgeSuspendPoll);
+    if (cfg.arrayAccessFastPath) {
+        cfg.arrayAccess = CachedArrayLayout();
+    }
     if (options.podCtorIntrinsic && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
-        using PK = angelsea::JitConfig::PodCtorIntrinsic::Kind;
-        cfg.pod_ctor_intrinsic.entries = {
+        using PK = jit::PodCtorKind;
+        cfg.podCtors = {
             {"Vector", PK::ZeroInit, 12, 0}, {"Vector", PK::Vec3XYZ, 12, 0}, {"EHANDLE", PK::FillInt32, 20, -1},
             {"Task", PK::ZeroInit, 8, 0},    {"Task", PK::IntFloat, 8, 0},
         };
     }
     if (entVarsLayout != nullptr && entVarsLayout->valid && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
-        using FK = angelsea::JitConfig::EntVarsIntrinsic::FieldKind;
-        auto& ev = cfg.entvars_intrinsic;
-        ev.type_name = "entvars_t";
+        using FK = jit::EntVarsFieldKind;
+        auto& ev = cfg.entVars;
+        ev.typeName = "entvars_t";
         ev.unchecked = options.entVarsUnchecked;
-        ev.raw_ptr_offset = entVarsLayout->rawPtrOffset;
-        ev.live_epoch_ptr_offset = entVarsLayout->liveEpochPtrOffset;
-        ev.cached_epoch_offset = entVarsLayout->cachedEpochOffset;
-        ev.live_free_ptr_offset = entVarsLayout->liveFreePtrOffset;
-        ev.live_serial_ptr_offset = entVarsLayout->liveSerialPtrOffset;
-        ev.cached_serial_offset = entVarsLayout->cachedSerialOffset;
-        ev.is_loading_ptr_offset = entVarsLayout->isLoadingPtrOffset;
-        ev.refcount_offset = entVarsLayout->refCountOffset;
-        ev.inline_refcount = options.inlineEntVarsRefcount;
+        ev.inlineRefcount = options.inlineEntVarsRefcount;
+        ev.rawPtrOffset = entVarsLayout->rawPtrOffset;
+        ev.liveEpochPtrOffset = entVarsLayout->liveEpochPtrOffset;
+        ev.cachedEpochOffset = entVarsLayout->cachedEpochOffset;
+        ev.liveFreePtrOffset = entVarsLayout->liveFreePtrOffset;
+        ev.liveSerialPtrOffset = entVarsLayout->liveSerialPtrOffset;
+        ev.cachedSerialOffset = entVarsLayout->cachedSerialOffset;
+        ev.isLoadingPtrOffset = entVarsLayout->isLoadingPtrOffset;
+        ev.refCountOffset = entVarsLayout->refCountOffset;
         ev.fields.clear();
         ev.fields.reserve(entVarsLayout->fields.size() * 2);
         for (const auto& f : entVarsLayout->fields) {
@@ -278,44 +291,20 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
             }
         }
     }
-    cfg.experimental_register_locals = options.registerLocals;
-    cfg.experimental_direct_native_call = options.directNativeCall;
-    cfg.experimental_fast_script_return = options.fastScriptReturn;
-    cfg.experimental_stack_elision = options.stackElision;
-    cfg.c.use_builtin_expect = options.useBuiltinExpect;
 
-    if (options.arrayAccessFastPath && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
-        const auto& layout = CachedArrayLayout();
-        if (!layout.template_name.empty()) {
-            cfg.array_access = layout;
-        }
-    } else {
-        cfg.array_access = {};
-    }
-
-    try {
-        m_jitHandle = new angelsea::Jit(cfg, engine);
-    } catch (const std::exception& ex) {
-        outError = std::string("angelsea::Jit init exception: ") + ex.what();
-        return false;
-    } catch (...) {
-        outError = "angelsea::Jit init unknown exception";
-        return false;
-    }
-
-    auto* jitPtr = static_cast<angelsea::Jit*>(m_jitHandle);
+    auto* jitPtr = new jit::AsmJitCompiler(cfg, engine);
     rc = engine.SetJITCompiler(jitPtr);
     if (rc < 0) {
         delete jitPtr;
-        m_jitHandle = nullptr;
         outError = "SetJITCompiler failed with code " + std::to_string(rc);
         return false;
     }
 
     if (options.backedgeSuspendPoll && !options.ignoreSuspend) {
-        asea_set_poll_steps_callback(&ScriptContextPool::JitPollStepsTrampoline);
+        jit::SetPollStepsCallback(&ScriptContextPool::JitPollStepsTrampoline);
     }
 
+    m_jitHandle = jitPtr;
     m_engine = &engine;
     return true;
 #endif
@@ -325,10 +314,12 @@ void ScriptJitManager::DetachBeforeEngineShutdown() noexcept {
     if (m_engine != nullptr) {
 #ifdef HL_ENABLE_JIT
         if (m_jitHandle != nullptr) {
+            auto* jitPtr = static_cast<jit::AsmJitCompiler*>(m_jitHandle);
+            m_lastStats = CopyStats(jitPtr->GetStats());
             if (m_options.backedgeSuspendPoll && !m_options.ignoreSuspend) {
-                asea_set_poll_steps_callback(nullptr);
+                jit::SetPollStepsCallback(nullptr);
             }
-            m_engine->SetJITCompiler(nullptr);
+            // Keep jitCompiler set until ShutDownAndRelease finishes invoking CleanFunction.
         }
 #endif
     }
@@ -336,11 +327,15 @@ void ScriptJitManager::DetachBeforeEngineShutdown() noexcept {
 
 void ScriptJitManager::ResetAfterEngineShutdown() noexcept {
 #ifdef HL_ENABLE_JIT
-    if (m_jitHandle != nullptr && m_options.backedgeSuspendPoll && !m_options.ignoreSuspend) {
-        asea_set_poll_steps_callback(nullptr);
+    if (m_jitHandle != nullptr) {
+        auto* jitPtr = static_cast<jit::AsmJitCompiler*>(m_jitHandle);
+        m_lastStats = CopyStats(jitPtr->GetStats());
+        if (m_options.backedgeSuspendPoll && !m_options.ignoreSuspend) {
+            jit::SetPollStepsCallback(nullptr);
+        }
+        delete jitPtr;
+        m_jitHandle = nullptr;
     }
-    delete static_cast<angelsea::Jit*>(m_jitHandle);
-    m_jitHandle = nullptr;
 #endif
     m_engine = nullptr;
 }
@@ -361,71 +356,32 @@ const JitOptions& ScriptJitManager::GetOptions() const noexcept {
     return m_options;
 }
 
-const JitStats& ScriptJitManager::GetStats() const noexcept {
-    return m_stats;
-}
-
-std::size_t ScriptJitManager::TryLoadAot(asIScriptModule& module, const std::string& aotBasePath,
-                                         std::string& outDiagnostic) {
-    outDiagnostic.clear();
-#ifndef HL_ENABLE_JIT
-    (void)module;
-    (void)aotBasePath;
-    return 0;
-#else
-    auto* jitPtr = static_cast<angelsea::Jit*>(m_jitHandle);
-    if (jitPtr == nullptr || m_options.mode == JitMode::Off) {
-        return 0;
+JitStats ScriptJitManager::GetStats() const noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        return CopyStats(static_cast<const jit::AsmJitCompiler*>(m_jitHandle)->GetStats());
     }
-    const std::string libPath = aotBasePath + AotExtension();
-    const std::string manifestPath = aotBasePath + ".externs";
-    std::error_code ec;
-    if (!std::filesystem::exists(libPath, ec) || !std::filesystem::exists(manifestPath, ec)) {
-        return 0;
-    }
-    const std::size_t loaded = jitPtr->LoadAot(module, libPath.c_str(), manifestPath.c_str());
-    if (loaded > 0) {
-        ++m_stats.aotModulesLoaded;
-        m_stats.aotFunctionsLoaded += loaded;
-        outDiagnostic = "loaded " + std::to_string(loaded) + " AOT functions from " + libPath;
-    } else {
-        ++m_stats.aotFallbacks;
-        outDiagnostic = "AOT rejected or mismatched (fallback to VM): " + libPath;
-    }
-    return loaded;
 #endif
+    return m_lastStats;
 }
 
-bool ScriptJitManager::ExportModuleC(asIScriptModule& module, const std::string& outBasePath, std::string& outError) {
-    outError.clear();
-#ifndef HL_ENABLE_JIT
-    (void)module;
-    (void)outBasePath;
-    outError = "HL_ENABLE_JIT is disabled";
-    return false;
+std::string ScriptJitManager::CpuIsaSummary() const {
+#ifdef HL_ENABLE_JIT
+    return jit::DetectCpuCapabilities().Summary();
 #else
-    auto* jitPtr = static_cast<angelsea::Jit*>(m_jitHandle);
-    if (jitPtr == nullptr) {
-        outError = "JIT compiler is not attached";
-        return false;
-    }
-    if (!jitPtr->ExportModuleC(module, outBasePath.c_str())) {
-        outError = "Jit::ExportModuleC failed for " + outBasePath;
-        return false;
-    }
-    return true;
+    return "disabled";
 #endif
 }
 
 std::string ScriptJitManager::FormatStatus() const {
+    const JitStats s = GetStats();
     std::ostringstream oss;
     oss << "[hl_as] jit"
-        << " backend=" << BackendName() << " attached=" << (IsAttached() ? 1 : 0)
-        << " mode=" << static_cast<int>(m_options.mode) << " reg_locals=" << (m_options.registerLocals ? 1 : 0)
-        << " direct_native=" << (m_options.directNativeCall ? 1 : 0)
-        << " array_fast=" << (m_options.arrayAccessFastPath ? 1 : 0)
-        << " ignore_suspend=" << (m_options.ignoreSuspend ? 1 : 0) << " aot_mods=" << m_stats.aotModulesLoaded
-        << " aot_funcs=" << m_stats.aotFunctionsLoaded << " aot_fallbacks=" << m_stats.aotFallbacks;
+        << " backend=" << BackendName() << " isa=" << CpuIsaSummary() << " attached=" << (IsAttached() ? 1 : 0)
+        << " mode=" << static_cast<int>(m_options.mode) << " compiled_funcs=" << s.compiledFunctions
+        << " released_funcs=" << s.releasedFunctions << " fallback_funcs=" << s.fallbackFunctions
+        << " code_bytes=" << s.totalCodeBytes << " active_code_bytes=" << s.activeCodeBytes
+        << " intrinsics=" << s.intrinsicHits << " direct_native=" << s.directNativeCalls;
     return oss.str();
 }
 

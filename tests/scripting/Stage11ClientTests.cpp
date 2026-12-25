@@ -472,7 +472,7 @@ int OnOuterMsg(const string &in name, int size) {
     std::filesystem::remove_all(gameDir, ec);
 }
 
-void RunClientBench(const std::filesystem::path& exportDir, const std::filesystem::path& aotDir) {
+void RunClientBench() {
     const std::string benchSrc = R"(
 float g_sink = 0.0f;
 void BenchTick() {
@@ -491,30 +491,6 @@ void BenchTick() {
     WriteFile(scriptPath, benchSrc);
     WriteFile(gameDir / "scripts" / "client" / "plugins.json", R"({"plugins":["bench_client.as"]})");
 
-    if (!exportDir.empty()) {
-        std::filesystem::create_directories(exportDir);
-        for (int mode = 1; mode <= 2; ++mode) {
-            Stage11MockHost host;
-            host.gameDir = gameDir.string();
-            host.jitMode = mode;
-            ClientScriptRuntime rt;
-            rt.AttachHost(host);
-            std::string err;
-            Require(rt.EnsureInitialized(err), "bench export init");
-            asIScriptEngine& eng = rt.GetEngine().Ref();
-            asIScriptModule* mod = nullptr;
-            for (asUINT i = 0; i < eng.GetModuleCount(); ++i) {
-                asIScriptModule* m = eng.GetModuleByIndex(i);
-                if (m && std::strstr(m->GetName(), "bench_client"))
-                    mod = m;
-            }
-            Require(mod != nullptr, "bench_client mod missing");
-            const std::string outBase = (exportDir / ("stage11_client_m" + std::to_string(mode))).string();
-            Require(rt.GetJitManager().ExportModuleC(*mod, outBase, err), "bench export: " + err);
-            Require(rt.Shutdown() == 0, "bench export shutdown");
-        }
-    }
-
     auto measure = [&](int mode, float& outSink) -> double {
         Stage11MockHost host;
         host.gameDir = gameDir.string();
@@ -531,13 +507,6 @@ void BenchTick() {
                 mod = m;
         }
         Require(mod != nullptr, "bench mod missing");
-        if (mode > 0 && !aotDir.empty()) {
-            std::string diag;
-            const std::string base = (aotDir / ("stage11_client_m" + std::to_string(mode))).string();
-            const std::size_t loaded = rt.GetJitManager().TryLoadAot(*mod, base, diag);
-            std::cout << "[stage11][aot] mode=" << mode << " loaded=" << loaded << " diag=" << diag << "\n";
-            Require(loaded > 0, "Expected AOT functions loaded > 0 for client bench mode=" + std::to_string(mode));
-        }
         asIScriptFunction* fn = mod->GetFunctionByName("BenchTick");
         Require(fn != nullptr, "BenchTick missing");
         const int iters = 2000;
@@ -646,9 +615,7 @@ int main(int argc, char** argv) {
         RunModeTest(modClientDir, mode);
     }
 
-    const char* expEnv = std::getenv("HL_STAGE11_EXPORT_AOT_DIR");
-    const char* aotEnv = std::getenv("HL_STAGE11_AOT_DIR");
-    RunClientBench(expEnv ? expEnv : "", aotEnv ? aotEnv : "");
+    RunClientBench();
 
     std::cout << "[stage11] PASS: 1:1 client API, msg reader, SPR/Efx/Event/Tri, scoped proxies, [ReplaceHud], "
                  "hud_health_1to1, ev_glock_1to1\n";

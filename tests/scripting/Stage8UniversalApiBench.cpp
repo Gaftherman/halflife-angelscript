@@ -973,21 +973,9 @@ Vector ReadOrigin(entvars_t@ pev) { return pev.origin; }
         Require(mod != nullptr, "bench mod");
 
         if (mode >= 1) {
-            if (const char* expDir = std::getenv("HL_STAGE8_EXPORT_AOT_DIR"); expDir != nullptr && *expDir != '\0') {
-                std::filesystem::create_directories(expDir);
-                const std::string base =
-                    (std::filesystem::path(expDir) / ("stage8_bench_m" + std::to_string(mode))).string();
-                std::string expErr;
-                Require(rt.GetJitManager().ExportModuleC(*mod, base, expErr), "ExportModuleC: " + expErr);
-                std::cout << "[stage8][aot] exported " << base << ".c\n";
-            }
-            if (const char* aotDir = std::getenv("HL_STAGE8_AOT_DIR"); aotDir != nullptr && *aotDir != '\0') {
-                const std::string base =
-                    (std::filesystem::path(aotDir) / ("stage8_bench_m" + std::to_string(mode))).string();
-                std::string aotDiag;
-                const std::size_t loaded = rt.GetJitManager().TryLoadAot(*mod, base, aotDiag);
-                std::cout << "[stage8][aot] mode=" << mode << " loaded=" << loaded << " diag=" << aotDiag << "\n";
-            }
+            const JitStats js = rt.GetJitManager().GetStats();
+            std::cout << "[stage8][jit] mode=" << mode << " backend=" << ScriptJitManager::BackendName()
+                      << " compiled_funcs=" << js.compiledFunctions << " intrinsics=" << js.intrinsicHits << "\n";
         }
 
         asIScriptFunction* testFn = mod->GetFunctionByName("TestIntrinsics");

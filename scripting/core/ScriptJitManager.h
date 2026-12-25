@@ -2,14 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <string>
 
 #include <angelscript.h>
-
-namespace angelsea {
-class Jit;
-}
 
 namespace hl::scripting {
 
@@ -34,16 +29,21 @@ struct JitOptions {
     bool scalarReplaceVec3 = false;
     bool hoistLoopGuards = false;
     bool inlineEntVarsRefcount = false;
+    bool inlineSmallCallees = true;
     bool eager = false;
-    bool useBuiltinExpect = true;
-    std::size_t hitsBeforeCompile = 1000;
-    int mirOptLevel = 2;
+    std::size_t hitsBeforeCompile = 250;
 };
 
 struct JitStats {
-    std::size_t aotModulesLoaded = 0;
-    std::size_t aotFunctionsLoaded = 0;
-    std::size_t aotFallbacks = 0;
+    std::size_t compiledFunctions = 0;
+    std::size_t releasedFunctions = 0;
+    std::size_t fallbackFunctions = 0;
+    std::size_t totalCodeBytes = 0;
+    std::size_t activeCodeBytes = 0;
+    std::size_t intrinsicHits = 0;
+    std::size_t directNativeCalls = 0;
+    std::size_t inlinedCallees = 0;
+    std::size_t hoistedGuards = 0;
 };
 
 class ScriptJitManager {
@@ -56,8 +56,7 @@ public:
 
     static JitOptions MakePreset(JitMode mode) noexcept;
     static const char* BackendName() noexcept;
-    static bool HasMirBackend() noexcept;
-    static const char* AotExtension() noexcept;
+    static bool HasNativeJitBackend() noexcept;
 
     bool Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError,
                 const EntVarsLayoutDesc* entVarsLayout = nullptr);
@@ -67,17 +66,15 @@ public:
     bool IsAttached() const noexcept;
     JitMode GetMode() const noexcept;
     const JitOptions& GetOptions() const noexcept;
-    const JitStats& GetStats() const noexcept;
-
-    std::size_t TryLoadAot(asIScriptModule& module, const std::string& aotBasePath, std::string& outDiagnostic);
-    bool ExportModuleC(asIScriptModule& module, const std::string& outBasePath, std::string& outError);
+    JitStats GetStats() const noexcept;
+    std::string CpuIsaSummary() const;
 
     std::string FormatStatus() const;
 
 private:
     asIScriptEngine* m_engine = nullptr;
     JitOptions m_options;
-    JitStats m_stats;
+    JitStats m_lastStats;
     void* m_jitHandle = nullptr;
 };
 

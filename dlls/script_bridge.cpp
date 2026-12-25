@@ -2253,12 +2253,13 @@ void Cmd_AsProfile() {
             std::size_t reloadFields = 0;
             g_runtime.GetEntityRegistry().GetReloadStats(reloadEntities, reloadFields);
             std::ostringstream oss;
+            const auto jitStats = g_runtime.GetJitManager().GetStats();
             oss << "[hl_as] profile entities active_instances=" << n << " replaced_classes=" << r
                 << " gamerules=" << (g_runtime.GetGameRulesRegistry().HasActive() ? 1 : 0)
                 << " reload_migrated=" << reloadEntities
-                << " aot_mods=" << g_runtime.GetJitManager().GetStats().aotModulesLoaded
-                << " aot_funcs=" << g_runtime.GetJitManager().GetStats().aotFunctionsLoaded
-                << " aot_fallbacks=" << g_runtime.GetJitManager().GetStats().aotFallbacks;
+                << " jit_backend=" << hl::scripting::ScriptJitManager::BackendName()
+                << " compiled_funcs=" << jitStats.compiledFunctions << " released_funcs=" << jitStats.releasedFunctions
+                << " fallback_funcs=" << jitStats.fallbackFunctions;
             ServerPrintLine(oss.str());
             return;
         }

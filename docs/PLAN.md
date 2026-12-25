@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 12 are finished, verified, and published on `exp/angelscript-hl1` at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`. Stage 13 (named C++ namespaces, true 1:1 client API parity, and documentation sync) is active; Stage 14 will implement a clean-room in-process x86-32 AsmJit JIT backend and retire offline AOT (preserving the Stage 13 AOT snapshot on the frozen `archive/hl1-aot-legacy` branch).
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 13 are finished, verified, and published on `exp/angelscript-hl1` at `2ae24c82bca76d954e193a180735c3e8909cb336` (with `archive/hl1-aot-legacy` frozen at the same commit). Stage 14 (clean-room unified `asmjit/asmjit` in-process JIT across Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers, with complete removal of offline AOT and `external/angelscript-jit`) is in verification.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -18,8 +18,8 @@ This project prepares a mod on Valve's original Half-Life 1 SDK with official An
 | 10. Zero-hardcode codegen | 9 | Finished, published, and verified at `8a5b2f7b1cdc35d8e69257eca4722aa6c1a94f2f`; 5/5 workflows green; single-source `.def` tables, generated `scripted_adapters_gen.h`, `[SaveField]` metadata |
 | 11. Client 1:1 scripting | 10 | Finished, published, and verified at `d621dea57c9e8f56441b851e8a3812c3872e3363`; 5/5 workflows green; shared math, `cl_dll` hooks, `hud_health_1to1.as`, `ev_glock_1to1.as`, client AOT |
 | 12. Showcase & `CGameRules` | 11 | Finished, published, and verified at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`; 5/5 workflows green; `CScriptedGameRulesProxy`, `[SaveField]` hot-reload migration, 5 showcase scripts, `--build-aot` |
-| 13. Named namespaces, 1:1 client API, docs | 12 | **Verified (`fbd1877`), publishing**; all 32 anonymous C++ namespaces converted, zero client shortcuts, true 1:1 `CHud gHUD` / `SCREENINFO` / `cl_enginefunc_t gEngfuncs`, all 15 `.md` synced, Pass 1 **PASS** across all 5 tracks; freeze `archive/hl1-aot-legacy` after publish |
-| 14. Clean-room x86-32 AsmJit JIT | 13 | Planned; integrate `asmjit/asmjit` (Zlib), build clean-room `asIJITCompilerV2` x86-32 SSE2/AVX2 backend with HL1 intrinsics and fast dispatch, retire and delete offline AOT from active branch |
+| 13. Named namespaces, 1:1 client API, docs | 12 | Finished, published, and verified at `2ae24c82bca76d954e193a180735c3e8909cb336`; 5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA |
+| 14. Clean-room unified AsmJit JIT | 13 | In verification on `codex/hl1-stage14-asmjit-x86-remove-aot`; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, clean-room `asIJITCompilerV2` backend for Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers, offline AOT and `external/angelscript-jit` removed |
 
 See [Build](BUILD.md) for compilation paths, [Testing](TESTING.md) for required evidence, and [Handoff](HANDOFF.md) for roles, history, and closure records.
 

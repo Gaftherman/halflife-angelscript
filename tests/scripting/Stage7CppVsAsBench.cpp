@@ -828,7 +828,7 @@ int RunEntityTicks(const EHANDLE &in entH, int count) {
 }
 )";
 
-void RunBench(const std::string& genDir, const std::string& aotDir) {
+void RunBench(const std::string& genDir) {
     constexpr int kEntitiesPerIter = 1000;
     constexpr int kIters = 50;
     constexpr int kTotalTicks = kEntitiesPerIter * kIters;
@@ -875,30 +875,6 @@ void RunBench(const std::string& genDir, const std::string& aotDir) {
     for (int mode = 0; mode <= 2; ++mode) {
         const auto modeDir = MakeTempGameDir("bench_m" + std::to_string(mode));
         WriteFile(modeDir / "scripts" / "plugins" / "bench_tick.as", kBenchTickScript);
-        std::error_code aotEc;
-        const auto aotDestDir = modeDir / "scripts" / "aot";
-        if (mode > 0 && !aotDir.empty()) {
-            const std::string ext =
-#ifdef _WIN32
-                ".aot.dll";
-#else
-                ".aot.so";
-#endif
-            const std::string stem = mode == 1 ? "bench_tick_m1" : "bench_tick_m2";
-            auto srcBin = std::filesystem::path(aotDir) / (stem + ext);
-            auto srcExt = std::filesystem::path(aotDir) / (stem + ".externs");
-            if (!std::filesystem::is_regular_file(srcBin)) {
-                srcBin = std::filesystem::path(aotDir) / ("bench_tick" + ext);
-                srcExt = std::filesystem::path(aotDir) / "bench_tick.externs";
-            }
-            if (std::filesystem::is_regular_file(srcBin) && std::filesystem::is_regular_file(srcExt)) {
-                std::filesystem::create_directories(aotDestDir, aotEc);
-                std::filesystem::copy_file(srcBin, aotDestDir / ("bench_tick" + ext),
-                                           std::filesystem::copy_options::overwrite_existing, aotEc);
-                std::filesystem::copy_file(srcExt, aotDestDir / "bench_tick.externs",
-                                           std::filesystem::copy_options::overwrite_existing, aotEc);
-            }
-        }
 
         Stage7MockHost host;
         host.gameDir = modeDir.string();
@@ -957,13 +933,14 @@ void RunBench(const std::string& genDir, const std::string& aotDir) {
         const double ns = std::chrono::duration<double, std::nano>(t1 - t0).count();
         const double nsPerTick = ns / kTotalTicks;
         const double ratio = cppNsPerTick > 0.0 ? (nsPerTick / cppNsPerTick) : 0.0;
-        const auto& jitStats = rt.GetJitManager().GetStats();
+        const JitStats jitStats = rt.GetJitManager().GetStats();
         std::cout << "[bench] mode=" << labels[mode] << " ns_per_tick=" << nsPerTick << " us_per_1000=" << nsPerTick
-                  << " ratio_vs_cpp=" << ratio << " aot_funcs=" << jitStats.aotFunctionsLoaded << " hits=" << totalHits
+                  << " ratio_vs_cpp=" << ratio << " jit_funcs=" << jitStats.compiledFunctions << " hits=" << totalHits
                   << "\n";
 
         Require(rt.Shutdown() == 0, "bench shutdown refs=0");
-        std::filesystem::remove_all(modeDir, aotEc);
+        std::error_code rmEc;
+        std::filesystem::remove_all(modeDir, rmEc);
     }
 
     std::error_code ec;
@@ -974,17 +951,14 @@ void RunBench(const std::string& genDir, const std::string& aotDir) {
 using namespace hl::scripting::tests::stage7_bench;
 
 int main(int argc, char** argv) {
-    Require(argc >= 3, "usage: stage7_weapon_perf_tests <gen_scripts_dir> <mod_scripts_dir> [--bench] [--bench-aot-dir "
-                       "<dir>] [--dump-bench-script <path>]");
+    Require(argc >= 3, "usage: stage7_weapon_perf_tests <gen_scripts_dir> <mod_scripts_dir> [--bench] "
+                       "[--dump-bench-script <path>]");
     const std::string genDir = argv[1];
     const std::string modScriptsDir = argv[2];
     bool bench = false;
-    std::string aotDir;
     for (int i = 3; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench") == 0) {
             bench = true;
-        } else if (std::strcmp(argv[i], "--bench-aot-dir") == 0 && i + 1 < argc) {
-            aotDir = argv[++i];
         } else if (std::strcmp(argv[i], "--dump-bench-script") == 0 && i + 1 < argc) {
             WriteFile(argv[++i], kBenchTickScript);
             return 0;
@@ -999,7 +973,7 @@ int main(int argc, char** argv) {
     TestJit007AllocRecursionAndStackElision(genDir);
 
     if (bench) {
-        RunBench(genDir, aotDir);
+        RunBench(genDir);
     }
 
     std::cout << "[stage7_weapon_perf_tests] PASS\n";

@@ -177,7 +177,8 @@ int RunMode(const std::string& gameDir, int mode, bool testTimeout, std::uint64_
     const auto prof = rt.GetContextPool().ComputeInvocationPercentiles();
     std::cout << "[stage4_jit] mode=" << mode << " backend=" << ScriptJitManager::BackendName()
               << " score=" << host.lastScore << " total_us=" << outUs << " inv_p50=" << prof.p50Us
-              << " inv_p99=" << prof.p99Us << "\n";
+              << " inv_p99=" << prof.p99Us << "\n"
+              << std::flush;
 
     const int rem = rt.Shutdown();
     if (rem != 0) {
@@ -185,34 +186,6 @@ int RunMode(const std::string& gameDir, int mode, bool testTimeout, std::uint64_
         return -4;
     }
     return host.lastScore;
-}
-
-bool TestAotExport(const std::string& gameDir, const std::filesystem::path& tmpDir) {
-    JitTestHost host(gameDir, 1);
-    ScriptRuntime rt;
-    rt.AttachHost(host);
-    std::string err;
-    if (!Require(rt.EnsureInitialized(err), "AOT export EnsureInitialized"))
-        return false;
-    asIScriptModule* mod = nullptr;
-    for (const auto& name : rt.GetModuleManager().GetLoadedPluginNames()) {
-        if (name == "jit_bench") {
-            mod = rt.GetEngine().Ref().GetModuleByIndex(0);
-            break;
-        }
-    }
-    if (!Require(mod != nullptr, "AOT export plugin module found"))
-        return false;
-    const std::string outBase = (tmpDir / "jit_bench_export").string();
-    if (!Require(rt.GetJitManager().ExportModuleC(*mod, outBase, err), "AOT ExportModuleC succeeded")) {
-        std::cerr << "Export error: " << err << "\n";
-        rt.Shutdown();
-        return false;
-    }
-    const bool hasFiles = std::filesystem::exists(outBase + ".c") && std::filesystem::exists(outBase + ".externs") &&
-                          std::filesystem::file_size(outBase + ".c") > 0;
-    const int rem = rt.Shutdown();
-    return Require(hasFiles && rem == 0, "AOT export produced .c and .externs cleanly");
 }
 
 } // namespace hl::scripting::tests::stage4_jit
@@ -233,7 +206,6 @@ int main() {
     ok = Require(s0 > 0, "mode 0 produced positive score") && ok;
     ok = Require(s1 == s0, "mode 1 SafeFast matches interpreter score and preserves TIMEOUT") && ok;
     ok = Require(s2 == s0, "mode 2 MaxPerf matches interpreter score (array_access fast path)") && ok;
-    ok = TestAotExport(gameDir, tmpDir) && ok;
 
     std::filesystem::remove_all(tmpDir, ec);
     if (!ok) {

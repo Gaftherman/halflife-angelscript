@@ -2547,11 +2547,12 @@ std::string ClientScriptRuntime::FormatStatus() const {
 }
 
 std::string ClientScriptRuntime::FormatJitStatus() const {
-    const auto& s = m_jit.GetStats();
+    const JitStats s = m_jit.GetStats();
     std::ostringstream oss;
-    oss << "[cl_as] jit backend=" << ScriptJitManager::BackendName() << " attached=" << (m_jit.IsAttached() ? 1 : 0)
-        << " mode=" << static_cast<int>(m_jit.GetMode()) << " aot_mods=" << s.aotModulesLoaded
-        << " aot_funcs=" << s.aotFunctionsLoaded << " aot_fallbacks=" << s.aotFallbacks;
+    oss << "[cl_as] jit backend=" << ScriptJitManager::BackendName() << " isa=" << m_jit.CpuIsaSummary()
+        << " attached=" << (m_jit.IsAttached() ? 1 : 0) << " mode=" << static_cast<int>(m_jit.GetMode())
+        << " compiled_funcs=" << s.compiledFunctions << " released_funcs=" << s.releasedFunctions
+        << " code_bytes=" << s.totalCodeBytes << " intrinsics=" << s.intrinsicHits;
     return oss.str();
 }
 
@@ -2910,16 +2911,9 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
     }
 
     if (m_jit.IsAttached() && m_host != nullptr) {
-        const std::filesystem::path aotRoot =
-            std::filesystem::path(m_host->GetGameDir()) / "scripts" / "client" / "aot";
-        std::filesystem::path aotBase;
-        if (ResolveConfinedPath(aotRoot, logicalName, aotBase)) {
-            std::string diag;
-            m_jit.TryLoadAot(*mod, aotBase.string(), diag);
-            if (!diag.empty()) {
-                m_host->LogInfo("[cl_as][jit] " + logicalName + ": " + diag);
-            }
-        }
+        const JitStats js = m_jit.GetStats();
+        m_host->LogInfo("[cl_as][jit] " + logicalName + ": backend=" + ScriptJitManager::BackendName() +
+                        " compiled_funcs=" + std::to_string(js.compiledFunctions));
     }
 
     ExecutionResult gr = m_pool.ResetGlobalVars(*mod, modId, true);
