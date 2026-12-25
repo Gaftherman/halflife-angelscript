@@ -165,3 +165,41 @@ Active modules: `monster_human_grunt` (`572`), `weapon_crowbar` (`548` live / `5
 | --- | ---: | ---: | ---: | ---: | --- |
 | **Win32 `hlds.exe`** Mode 1 (AOT) | 741 | 0 / 0 / 1 / 1 / 10 | 40 | 39 / 479 | `exceptions=0 timeouts=0 remaining_refs=0` |
 | **Linux x86 `hlds_linux`** Mode 1 (AOT) | 688 | 0 / 1 / 1 / 2 / 28 | 40 | 100 / 1941 | `exceptions=0 timeouts=0 remaining_refs=0` |
+
+## Stage 9 Update: `JIT-009a..e`, `ExecuteVoidNoArgFast`, and Linux x86 SSE2 AOT
+
+With `angelscript-jit-hl1.patch` SHA-256 `a9aab735f26a5e4db9de3ae284acf37770e12ece1e09966d30737c2114fc58f6` (`angelscript-jit` commit `9cd7d9b6b6429fa7f76c3da824db6851b50e833c`), verified independently on `ff7fa67a23e0231a397bc60fba9b6704be104a1e` (`pass1`):
+
+- **Optimizations added (`JIT-009a..e`):** POD constructor inlining (`Vector`, `EHANDLE`, `Task`), non-escaping 12-byte `Vector` scalar replacement of aggregates (SRA), pure-loop pre-header `entvars_t` and Mode 1 guard hoisting (separate read/write `isLoading` flags, no `restrict` aliasing UB), inline non-atomic `entvars_t` refcount (`offsetof == 0`), and `VirtualSp` basic-block stack elision.
+- **Linux x86 AOT flags:** Added `-msse2 -mfpmath=sse` in `tools/build_mod_aot.py` and `.github/workflows/hl1-stage4.yml` (with 0 GCC `-W*` warnings across all 6 mod `.aot.so` and 4 bench `.aot.so` compiles).
+- **Dispatch fast path:** Cached `SetLineCallback` on pooled context creation and added `ExecuteVoidNoArgFast` + `as_profile entities`.
+
+### `stage8_universal_api_bench` Re-Run Under `JIT-009`
+
+| Platform | C++ Inlined (ns) | C++ Virtual HL1 (ns) | VM Mode 0 (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M1 vs VM | M2 vs VM | M2 vs C++ Virtual |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Win32 AOT** (`/O2 /GL /LTCG`) | 1.73 | 3.89 | 677.29 | **12.67** | **15.09** | **53.46x** | **44.88x** | 3.88x |
+| **Linux x86 AOT** (`-m32 -O3 -msse2 -mfpmath=sse -flto -lm`) | 1.29 | 2.97 | 902.92 | **11.05** | **18.68** | **81.71x** | **48.33x** | 6.29x |
+| **Linux x64 MIR** (ASan/UBSan) | 3.53 | 19.46 | 3972.18 | **175.06** | **204.94** | **22.69x** | **19.38x** | 10.53x |
+
+Compared to Stage 8 (`26.64ns / 26.86ns` Win32, `19.94ns / 15.19ns` Linux x86, `404.12ns / 277.68ns` Linux x64 MIR), `JIT-009` improved Mode 1 `SafeFast` by **2.10x** on Win32, **1.80x** on Linux x86, and **2.31x** on Linux x64 MIR.
+
+### `stage9_jit009_bench` (Tight Loop + `ExecuteVoidNoArgFast` `Think()`)
+
+| Platform | C++ Inlined (ns) | C++ Virtual HL1 (ns) | VM Mode 0 (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M1 vs VM | M2 vs VM | M2 vs C++ Virtual | C++ `Think()` (ns) | AS `Think()` Fast (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Win32 AOT** (`pass1`, concurrent host load) | 1.72 | 3.21 | 649.08 | **16.03** | **13.60** | **40.49x** | **47.73x** | 4.24x | 0.434 | 127.19 |
+| **Win32 AOT** (quiet local run) | 1.69 | 4.11 | 579.68 | **12.84** | **11.99** | **45.15x** | **48.35x** | 2.92x | 0.420 | 109.44 |
+| **Linux x86 AOT** (`-msse2 -mfpmath=sse`) | 1.32 | 2.98 | 748.55 | **23.80** | **14.62** | **31.46x** | **51.20x** | 4.91x | 0.433 | 139.86 |
+| **Linux x64 MIR** (ASan/UBSan) | 3.55 | 38.63 | 4411.95 | **194.08** | **191.72** | **22.73x** | **23.01x** | 4.96x | 2.735 | 943.84 |
+
+Note: Linux x64 MIR numbers were measured under strict ASan/LSan/UBSan instrumentation.
+
+### Live HLDS `changelevel c1a3a` Quad-Plugin `as_profile` (Stage 9)
+
+Active modules: `monster_human_grunt` (`572`), `weapon_crowbar` (`548` live / `550` offline), `weapon_glock` (`551`), and `item_healthkit` (`542`), `replaced_classes=6 aot_mods=4 aot_funcs=2213 aot_fallbacks=0`.
+
+| Host & Mode | `frame_n` | `frame_avg_us` / `p50` / `p95` / `p99` / `max` | `inv_n` | `inv_avg_us` / `p50` / `p95` / `max` | Shutdown |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Win32 `hlds.exe`** Mode 1 (AOT) | 732 | 0 / 1 / 1 / 1 / 15 | 30 | 51 / 4 / 224 / 534 | `exceptions=0 timeouts=0 remaining_refs=0` |
+| **Linux x86 `hlds_linux`** Mode 1 (AOT) | 713 | 1 / 1 / 2 / 2 / 41 | 30 | 79 / 4 / 522 / 797 | `exceptions=0 timeouts=0 remaining_refs=0` |

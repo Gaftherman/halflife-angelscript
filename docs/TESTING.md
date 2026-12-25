@@ -135,3 +135,19 @@ Independent Pass 1 verification executed in isolated clone `halflife-angelscript
   - Linux x64 `stage4-linux-x64-jit-sanitizers`: `15/15` CTest PASS (`113.47s`), `0` ASan/LSan/UBSan findings.
 - **Note on Mode 1 inline `entvars_t` guard:** Mode 1 checks `epoch`, `free`, `serialnumber`, and `isLoading` (relying on GoldSrc incrementing `serialnumber` on slot reuse/restore); Mode 2 intentionally skips checks for trusted code.
 - **Note on offline vs live `weapon_crowbar` AOT count:** Offline `--verify-load` reports `550` loaded functions while live HLDS reports `548` (`572+548+551+542=2213` identically on Win32 and Linux x86), both with `aot_fallbacks=0`.
+
+## Stage 9 Verification Summary (`ff7fa67a23e0231a397bc60fba9b6704be104a1e`)
+
+Independent Pass 1 verification executed in isolated clone `halflife-angelscript-stage9-verify` (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage9-evidence/pass1/STATUS.md`, **VERDICT: PASS**).
+
+- **New test target (`stage9_jit009_bench`):** Validates `JIT-009a` POD constructors (`Vector`, `EHANDLE`, `Task`), `JIT-009b` non-escaping `Vector` SRA and `TestVecEscape`, `JIT-009c` pure-loop hoisted guard fail-closed stale-serial check and impure-loop `UTIL_Remove` safety, `JIT-009d` inline refcount churn, `JIT-009e` `VirtualSp` stack elision, `TestAliasedEntVars` (no `restrict` aliasing UB), `TestArrayWithVsp` (`flush_vsp` before `emit_array_index`), `ExecuteVoidNoArgFast` unclosed `MESSAGE_BEGIN` auto-abort, and tight-loop/`Think()` benchmarks across Modes `0/1/2`.
+- **Code hygiene:** `python tools/check_code_hygiene.py --require-clang-format` PASS (`86` first-party files).
+- **Patch integrity:** `cmake/patches/angelscript-jit-hl1.patch` SHA-256 `a9aab735f26a5e4db9de3ae284acf37770e12ece1e09966d30737c2114fc58f6`.
+- **Codegen determinism (byte-for-byte SHA-256 match between Win32 and Linux x86):**
+  - `hl_generated_base.as`: `644e08afad47cd19025255e6bb3ea1ec8763fca5fc541318b4e850611f283a50`
+  - `hl_generated_extern.as`: `c7aef465901391ccf464058408d1e4e7a8df4523f0f9732b5264967efced70dd`
+- **Matrix results:**
+  - Stage 0 SteamRT `scout`: `104/104` PASS (`hl.so` `1c24d94c1f02eb8a3077293ff895bf99b3e95f805842b5a2fb357578fdcb28c6`, identical to Stage 8, no `GetNewDLLFunctions`, no `HL_Script_*`).
+  - Win32 `server-stage4-win32`: `13/13` CTest PASS (`69.07s`); `hl.dll` (`34d36b5548219cc666f24ed09caacbd3c8c43889aec7a21aeed5955b9ee3ec0d`), `client.dll` (`13a62589e1193f25ab78f92a0f5769b5e7278c3562aee8af9ed4f72174f63ab4`); `tools/build_mod_aot.py` built and verified `6/6` mod AOT DLLs + 4 bench DLLs with **0** warnings and `fallbacks=0`. Live `hlds.exe` A/B on `c1a3a`: both `ctrl-A` and `cand-B` exit `0`, `remaining_refs=0`; `cand-B` reported `aot_mods=4 aot_funcs=2213 aot_fallbacks=0` and `as_profile entities` `active_instances=0 replaced_classes=6 aot_mods=4 aot_funcs=2213 aot_fallbacks=0`.
+  - Linux x86 `server-stage4-linux-x86`: `13/13` CTest PASS (`96.25s`); `hl.so` (`5212ca8c234df83929a121476b26c56b913933c2f981fc4182339d5ad3731d45`, 1 `CZombie::TakeDamage(` symbol, max `GLIBC_2.38`), `client.so` (`ff2a9b45f667e7bd05e5f0375ba49fc7cd5eaaa5e1959fceb9f9afd10ade88d5`); `tools/build_mod_aot.py` (`-msse2 -mfpmath=sse`) built and verified `6/6` mod `.aot.so` + 4 bench `.aot.so` with **0** compiler `-W*` warnings and `fallbacks=0`. Live Docker `hlds_linux` A/B on `c1a3a`: `/proc/62/maps` confirmed `hl.so` and all 4 `.aot.so` mapped, `aot_mods=4 aot_funcs=2213 aot_fallbacks=0 remaining_refs=0`, `as_profile entities` matched Win32. (Both `ctrl-A` and `cand-B` hit the pre-existing Valve Docker `steamengine.cpp (3319)` teardown exit `139`.)
+  - Linux x64 `stage4-linux-x64-jit-sanitizers`: `16/16` CTest PASS (`175.11s`, including official `test_feature`), **0** ASan/LSan/UBSan findings.

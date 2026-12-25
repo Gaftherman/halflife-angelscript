@@ -2,7 +2,7 @@
 
 This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`).
 
-All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `17287b6ac5f92a481a13c073119c994e615f0e437257c14285c8bc86224a3202`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
+All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `a9aab735f26a5e4db9de3ae284acf37770e12ece1e09966d30737c2114fc58f6`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
 
 ## Summary of Patched Upstream Issues
 
@@ -16,6 +16,7 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 | JIT-006 | `2a846c8` | Safety / Budgeting | `runtime.{hpp,cpp}`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` (`asea_set_poll_steps_callback`, non-leaf entry call polling) | Fixed in patch |
 | JIT-007 | `b424a9e` | Safety / Performance | `runtime.cpp`, `bytecode2c.cpp` (atomic poll steps callback, `asBC_ALLOC` entry polling, Win32 `cdecl` `sret`) | Fixed in patch |
 | JIT-008 | `7e45308` | Performance / Portability | `config.hpp`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` (inline `Vector`, math, `entvars_t` intrinsics, branchless `fabsf`) | Fixed in patch |
+| JIT-009 | `9cd7d9b` | Performance / Safety | `config.hpp`, `runtimeheader.hpp`, `bytecode2c.{hpp,cpp}` (POD ctor inlining, `Vector` SRA, pure-loop guard hoisting, inline `entvars_t` refcount, `VirtualSp` stack elision, `-Wint-to-pointer-cast` cleanup) | Fixed in patch |
 
 ## JIT-001: Invalid Enum Values in `JitConfig` Defaults Under UBSan
 
@@ -91,7 +92,17 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
   2. Emits UBSan-safe `memcpy` inline sequences in `src/angelsea/detail/bytecode2c.cpp` for `Vector` arithmetic/length/normalize, math calls (`sqrtf`, `sinf`, `cosf`, `atan2f`), and `entvars_t` field getters/setters (Mode 1 keeps inline `epoch`/`free`/`serialnumber`/`isLoading` checks with VM fallback; Mode 2 omits checks for trusted code).
   3. Replaces `fabsf(_mx)` in generated C with a branchless IEEE-754 sign-bit mask (`_bits &= 0x7FFFFFFFu;`), eliminating MSVC `/TC` Win32 AOT `LNK2001: _fabsf` without linking extra CRT stubs.
   4. Registers math externs in `MIR_load_external` only (not `table_symbols`) so AOT builds emit native hardware instructions via CRT/`-lm`.
-- **Known minor caveats:** GCC 13 `-m32` emits `-Wint-to-pointer-cast` warnings on `((asea_var*)value_reg)` in generated AOT C; Mode 1 `EntVarsIntrinsic` relies on GoldSrc bumping `serialnumber` on slot reuse/restore rather than checking `slotGeneration`; `match_custom_intrinsic` for `EntVarsField` matches name and `callConv` without checking parameter/return type IDs.
+- **Known minor caveats:** Mode 1 `EntVarsIntrinsic` relies on GoldSrc bumping `serialnumber` on slot reuse/restore rather than checking `slotGeneration`. (The GCC 13 `-Wint-to-pointer-cast` warnings and `EntVarsField` param/return checks were resolved in `JIT-009`.)
+
+## JIT-009: POD Ctor Inlining, `Vector` SRA, Loop Guard Hoisting, Fast Refcount, and `VirtualSp`
+
+- **Fix (`9cd7d9b`):**
+  1. **JIT-009a (`PodCtor`):** Inlines `Vector()`, `Vector(x,y,z)`, `EHANDLE()` (`fill_word0=-1`), `Task()`, and `Task(int,float)` matched via `fn->objectType->beh.constructors.Exists(fn->id)` with empty-namespace check and `u`-suffixed `FillInt32` literals. Eliminated all 353 indirect POD constructor calls in `monster_human_grunt.c`.
+  2. **JIT-009b (`Vector` SRA):** Promotes non-escaping 12-byte `Vector` locals to stack `asea_vec_<off>` structs with full escape analysis across branch targets, `asBC_LoadVObjR`/`asBC_PshRPtr`, `asBC_COPY 3`, `asBC_PopPtr`/`asBC_PopRPtr`, and scalar-overlap opcodes. Includes `!state.promoted_vec3_locals.empty()` in `emit_error_handlers`.
+  3. **JIT-009c (Loop Guard Hoisting):** Hoists `entvars_t` raw pointer and Mode 1 guard checks to pure-loop pre-headers with separate `_hev_rok_<id>` / `_hev_wok_<id>` flags (preserving `isLoading` semantics), without `restrict` (safe when two handles alias the same entity). Explicitly whitelists pure intrinsics, disqualifies `self_offset` (and `self_offset - 1` on 64-bit) on writes/address-taking, treats `asBC_REFCPY` as impure, and resets `_hev_init_<id>` on `asBC_JMPP` jumps into loops.
+  4. **JIT-009d (Inline Refcount):** Inlines `EntVarsAddRef`/`EntVarsRelease` using `ev_cfg.refcount_offset` (supporting offset `0`), paired with plain single-thread `int m_refCount` in `ScriptEntVars`.
+  5. **JIT-009e (`VirtualSp`):** Buffers stack pushes (`PSF`, `VAR` typed as `var_types::pword`, `PshC4`, `PshV4`, `PshVPtr`) per basic block, consuming them directly inside intrinsics and `asBC_COPY`, with exact cold-path flushing before `emit_array_index`, `asBC_COPY` `err_null`, and non-whitelisted opcodes. Also resolves `IntFloat` `f32` bit-cast via `memcpy`.
+  6. **Warning cleanup:** Fixed all 13 GCC `-Wint-to-pointer-cast` sites (`((asea_var*)(asPWORD)value_reg)`), achieving **0** compiler `-W*` warnings across all 6 mod and 4 bench AOT compiles on both Win32 and Linux x86.
 
 ## Mode 1 (`SafeFast`) vs Mode 2 (`MaxPerf`) Caveats and Open Issues
 

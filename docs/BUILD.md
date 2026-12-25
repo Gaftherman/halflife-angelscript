@@ -303,3 +303,16 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
   - Linux x86 GCC 13: `gcc-13 -m32 -shared -O3 -fno-math-errno -fvisibility=hidden -flto -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o <name>.aot.so <name>.c -lm`
 - **Additional CTest & benchmark:** `cmake/AsCodegen.cmake` registers `stage8_universal_api_bench` (Win32/Linux x86 `12/12`, Linux x64 strict sanitizers `15/15`). Set `HL_STAGE8_EXPORT_AOT_DIR=<dir>` to export `stage8_bench_m1.c` / `stage8_bench_m2.c`, compile them, then run with `HL_STAGE8_AOT_DIR=<dir>` to measure real x86 AOT throughput.
 - **1:1 opt-in entity scripts:** `mod/half-life-angelscript/scripts/entities/monster_human_grunt.as`, `weapons/weapon_crowbar.as`, `weapons/weapon_glock.as` (`weapon_glock`, `weapon_9mmhandgun`, `ammo_9mmclip`), and `items/item_healthkit.as`.
+
+## Stage 9. `JIT-009`, `tools/build_mod_aot.py`, and Linux x86 SSE2 AOT
+
+- **Updated JIT patch (`JIT-009`):** `cmake/patches/angelscript-jit-hl1.patch` (SHA-256 `a9aab735f26a5e4db9de3ae284acf37770e12ece1e09966d30737c2114fc58f6`, local `angelscript-jit` commit `9cd7d9b6b6429fa7f76c3da824db6851b50e833c`).
+- **Automated mod AOT builder:**
+  ```bash
+  python tools/build_mod_aot.py --game-dir mod/half-life-angelscript --build-dir <build-dir> --out-dir <out-dir> --mode 1
+  ```
+  Pass `--extra <relpath>` to compile additional scripts beyond `plugins.cfg` (for example `entities/monster_human_grunt.as`, `weapons/weapon_crowbar.as`, `weapons/weapon_glock.as`, `items/item_healthkit.as`). Handles dotted filenames, rejects duplicate stems or `..`/absolute paths, strips inline comments in `plugins.cfg`, passes Win32 `.cmd` paths via environment variables with `DisableDelayedExpansion`, and cleans up temp/unverified outputs in `try/finally`.
+- **Recommended Linux x86 AOT compile flags (also updated in `.github/workflows/hl1-stage4.yml`):**
+  `gcc-13 -m32 -shared -O3 -msse2 -mfpmath=sse -fno-math-errno -fvisibility=hidden -flto -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o <name>.aot.so <name>.c -lm`
+- **Additional CTest & benchmark:** `cmake/AsCodegen.cmake` registers `stage9_jit009_bench` (Win32/Linux x86 `13/13`, Linux x64 strict sanitizers `16/16`). Use `HL_STAGE9_EXPORT_AOT_DIR=<dir>` and `HL_STAGE9_AOT_DIR=<dir>` to measure real x86 AOT throughput (tight loop + `ExecuteVoidNoArgFast` `Think()`).
+- **Diagnostics:** `as_profile entities` prints active scripted instances, replaced class count, loaded AOT module/function counts, and AOT fallback count.
