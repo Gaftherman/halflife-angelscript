@@ -140,3 +140,28 @@ Note: Linux x64 numbers were collected on the strict ASan/LSan/UBSan `RelWithDeb
 | --- | ---: | ---: | ---: | ---: | --- |
 | **Win32 `hlds.exe`** Mode 1 (AOT) | 592 | 2 / 1 / 2 / 300 | 30 | 22 / 5 / 408 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
 | **Linux x86 `hlds_linux`** Mode 1 (AOT) | 385 | 0 / 1 / 1 / 24 | 30 | 24 / 3 / 470 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
+
+## Stage 8 Update: `JIT-008` Inline `Vector`, Math, and `entvars_t` Intrinsics
+
+With `angelscript-jit-hl1.patch` SHA-256 `17287b6ac5f92a481a13c073119c994e615f0e437257c14285c8bc86224a3202` (`angelscript-jit` commit `7e4530834c4be24fb4d684e8d955823b02c35bc9`), verified independently on `15f7088129a47a382d61787fce6ff0e778d8642e`:
+
+### `stage8_universal_api_bench` (C++ vs VM vs `JIT-008` SafeFast/MaxPerf)
+
+Workload: tight entity-tick loop reading `pev.origin`, `pev.velocity`, `pev.angles`, computing `orig + vel * 0.01f`, `vel.Length()`, and `fabsf(ang.y)`, and writing `pev.origin` and `pev.yaw_speed` (no `TraceLine` call).
+
+| Platform | C++ Inlined (ns) | C++ Virtual HL1 (ns) | VM Mode 0 (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M1 vs VM | M2 vs VM | M2 vs C++ Virtual |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Win32 AOT** (`/O2 /GL /LTCG`) | 1.83 | 3.58 | 639.34 | **26.64** | **26.86** | **23.99x** | **23.80x** | 7.50x |
+| **Linux x86 AOT** (`-m32 -O3 -flto -lm`) | 1.26 | 2.91 | 717.64 | **19.94** | **15.19** | **36.00x** | **47.24x** | 5.22x |
+| **Linux x64 MIR** (ASan/UBSan) | 3.39 | 17.92 | 3206.31 | **404.12** | **277.68** | **7.93x** | **11.55x** | 15.50x |
+
+Note: Linux x86 AOT uses `-O3 -fno-math-errno -fvisibility=hidden -flto -lm`; Win32 AOT uses `/O2 /Oi /Ot /GL /MT /link /LTCG` (inline `fabsf` mask eliminated `_fabsf` linkage). On Win32, Mode 1 and Mode 2 are within noise (~26.6 ns vs ~26.9 ns) due to shared call/context overhead in the benchmark harness. AOT still runs 5.22x to 7.50x slower than a native C++ virtual call on this microbenchmark, while cutting latency by 24x to 47x compared to the AngelScript VM. Linux x64 numbers were measured under strict ASan/LSan/UBSan instrumentation.
+
+### Live HLDS `changelevel c1a3a` Quad-Plugin `as_profile` (`aot_mods=4 aot_funcs=2213 aot_fallbacks=0`)
+
+Active modules: `monster_human_grunt` (`572`), `weapon_crowbar` (`548` live / `550` offline), `weapon_glock` (`551`), and `item_healthkit` (`542`).
+
+| Host & Mode | `frame_n` | `frame_avg_us` / `p50` / `p95` / `p99` / `max` | `inv_n` | `inv_avg_us` / `max` | Shutdown |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Win32 `hlds.exe`** Mode 1 (AOT) | 741 | 0 / 0 / 1 / 1 / 10 | 40 | 39 / 479 | `exceptions=0 timeouts=0 remaining_refs=0` |
+| **Linux x86 `hlds_linux`** Mode 1 (AOT) | 688 | 0 / 1 / 1 / 2 / 28 | 40 | 100 / 1941 | `exceptions=0 timeouts=0 remaining_refs=0` |

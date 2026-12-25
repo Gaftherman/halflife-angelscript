@@ -2,7 +2,7 @@
 
 This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`).
 
-All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `a6037248b0cfb8dc7ca496634e0e477720d1f6ca630d956f1836ce8d57fa1e95`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
+All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `17287b6ac5f92a481a13c073119c994e615f0e437257c14285c8bc86224a3202`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
 
 ## Summary of Patched Upstream Issues
 
@@ -15,6 +15,7 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 | JIT-005 | `f7b1a92` | Blocker (AOT `/TC`) | `include/angelsea/detail/bytecode2c.hpp` (`emitted_forward_decls`) | Fixed in patch |
 | JIT-006 | `2a846c8` | Safety / Budgeting | `runtime.{hpp,cpp}`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` (`asea_set_poll_steps_callback`, non-leaf entry call polling) | Fixed in patch |
 | JIT-007 | `b424a9e` | Safety / Performance | `runtime.cpp`, `bytecode2c.cpp` (atomic poll steps callback, `asBC_ALLOC` entry polling, Win32 `cdecl` `sret`) | Fixed in patch |
+| JIT-008 | `7e45308` | Performance / Portability | `config.hpp`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` (inline `Vector`, math, `entvars_t` intrinsics, branchless `fabsf`) | Fixed in patch |
 
 ## JIT-001: Invalid Enum Values in `JitConfig` Defaults Under UBSan
 
@@ -82,6 +83,15 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
   2. Includes `op == asBC_ALLOC` in `has_script_call` inside `src/angelsea/detail/bytecode2c.cpp` so functions allocating script objects via constructors also emit non-leaf entry polling (`Timeout` preemption on object-allocating recursion).
   3. Enables `ret_ptr` as arg 0 for `AbiMask::WINDOWS_MSVC_X86` when `is_complex_passed_by_value(fn.returnType)` and calling convention is `ICC_CDECL`, `ICC_CDECL_OBJFIRST`, or `ICC_CDECL_OBJLAST` (leaving `thiscall`, `stdcall`, and `LINUX_GCC_X86` unchanged). This raises `monster_human_grunt.aot.{dll,so}` direct AOT coverage from `343` to `508` functions (`0` fallbacks) and unlocks `weapon_crowbar.aot.{dll,so}` (`485` functions verified offline / `483` loaded in live HLDS `c1a3a`).
 - **Stack elision (`ScriptJitManager`):** Stage 7 enables `cfg.experimental_stack_elision = true` in `SafeFast` (Mode 1) and `MaxPerf` (Mode 2), verified across Win32, Linux x86, and Linux x64 strict sanitizers (`0` findings).
+
+## JIT-008: Inline `Vector`, Math, and `entvars_t` Intrinsics + Branchless `fabsf`
+
+- **Fix (`7e45308`):**
+  1. Adds `#include <cstdint>` in `include/angelsea/config.hpp` for GCC 13 compatibility and introduces `Vec3Intrinsic`, `MathIntrinsic`, and `EntVarsIntrinsic` configuration descriptors.
+  2. Emits UBSan-safe `memcpy` inline sequences in `src/angelsea/detail/bytecode2c.cpp` for `Vector` arithmetic/length/normalize, math calls (`sqrtf`, `sinf`, `cosf`, `atan2f`), and `entvars_t` field getters/setters (Mode 1 keeps inline `epoch`/`free`/`serialnumber`/`isLoading` checks with VM fallback; Mode 2 omits checks for trusted code).
+  3. Replaces `fabsf(_mx)` in generated C with a branchless IEEE-754 sign-bit mask (`_bits &= 0x7FFFFFFFu;`), eliminating MSVC `/TC` Win32 AOT `LNK2001: _fabsf` without linking extra CRT stubs.
+  4. Registers math externs in `MIR_load_external` only (not `table_symbols`) so AOT builds emit native hardware instructions via CRT/`-lm`.
+- **Known minor caveats:** GCC 13 `-m32` emits `-Wint-to-pointer-cast` warnings on `((asea_var*)value_reg)` in generated AOT C; Mode 1 `EntVarsIntrinsic` relies on GoldSrc bumping `serialnumber` on slot reuse/restore rather than checking `slotGeneration`; `match_custom_intrinsic` for `EntVarsField` matches name and `callConv` without checking parameter/return type IDs.
 
 ## Mode 1 (`SafeFast`) vs Mode 2 (`MaxPerf`) Caveats and Open Issues
 
