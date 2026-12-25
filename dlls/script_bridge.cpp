@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 
 #include "scripting/core/HookTable.h"
 #include "scripting/hl1/IGoldSrcHost.h"
@@ -30,26 +31,17 @@
 #include "scripting/hl1/ScriptAiBindings.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
-extern int gmsgItemPickup;
-extern int gmsgAmmoPickup;
-extern int gmsgWeapPickup;
-extern int gmsgCurWeapon;
-extern int gmsgDamage;
-extern int gmsgSetFOV;
+#define HL_USERMSG(symbolName, wireName) extern int symbolName;
+#include "scripting/hl1/hl1_usermsgs.def"
 
 static_assert(sizeof(hl::scripting::ScriptSkillData) == sizeof(skilldata_t), "ScriptSkillData size mismatch");
-static_assert(offsetof(hl::scripting::ScriptSkillData, iSkillLevel) == offsetof(skilldata_t, iSkillLevel),
-              "ScriptSkillData::iSkillLevel mismatch");
-static_assert(offsetof(hl::scripting::ScriptSkillData, hgruntHealth) == offsetof(skilldata_t, hgruntHealth),
-              "ScriptSkillData::hgruntHealth mismatch");
-static_assert(offsetof(hl::scripting::ScriptSkillData, plrDmgCrowbar) == offsetof(skilldata_t, plrDmgCrowbar),
-              "ScriptSkillData::plrDmgCrowbar mismatch");
-static_assert(offsetof(hl::scripting::ScriptSkillData, plrDmg9MM) == offsetof(skilldata_t, plrDmg9MM),
-              "ScriptSkillData::plrDmg9MM mismatch");
-static_assert(offsetof(hl::scripting::ScriptSkillData, healthkitCapacity) == offsetof(skilldata_t, healthkitCapacity),
-              "ScriptSkillData::healthkitCapacity mismatch");
-static_assert(offsetof(hl::scripting::ScriptSkillData, plrArm) == offsetof(skilldata_t, plrArm),
-              "ScriptSkillData::plrArm mismatch");
+#define HL_SKILL_INT(fieldName, defaultVal)                                                                            \
+    static_assert(offsetof(hl::scripting::ScriptSkillData, fieldName) == offsetof(skilldata_t, fieldName),             \
+                  "ScriptSkillData::" #fieldName " mismatch");
+#define HL_SKILL_FLOAT(fieldName, defaultVal)                                                                          \
+    static_assert(offsetof(hl::scripting::ScriptSkillData, fieldName) == offsetof(skilldata_t, fieldName),             \
+                  "ScriptSkillData::" #fieldName " mismatch");
+#include "scripting/hl1/hl1_skill_fields.def"
 
 static_assert(sizeof(hl::scripting::ScriptTask) == sizeof(Task_t), "ScriptTask size mismatch");
 static_assert(offsetof(hl::scripting::ScriptTask, iTask) == offsetof(Task_t, iTask), "ScriptTask::iTask mismatch");
@@ -397,68 +389,10 @@ public:
             return 0.0f;
         const entvars_t& v = ent->v;
         switch (field) {
-        case F::Health:
-            return v.health;
-        case F::MaxHealth:
-            return v.max_health;
-        case F::ArmorValue:
-            return v.armorvalue;
-        case F::ArmorType:
-            return v.armortype;
-        case F::TakeDamage:
-            return v.takedamage;
-        case F::Frags:
-            return v.frags;
-        case F::Dmg:
-            return v.dmg;
-        case F::DmgTake:
-            return v.dmg_take;
-        case F::DmgSave:
-            return v.dmg_save;
-        case F::DmgTime:
-            return v.dmgtime;
-        case F::Speed:
-            return v.speed;
-        case F::MaxSpeed:
-            return v.maxspeed;
-        case F::YawSpeed:
-            return v.yaw_speed;
-        case F::Gravity:
-            return v.gravity;
-        case F::Friction:
-            return v.friction;
-        case F::NextThink:
-            return v.nextthink;
-        case F::LTime:
-            return v.ltime;
-        case F::Frame:
-            return v.frame;
-        case F::FrameRate:
-            return v.framerate;
-        case F::AnimTime:
-            return v.animtime;
-        case F::Scale:
-            return v.scale;
-        case F::RenderAmt:
-            return v.renderamt;
-        case F::AirFinished:
-            return v.air_finished;
-        case F::PainFinished:
-            return v.pain_finished;
-        case F::RadsuitFinished:
-            return v.radsuit_finished;
-        case F::Fov:
-            return v.fov;
-        case F::FallVelocity:
-            return v.flFallVelocity;
-        case F::FUser1:
-            return v.fuser1;
-        case F::FUser2:
-            return v.fuser2;
-        case F::FUser3:
-            return v.fuser3;
-        case F::FUser4:
-            return v.fuser4;
+#define HL_ENTVARS_FLOAT(enumName, fieldName)                                                                          \
+    case F::enumName:                                                                                                  \
+        return v.fieldName;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return 0.0f;
         }
@@ -473,99 +407,11 @@ public:
             return false;
         entvars_t& v = ent->v;
         switch (field) {
-        case F::Health:
-            v.health = value;
-            return true;
-        case F::MaxHealth:
-            v.max_health = value;
-            return true;
-        case F::ArmorValue:
-            v.armorvalue = value;
-            return true;
-        case F::ArmorType:
-            v.armortype = value;
-            return true;
-        case F::TakeDamage:
-            v.takedamage = value;
-            return true;
-        case F::Frags:
-            v.frags = value;
-            return true;
-        case F::Dmg:
-            v.dmg = value;
-            return true;
-        case F::DmgTake:
-            v.dmg_take = value;
-            return true;
-        case F::DmgSave:
-            v.dmg_save = value;
-            return true;
-        case F::DmgTime:
-            v.dmgtime = value;
-            return true;
-        case F::Speed:
-            v.speed = value;
-            return true;
-        case F::MaxSpeed:
-            v.maxspeed = value;
-            return true;
-        case F::YawSpeed:
-            v.yaw_speed = value;
-            return true;
-        case F::Gravity:
-            v.gravity = value;
-            return true;
-        case F::Friction:
-            v.friction = value;
-            return true;
-        case F::NextThink:
-            v.nextthink = value;
-            return true;
-        case F::LTime:
-            v.ltime = value;
-            return true;
-        case F::Frame:
-            v.frame = value;
-            return true;
-        case F::FrameRate:
-            v.framerate = value;
-            return true;
-        case F::AnimTime:
-            v.animtime = value;
-            return true;
-        case F::Scale:
-            v.scale = value;
-            return true;
-        case F::RenderAmt:
-            v.renderamt = value;
-            return true;
-        case F::AirFinished:
-            v.air_finished = value;
-            return true;
-        case F::PainFinished:
-            v.pain_finished = value;
-            return true;
-        case F::RadsuitFinished:
-            v.radsuit_finished = value;
-            return true;
-        case F::Fov:
-            v.fov = value;
-            return true;
-        case F::FallVelocity:
-            v.flFallVelocity = value;
-            return true;
-        case F::FUser1:
-            v.fuser1 = value;
-            return true;
-        case F::FUser2:
-            v.fuser2 = value;
-            return true;
-        case F::FUser3:
-            v.fuser3 = value;
-            return true;
-        case F::FUser4:
-            v.fuser4 = value;
-            return true;
+#define HL_ENTVARS_FLOAT(enumName, fieldName)                                                                          \
+    case F::enumName:                                                                                                  \
+        v.fieldName = value;                                                                                           \
+        return true;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return false;
         }
@@ -580,74 +426,10 @@ public:
             return 0;
         const entvars_t& v = ent->v;
         switch (field) {
-        case F::DeadFlag:
-            return v.deadflag;
-        case F::Effects:
-            return v.effects;
-        case F::Skin:
-            return v.skin;
-        case F::Body:
-            return v.body;
-        case F::Sequence:
-            return v.sequence;
-        case F::GaitSequence:
-            return v.gaitsequence;
-        case F::Solid:
-            return v.solid;
-        case F::MoveType:
-            return v.movetype;
-        case F::Flags:
-            return v.flags;
-        case F::SpawnFlags:
-            return v.spawnflags;
-        case F::WaterLevel:
-            return v.waterlevel;
-        case F::WaterType:
-            return v.watertype;
-        case F::RenderMode:
-            return v.rendermode;
-        case F::RenderFx:
-            return v.renderfx;
-        case F::ModelIndex:
-            return v.modelindex;
-        case F::ViewModel:
-            return v.viewmodel;
-        case F::WeaponModel:
-            return v.weaponmodel;
-        case F::Weapons:
-            return v.weapons;
-        case F::Button:
-            return v.button;
-        case F::OldButtons:
-            return v.oldbuttons;
-        case F::Impulse:
-            return v.impulse;
-        case F::ColorMap:
-            return v.colormap;
-        case F::Team:
-            return v.team;
-        case F::LightLevel:
-            return v.light_level;
-        case F::FixAngle:
-            return v.fixangle;
-        case F::PlayerClass:
-            return v.playerclass;
-        case F::WeaponAnim:
-            return v.weaponanim;
-        case F::PushMsec:
-            return v.pushmsec;
-        case F::BInDuck:
-            return v.bInDuck;
-        case F::GroupInfo:
-            return v.groupinfo;
-        case F::IUser1:
-            return v.iuser1;
-        case F::IUser2:
-            return v.iuser2;
-        case F::IUser3:
-            return v.iuser3;
-        case F::IUser4:
-            return v.iuser4;
+#define HL_ENTVARS_INT(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        return v.fieldName;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return 0;
         }
@@ -662,108 +444,11 @@ public:
             return false;
         entvars_t& v = ent->v;
         switch (field) {
-        case F::DeadFlag:
-            v.deadflag = value;
-            return true;
-        case F::Effects:
-            v.effects = value;
-            return true;
-        case F::Skin:
-            v.skin = value;
-            return true;
-        case F::Body:
-            v.body = value;
-            return true;
-        case F::Sequence:
-            v.sequence = value;
-            return true;
-        case F::GaitSequence:
-            v.gaitsequence = value;
-            return true;
-        case F::Solid:
-            v.solid = value;
-            return true;
-        case F::MoveType:
-            v.movetype = value;
-            return true;
-        case F::Flags:
-            v.flags = value;
-            return true;
-        case F::SpawnFlags:
-            v.spawnflags = value;
-            return true;
-        case F::WaterLevel:
-            v.waterlevel = value;
-            return true;
-        case F::WaterType:
-            v.watertype = value;
-            return true;
-        case F::RenderMode:
-            v.rendermode = value;
-            return true;
-        case F::RenderFx:
-            v.renderfx = value;
-            return true;
-        case F::ModelIndex:
-            v.modelindex = value;
-            return true;
-        case F::ViewModel:
-            v.viewmodel = value;
-            return true;
-        case F::WeaponModel:
-            v.weaponmodel = value;
-            return true;
-        case F::Weapons:
-            v.weapons = value;
-            return true;
-        case F::Button:
-            v.button = value;
-            return true;
-        case F::OldButtons:
-            v.oldbuttons = value;
-            return true;
-        case F::Impulse:
-            v.impulse = value;
-            return true;
-        case F::ColorMap:
-            v.colormap = value;
-            return true;
-        case F::Team:
-            v.team = value;
-            return true;
-        case F::LightLevel:
-            v.light_level = value;
-            return true;
-        case F::FixAngle:
-            v.fixangle = value;
-            return true;
-        case F::PlayerClass:
-            v.playerclass = value;
-            return true;
-        case F::WeaponAnim:
-            v.weaponanim = value;
-            return true;
-        case F::PushMsec:
-            v.pushmsec = value;
-            return true;
-        case F::BInDuck:
-            v.bInDuck = value;
-            return true;
-        case F::GroupInfo:
-            v.groupinfo = value;
-            return true;
-        case F::IUser1:
-            v.iuser1 = value;
-            return true;
-        case F::IUser2:
-            v.iuser2 = value;
-            return true;
-        case F::IUser3:
-            v.iuser3 = value;
-            return true;
-        case F::IUser4:
-            v.iuser4 = value;
-            return true;
+#define HL_ENTVARS_INT(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        v.fieldName = value;                                                                                           \
+        return true;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return false;
         }
@@ -777,45 +462,17 @@ public:
         if (ent == nullptr)
             return "";
         const entvars_t& v = ent->v;
-        string_t st = 0;
+        string_t s = 0;
         switch (field) {
-        case F::Classname:
-            st = v.classname;
-            break;
-        case F::Globalname:
-            st = v.globalname;
-            break;
-        case F::Targetname:
-            st = v.targetname;
-            break;
-        case F::Target:
-            st = v.target;
-            break;
-        case F::Netname:
-            st = v.netname;
-            break;
-        case F::Message:
-            st = v.message;
-            break;
-        case F::Model:
-            st = v.model;
-            break;
-        case F::Noise:
-            st = v.noise;
-            break;
-        case F::Noise1:
-            st = v.noise1;
-            break;
-        case F::Noise2:
-            st = v.noise2;
-            break;
-        case F::Noise3:
-            st = v.noise3;
-            break;
+#define HL_ENTVARS_STR(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        s = v.fieldName;                                                                                               \
+        break;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return "";
         }
-        return st != 0 ? std::string(STRING(st)) : std::string();
+        return s != 0 ? STRING(s) : "";
     }
 
     bool SetEntVarsString(int index, hl::scripting::EntVarsFieldId field, const std::string& value) override {
@@ -825,42 +482,14 @@ public:
         edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
         if (ent == nullptr)
             return false;
-        const string_t st = g_engfuncs.pfnAllocString(value.c_str());
+        const string_t s = g_engfuncs.pfnAllocString(value.c_str());
         entvars_t& v = ent->v;
         switch (field) {
-        case F::Classname:
-            v.classname = st;
-            return true;
-        case F::Globalname:
-            v.globalname = st;
-            return true;
-        case F::Targetname:
-            v.targetname = st;
-            return true;
-        case F::Target:
-            v.target = st;
-            return true;
-        case F::Netname:
-            v.netname = st;
-            return true;
-        case F::Message:
-            v.message = st;
-            return true;
-        case F::Model:
-            v.model = st;
-            return true;
-        case F::Noise:
-            v.noise = st;
-            return true;
-        case F::Noise1:
-            v.noise1 = st;
-            return true;
-        case F::Noise2:
-            v.noise2 = st;
-            return true;
-        case F::Noise3:
-            v.noise3 = st;
-            return true;
+#define HL_ENTVARS_STR(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        v.fieldName = s;                                                                                               \
+        return true;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return false;
         }
@@ -868,82 +497,20 @@ public:
 
     hl::scripting::Vec3Value GetEntVarsVec(int index, hl::scripting::EntVarsFieldId field) const noexcept override {
         using F = hl::scripting::EntVarsFieldId;
-        hl::scripting::Vec3Value out{};
         if (!IsEdictSlotLive(index))
-            return out;
+            return {};
         edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
         if (ent == nullptr)
-            return out;
+            return {};
         const entvars_t& v = ent->v;
-        const vec3_t* src = nullptr;
         switch (field) {
-        case F::Origin:
-            src = &v.origin;
-            break;
-        case F::OldOrigin:
-            src = &v.oldorigin;
-            break;
-        case F::Velocity:
-            src = &v.velocity;
-            break;
-        case F::BaseVelocity:
-            src = &v.basevelocity;
-            break;
-        case F::MoveDir:
-            src = &v.movedir;
-            break;
-        case F::Angles:
-            src = &v.angles;
-            break;
-        case F::AVelocity:
-            src = &v.avelocity;
-            break;
-        case F::PunchAngle:
-            src = &v.punchangle;
-            break;
-        case F::VAngle:
-            src = &v.v_angle;
-            break;
-        case F::AbsMin:
-            src = &v.absmin;
-            break;
-        case F::AbsMax:
-            src = &v.absmax;
-            break;
-        case F::Mins:
-            src = &v.mins;
-            break;
-        case F::Maxs:
-            src = &v.maxs;
-            break;
-        case F::Size:
-            src = &v.size;
-            break;
-        case F::ViewOfs:
-            src = &v.view_ofs;
-            break;
-        case F::RenderColor:
-            src = &v.rendercolor;
-            break;
-        case F::VUser1:
-            src = &v.vuser1;
-            break;
-        case F::VUser2:
-            src = &v.vuser2;
-            break;
-        case F::VUser3:
-            src = &v.vuser3;
-            break;
-        case F::VUser4:
-            src = &v.vuser4;
-            break;
+#define HL_ENTVARS_VEC(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        return {v.fieldName.x, v.fieldName.y, v.fieldName.z};
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
-            return out;
+            return {};
         }
-        out.x = src->x;
-        out.y = src->y;
-        out.z = src->z;
-        return out;
     }
 
     bool SetEntVarsVec(int index, hl::scripting::EntVarsFieldId field,
@@ -955,80 +522,20 @@ public:
         if (ent == nullptr)
             return false;
         entvars_t& v = ent->v;
-        vec3_t* dst = nullptr;
         switch (field) {
-        case F::Origin:
-            dst = &v.origin;
-            break;
-        case F::OldOrigin:
-            dst = &v.oldorigin;
-            break;
-        case F::Velocity:
-            dst = &v.velocity;
-            break;
-        case F::BaseVelocity:
-            dst = &v.basevelocity;
-            break;
-        case F::MoveDir:
-            dst = &v.movedir;
-            break;
-        case F::Angles:
-            dst = &v.angles;
-            break;
-        case F::AVelocity:
-            dst = &v.avelocity;
-            break;
-        case F::PunchAngle:
-            dst = &v.punchangle;
-            break;
-        case F::VAngle:
-            dst = &v.v_angle;
-            break;
-        case F::AbsMin:
-            dst = &v.absmin;
-            break;
-        case F::AbsMax:
-            dst = &v.absmax;
-            break;
-        case F::Mins:
-            dst = &v.mins;
-            break;
-        case F::Maxs:
-            dst = &v.maxs;
-            break;
-        case F::Size:
-            dst = &v.size;
-            break;
-        case F::ViewOfs:
-            dst = &v.view_ofs;
-            break;
-        case F::RenderColor:
-            dst = &v.rendercolor;
-            break;
-        case F::VUser1:
-            dst = &v.vuser1;
-            break;
-        case F::VUser2:
-            dst = &v.vuser2;
-            break;
-        case F::VUser3:
-            dst = &v.vuser3;
-            break;
-        case F::VUser4:
-            dst = &v.vuser4;
-            break;
+#define HL_ENTVARS_VEC(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        v.fieldName = Vector(value.x, value.y, value.z);                                                               \
+        return true;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return false;
         }
-        dst->x = value.x;
-        dst->y = value.y;
-        dst->z = value.z;
-        return true;
     }
 
     int GetEntVarsEdict(int index, hl::scripting::EntVarsFieldId field) const noexcept override {
         using F = hl::scripting::EntVarsFieldId;
-        if (!IsEdictSlotLive(index) || g_engfuncs.pfnIndexOfEdict == nullptr)
+        if (!IsEdictSlotLive(index))
             return -1;
         edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
         if (ent == nullptr)
@@ -1036,40 +543,21 @@ public:
         const entvars_t& v = ent->v;
         edict_t* target = nullptr;
         switch (field) {
-        case F::Owner:
-            target = v.owner;
-            break;
-        case F::Enemy:
-            target = v.enemy;
-            break;
-        case F::AimEnt:
-            target = v.aiment;
-            break;
-        case F::GroundEntity:
-            target = v.groundentity;
-            break;
-        case F::Chain:
-            target = v.chain;
-            break;
-        case F::DmgInflictor:
-            target = v.dmg_inflictor;
-            break;
-        case F::EUser1:
-            target = v.euser1;
-            break;
-        case F::EUser2:
-            target = v.euser2;
-            break;
-        case F::EUser3:
-            target = v.euser3;
-            break;
-        case F::EUser4:
-            target = v.euser4;
-            break;
+#define HL_ENTVARS_EDICT(enumName, fieldName)                                                                          \
+    case F::enumName:                                                                                                  \
+        target = v.fieldName;                                                                                          \
+        break;
+#define HL_ENTVARS_EDICT_RO(enumName, fieldName)                                                                       \
+    case F::enumName:                                                                                                  \
+        target = v.fieldName;                                                                                          \
+        break;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return -1;
         }
-        return (target != nullptr && !target->free) ? g_engfuncs.pfnIndexOfEdict(target) : -1;
+        return (target != nullptr && !target->free && g_engfuncs.pfnIndexOfEdict != nullptr)
+                   ? g_engfuncs.pfnIndexOfEdict(target)
+                   : -1;
     }
 
     bool SetEntVarsEdict(int index, hl::scripting::EntVarsFieldId field, int targetIndex) noexcept override {
@@ -1085,39 +573,132 @@ public:
         }
         entvars_t& v = ent->v;
         switch (field) {
-        case F::Owner:
-            v.owner = target;
-            return true;
-        case F::Enemy:
-            v.enemy = target;
-            return true;
-        case F::AimEnt:
-            v.aiment = target;
-            return true;
-        case F::GroundEntity:
-            v.groundentity = target;
-            return true;
-        case F::Chain:
-            v.chain = target;
-            return true;
-        case F::DmgInflictor:
-            v.dmg_inflictor = target;
-            return true;
-        case F::EUser1:
-            v.euser1 = target;
-            return true;
-        case F::EUser2:
-            v.euser2 = target;
-            return true;
-        case F::EUser3:
-            v.euser3 = target;
-            return true;
-        case F::EUser4:
-            v.euser4 = target;
-            return true;
+#define HL_ENTVARS_EDICT(enumName, fieldName)                                                                          \
+    case F::enumName:                                                                                                  \
+        v.fieldName = target;                                                                                          \
+        return true;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return false;
         }
+    }
+
+    int GetEntVarsByte(int index, hl::scripting::EntVarsFieldId field, int arrIndex) const noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index) || arrIndex < 0)
+            return 0;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr)
+            return 0;
+        const entvars_t& v = ent->v;
+        switch (field) {
+#define HL_ENTVARS_BYTE_ARRAY(enumName, fieldName, arraySize)                                                          \
+    case F::enumName:                                                                                                  \
+        return arrIndex < (arraySize) ? static_cast<int>(v.fieldName[arrIndex]) : 0;
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return 0;
+        }
+    }
+
+    bool SetEntVarsByte(int index, hl::scripting::EntVarsFieldId field, int arrIndex, int value) noexcept override {
+        using F = hl::scripting::EntVarsFieldId;
+        if (!IsEdictSlotLive(index) || arrIndex < 0)
+            return false;
+        edict_t* ent = g_engfuncs.pfnPEntityOfEntIndex(index);
+        if (ent == nullptr)
+            return false;
+        const int clamped = value < 0 ? 0 : (value > 255 ? 255 : value);
+        entvars_t& v = ent->v;
+        switch (field) {
+#define HL_ENTVARS_BYTE_ARRAY(enumName, fieldName, arraySize)                                                          \
+    case F::enumName:                                                                                                  \
+        if (arrIndex >= (arraySize))                                                                                   \
+            return false;                                                                                              \
+        v.fieldName[arrIndex] = static_cast<byte>(clamped);                                                            \
+        return true;
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return false;
+        }
+    }
+
+    float GetGlobalVarsFloat(hl::scripting::GlobalVarsFieldId field) const noexcept override {
+        using G = hl::scripting::GlobalVarsFieldId;
+        if (gpGlobals == nullptr)
+            return 0.0f;
+        switch (field) {
+#define HL_GLOBALVARS_FLOAT(enumName, fieldName)                                                                       \
+    case G::enumName:                                                                                                  \
+        return gpGlobals->fieldName;
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return 0.0f;
+        }
+    }
+
+    int GetGlobalVarsInt(hl::scripting::GlobalVarsFieldId field) const noexcept override {
+        using G = hl::scripting::GlobalVarsFieldId;
+        if (gpGlobals == nullptr)
+            return 0;
+        switch (field) {
+#define HL_GLOBALVARS_INT(enumName, fieldName)                                                                         \
+    case G::enumName:                                                                                                  \
+        return gpGlobals->fieldName;
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return 0;
+        }
+    }
+
+    std::string GetGlobalVarsString(hl::scripting::GlobalVarsFieldId field) const override {
+        using G = hl::scripting::GlobalVarsFieldId;
+        if (gpGlobals == nullptr)
+            return "";
+        string_t s = 0;
+        switch (field) {
+#define HL_GLOBALVARS_STR(enumName, fieldName)                                                                         \
+    case G::enumName:                                                                                                  \
+        s = gpGlobals->fieldName;                                                                                      \
+        break;
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return "";
+        }
+        return s != 0 ? STRING(s) : "";
+    }
+
+    hl::scripting::Vec3Value GetGlobalVarsVec(hl::scripting::GlobalVarsFieldId field) const noexcept override {
+        using G = hl::scripting::GlobalVarsFieldId;
+        if (gpGlobals == nullptr)
+            return {};
+        switch (field) {
+#define HL_GLOBALVARS_VEC(enumName, fieldName)                                                                         \
+    case G::enumName:                                                                                                  \
+        return {gpGlobals->fieldName.x, gpGlobals->fieldName.y, gpGlobals->fieldName.z};
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return {};
+        }
+    }
+
+    int GetGlobalVarsEdict(hl::scripting::GlobalVarsFieldId field) const noexcept override {
+        using G = hl::scripting::GlobalVarsFieldId;
+        if (gpGlobals == nullptr)
+            return -1;
+        edict_t* target = nullptr;
+        switch (field) {
+#define HL_GLOBALVARS_EDICT(enumName, fieldName)                                                                       \
+    case G::enumName:                                                                                                  \
+        target = gpGlobals->fieldName;                                                                                 \
+        break;
+#include "scripting/hl1/hl1_progdefs_fields.def"
+        default:
+            return -1;
+        }
+        return (target != nullptr && !target->free && g_engfuncs.pfnIndexOfEdict != nullptr)
+                   ? g_engfuncs.pfnIndexOfEdict(target)
+                   : -1;
     }
 
     float GetGlobalFrametime() const noexcept override {
@@ -1382,16 +963,13 @@ public:
                    : -1;
     }
     float GetSkillFloat(const std::string& name) const noexcept override {
-        if (name == "hgruntHealth")
-            return gSkillData.hgruntHealth;
-        if (name == "hgruntDmgKick")
-            return gSkillData.hgruntDmgKick;
-        if (name == "hgruntShotgunPellets")
-            return gSkillData.hgruntShotgunPellets;
-        if (name == "hgruntGrenadeSpeed")
-            return gSkillData.hgruntGrenadeSpeed;
-        if (name == "plrDmgCrowbar")
-            return gSkillData.plrDmgCrowbar;
+#define HL_SKILL_INT(fieldName, defaultVal)                                                                            \
+    if (name == #fieldName)                                                                                            \
+        return static_cast<float>(gSkillData.fieldName);
+#define HL_SKILL_FLOAT(fieldName, defaultVal)                                                                          \
+    if (name == #fieldName)                                                                                            \
+        return gSkillData.fieldName;
+#include "scripting/hl1/hl1_skill_fields.def"
         return g_engfuncs.pfnCVarGetFloat != nullptr ? g_engfuncs.pfnCVarGetFloat(const_cast<char*>(name.c_str()))
                                                      : 0.0f;
     }
@@ -1971,21 +1549,12 @@ public:
         static const hl::scripting::EntVarsLayoutDesc kDesc = []() {
             hl::scripting::EntVarsLayoutDesc d;
             hl::scripting::ScriptEntVars::FillIntrinsicLayout(d);
-            d.fieldHealth = offsetof(entvars_t, health);
-            d.fieldMaxHealth = offsetof(entvars_t, max_health);
-            d.fieldYawSpeed = offsetof(entvars_t, yaw_speed);
-            d.fieldNextThink = offsetof(entvars_t, nextthink);
-            d.fieldDeadFlag = offsetof(entvars_t, deadflag);
-            d.fieldFlags = offsetof(entvars_t, flags);
-            d.fieldBody = offsetof(entvars_t, body);
-            d.fieldEffects = offsetof(entvars_t, effects);
-            d.fieldWeapons = offsetof(entvars_t, weapons);
-            d.fieldSpawnFlags = offsetof(entvars_t, spawnflags);
-            d.fieldOrigin = offsetof(entvars_t, origin);
-            d.fieldAngles = offsetof(entvars_t, angles);
-            d.fieldVAngle = offsetof(entvars_t, v_angle);
-            d.fieldVelocity = offsetof(entvars_t, velocity);
-            d.fieldPunchAngle = offsetof(entvars_t, punchangle);
+            using K = hl::scripting::EntVarsIntrinsicKind;
+#define HL_ENTVARS_FLOAT(enumName, fieldName)                                                                          \
+    d.fields.push_back({#fieldName, K::Float, offsetof(entvars_t, fieldName)});
+#define HL_ENTVARS_INT(enumName, fieldName) d.fields.push_back({#fieldName, K::Int, offsetof(entvars_t, fieldName)});
+#define HL_ENTVARS_VEC(enumName, fieldName) d.fields.push_back({#fieldName, K::Vec, offsetof(entvars_t, fieldName)});
+#include "scripting/hl1/hl1_progdefs_fields.def"
             d.valid = true;
             return d;
         }();
@@ -1997,21 +1566,29 @@ public:
     }
 
     int GetUserMsgId(const char* name) const noexcept override {
-        if (name == nullptr)
+        if (name == nullptr || name[0] == '\0')
             return 0;
-        if (std::strcmp(name, "ItemPickup") == 0)
-            return gmsgItemPickup;
-        if (std::strcmp(name, "AmmoPickup") == 0)
-            return gmsgAmmoPickup;
-        if (std::strcmp(name, "WeapPickup") == 0)
-            return gmsgWeapPickup;
-        if (std::strcmp(name, "CurWeapon") == 0)
-            return gmsgCurWeapon;
-        if (std::strcmp(name, "Damage") == 0)
-            return gmsgDamage;
-        if (std::strcmp(name, "SetFOV") == 0)
-            return gmsgSetFOV;
-        return 0;
+#define HL_USERMSG(symbolName, wireName)                                                                               \
+    if (wireName[0] != '\0' && std::strcmp(name, wireName) == 0)                                                       \
+        return symbolName;
+#include "scripting/hl1/hl1_usermsgs.def"
+        auto it = m_dynamicUserMsgs.find(name);
+        return it != m_dynamicUserMsgs.end() ? it->second : 0;
+    }
+
+    int RegUserMsg(const char* name, int size) override {
+        if (name == nullptr || name[0] == '\0')
+            return 0;
+        const int existing = GetUserMsgId(name);
+        if (existing > 0)
+            return existing;
+        if (g_engfuncs.pfnRegUserMsg == nullptr)
+            return 0;
+        const int id = g_engfuncs.pfnRegUserMsg(const_cast<char*>(name), size);
+        if (id > 0) {
+            m_dynamicUserMsgs[name] = id;
+        }
+        return id;
     }
 
     bool MessageBegin(int dest, int msgType, const hl::scripting::Vec3Value* origin, int edictIdx) noexcept override {
@@ -2372,6 +1949,7 @@ public:
     }
 
     bool m_msgOpen = false;
+    std::unordered_map<std::string, int> m_dynamicUserMsgs;
 
     const FastEntVarsOps* GetFastEntVarsOps() const noexcept override {
         static const FastEntVarsOps kOps = {
@@ -2415,68 +1993,10 @@ private:
             return 0.0f;
         const entvars_t& v = e->v;
         switch (field) {
-        case F::Health:
-            return v.health;
-        case F::MaxHealth:
-            return v.max_health;
-        case F::ArmorValue:
-            return v.armorvalue;
-        case F::ArmorType:
-            return v.armortype;
-        case F::TakeDamage:
-            return v.takedamage;
-        case F::Frags:
-            return v.frags;
-        case F::Dmg:
-            return v.dmg;
-        case F::DmgTake:
-            return v.dmg_take;
-        case F::DmgSave:
-            return v.dmg_save;
-        case F::DmgTime:
-            return v.dmgtime;
-        case F::Speed:
-            return v.speed;
-        case F::MaxSpeed:
-            return v.maxspeed;
-        case F::YawSpeed:
-            return v.yaw_speed;
-        case F::Gravity:
-            return v.gravity;
-        case F::Friction:
-            return v.friction;
-        case F::NextThink:
-            return v.nextthink;
-        case F::LTime:
-            return v.ltime;
-        case F::Frame:
-            return v.frame;
-        case F::FrameRate:
-            return v.framerate;
-        case F::AnimTime:
-            return v.animtime;
-        case F::Scale:
-            return v.scale;
-        case F::RenderAmt:
-            return v.renderamt;
-        case F::AirFinished:
-            return v.air_finished;
-        case F::PainFinished:
-            return v.pain_finished;
-        case F::RadsuitFinished:
-            return v.radsuit_finished;
-        case F::Fov:
-            return v.fov;
-        case F::FallVelocity:
-            return v.flFallVelocity;
-        case F::FUser1:
-            return v.fuser1;
-        case F::FUser2:
-            return v.fuser2;
-        case F::FUser3:
-            return v.fuser3;
-        case F::FUser4:
-            return v.fuser4;
+#define HL_ENTVARS_FLOAT(enumName, fieldName)                                                                          \
+    case F::enumName:                                                                                                  \
+        return v.fieldName;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return 0.0f;
         }
@@ -2489,101 +2009,13 @@ private:
             return;
         entvars_t& v = e->v;
         switch (field) {
-        case F::Health:
-            v.health = value;
-            break;
-        case F::MaxHealth:
-            v.max_health = value;
-            break;
-        case F::ArmorValue:
-            v.armorvalue = value;
-            break;
-        case F::ArmorType:
-            v.armortype = value;
-            break;
-        case F::TakeDamage:
-            v.takedamage = value;
-            break;
-        case F::Frags:
-            v.frags = value;
-            break;
-        case F::Dmg:
-            v.dmg = value;
-            break;
-        case F::DmgTake:
-            v.dmg_take = value;
-            break;
-        case F::DmgSave:
-            v.dmg_save = value;
-            break;
-        case F::DmgTime:
-            v.dmgtime = value;
-            break;
-        case F::Speed:
-            v.speed = value;
-            break;
-        case F::MaxSpeed:
-            v.maxspeed = value;
-            break;
-        case F::YawSpeed:
-            v.yaw_speed = value;
-            break;
-        case F::Gravity:
-            v.gravity = value;
-            break;
-        case F::Friction:
-            v.friction = value;
-            break;
-        case F::NextThink:
-            v.nextthink = value;
-            break;
-        case F::LTime:
-            v.ltime = value;
-            break;
-        case F::Frame:
-            v.frame = value;
-            break;
-        case F::FrameRate:
-            v.framerate = value;
-            break;
-        case F::AnimTime:
-            v.animtime = value;
-            break;
-        case F::Scale:
-            v.scale = value;
-            break;
-        case F::RenderAmt:
-            v.renderamt = value;
-            break;
-        case F::AirFinished:
-            v.air_finished = value;
-            break;
-        case F::PainFinished:
-            v.pain_finished = value;
-            break;
-        case F::RadsuitFinished:
-            v.radsuit_finished = value;
-            break;
-        case F::Fov:
-            v.fov = value;
-            break;
-        case F::FallVelocity:
-            v.flFallVelocity = value;
-            break;
-        case F::FUser1:
-            v.fuser1 = value;
-            break;
-        case F::FUser2:
-            v.fuser2 = value;
-            break;
-        case F::FUser3:
-            v.fuser3 = value;
-            break;
-        case F::FUser4:
-            v.fuser4 = value;
-            break;
+#define HL_ENTVARS_FLOAT(enumName, fieldName)                                                                          \
+    case F::enumName:                                                                                                  \
+        v.fieldName = value;                                                                                           \
+        return;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
-            break;
+            return;
         }
     }
     static int FastGetEntVarsInt(void*, int idx, int serial, hl::scripting::EntVarsFieldId field) noexcept {
@@ -2593,74 +2025,10 @@ private:
             return 0;
         const entvars_t& v = e->v;
         switch (field) {
-        case F::DeadFlag:
-            return v.deadflag;
-        case F::Effects:
-            return v.effects;
-        case F::Skin:
-            return v.skin;
-        case F::Body:
-            return v.body;
-        case F::Sequence:
-            return v.sequence;
-        case F::GaitSequence:
-            return v.gaitsequence;
-        case F::Solid:
-            return v.solid;
-        case F::MoveType:
-            return v.movetype;
-        case F::Flags:
-            return v.flags;
-        case F::SpawnFlags:
-            return v.spawnflags;
-        case F::WaterLevel:
-            return v.waterlevel;
-        case F::WaterType:
-            return v.watertype;
-        case F::RenderMode:
-            return v.rendermode;
-        case F::RenderFx:
-            return v.renderfx;
-        case F::ModelIndex:
-            return v.modelindex;
-        case F::ViewModel:
-            return v.viewmodel;
-        case F::WeaponModel:
-            return v.weaponmodel;
-        case F::Weapons:
-            return v.weapons;
-        case F::Button:
-            return v.button;
-        case F::OldButtons:
-            return v.oldbuttons;
-        case F::Impulse:
-            return v.impulse;
-        case F::ColorMap:
-            return v.colormap;
-        case F::Team:
-            return v.team;
-        case F::LightLevel:
-            return v.light_level;
-        case F::FixAngle:
-            return v.fixangle;
-        case F::PlayerClass:
-            return v.playerclass;
-        case F::WeaponAnim:
-            return v.weaponanim;
-        case F::PushMsec:
-            return v.pushmsec;
-        case F::BInDuck:
-            return v.bInDuck;
-        case F::GroupInfo:
-            return v.groupinfo;
-        case F::IUser1:
-            return v.iuser1;
-        case F::IUser2:
-            return v.iuser2;
-        case F::IUser3:
-            return v.iuser3;
-        case F::IUser4:
-            return v.iuser4;
+#define HL_ENTVARS_INT(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        return v.fieldName;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return 0;
         }
@@ -2672,186 +2040,30 @@ private:
             return;
         entvars_t& v = e->v;
         switch (field) {
-        case F::DeadFlag:
-            v.deadflag = value;
-            break;
-        case F::Effects:
-            v.effects = value;
-            break;
-        case F::Skin:
-            v.skin = value;
-            break;
-        case F::Body:
-            v.body = value;
-            break;
-        case F::Sequence:
-            v.sequence = value;
-            break;
-        case F::GaitSequence:
-            v.gaitsequence = value;
-            break;
-        case F::Solid:
-            v.solid = value;
-            break;
-        case F::MoveType:
-            v.movetype = value;
-            break;
-        case F::Flags:
-            v.flags = value;
-            break;
-        case F::SpawnFlags:
-            v.spawnflags = value;
-            break;
-        case F::WaterLevel:
-            v.waterlevel = value;
-            break;
-        case F::WaterType:
-            v.watertype = value;
-            break;
-        case F::RenderMode:
-            v.rendermode = value;
-            break;
-        case F::RenderFx:
-            v.renderfx = value;
-            break;
-        case F::ModelIndex:
-            v.modelindex = value;
-            break;
-        case F::ViewModel:
-            v.viewmodel = value;
-            break;
-        case F::WeaponModel:
-            v.weaponmodel = value;
-            break;
-        case F::Weapons:
-            v.weapons = value;
-            break;
-        case F::Button:
-            v.button = value;
-            break;
-        case F::OldButtons:
-            v.oldbuttons = value;
-            break;
-        case F::Impulse:
-            v.impulse = value;
-            break;
-        case F::ColorMap:
-            v.colormap = value;
-            break;
-        case F::Team:
-            v.team = value;
-            break;
-        case F::LightLevel:
-            v.light_level = value;
-            break;
-        case F::FixAngle:
-            v.fixangle = value;
-            break;
-        case F::PlayerClass:
-            v.playerclass = value;
-            break;
-        case F::WeaponAnim:
-            v.weaponanim = value;
-            break;
-        case F::PushMsec:
-            v.pushmsec = value;
-            break;
-        case F::BInDuck:
-            v.bInDuck = value;
-            break;
-        case F::GroupInfo:
-            v.groupinfo = value;
-            break;
-        case F::IUser1:
-            v.iuser1 = value;
-            break;
-        case F::IUser2:
-            v.iuser2 = value;
-            break;
-        case F::IUser3:
-            v.iuser3 = value;
-            break;
-        case F::IUser4:
-            v.iuser4 = value;
-            break;
+#define HL_ENTVARS_INT(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        v.fieldName = value;                                                                                           \
+        return;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
-            break;
+            return;
         }
     }
     static hl::scripting::Vec3Value FastGetEntVarsVec(void*, int idx, int serial,
                                                       hl::scripting::EntVarsFieldId field) noexcept {
         using F = hl::scripting::EntVarsFieldId;
-        hl::scripting::Vec3Value out{};
         edict_t* e = ResolveLiveEdictFast(idx, serial);
         if (e == nullptr)
-            return out;
+            return {};
         const entvars_t& v = e->v;
-        const vec3_t* src = nullptr;
         switch (field) {
-        case F::Origin:
-            src = &v.origin;
-            break;
-        case F::OldOrigin:
-            src = &v.oldorigin;
-            break;
-        case F::Velocity:
-            src = &v.velocity;
-            break;
-        case F::BaseVelocity:
-            src = &v.basevelocity;
-            break;
-        case F::MoveDir:
-            src = &v.movedir;
-            break;
-        case F::Angles:
-            src = &v.angles;
-            break;
-        case F::AVelocity:
-            src = &v.avelocity;
-            break;
-        case F::PunchAngle:
-            src = &v.punchangle;
-            break;
-        case F::VAngle:
-            src = &v.v_angle;
-            break;
-        case F::AbsMin:
-            src = &v.absmin;
-            break;
-        case F::AbsMax:
-            src = &v.absmax;
-            break;
-        case F::Mins:
-            src = &v.mins;
-            break;
-        case F::Maxs:
-            src = &v.maxs;
-            break;
-        case F::Size:
-            src = &v.size;
-            break;
-        case F::ViewOfs:
-            src = &v.view_ofs;
-            break;
-        case F::RenderColor:
-            src = &v.rendercolor;
-            break;
-        case F::VUser1:
-            src = &v.vuser1;
-            break;
-        case F::VUser2:
-            src = &v.vuser2;
-            break;
-        case F::VUser3:
-            src = &v.vuser3;
-            break;
-        case F::VUser4:
-            src = &v.vuser4;
-            break;
+#define HL_ENTVARS_VEC(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        return {v.fieldName.x, v.fieldName.y, v.fieldName.z};
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
-            return out;
+            return {};
         }
-        return {src->x, src->y, src->z};
     }
     static void FastSetEntVarsVec(void*, int idx, int serial, hl::scripting::EntVarsFieldId field,
                                   const hl::scripting::Vec3Value& value) noexcept {
@@ -2860,74 +2072,15 @@ private:
         if (e == nullptr)
             return;
         entvars_t& v = e->v;
-        vec3_t* dst = nullptr;
         switch (field) {
-        case F::Origin:
-            dst = &v.origin;
-            break;
-        case F::OldOrigin:
-            dst = &v.oldorigin;
-            break;
-        case F::Velocity:
-            dst = &v.velocity;
-            break;
-        case F::BaseVelocity:
-            dst = &v.basevelocity;
-            break;
-        case F::MoveDir:
-            dst = &v.movedir;
-            break;
-        case F::Angles:
-            dst = &v.angles;
-            break;
-        case F::AVelocity:
-            dst = &v.avelocity;
-            break;
-        case F::PunchAngle:
-            dst = &v.punchangle;
-            break;
-        case F::VAngle:
-            dst = &v.v_angle;
-            break;
-        case F::AbsMin:
-            dst = &v.absmin;
-            break;
-        case F::AbsMax:
-            dst = &v.absmax;
-            break;
-        case F::Mins:
-            dst = &v.mins;
-            break;
-        case F::Maxs:
-            dst = &v.maxs;
-            break;
-        case F::Size:
-            dst = &v.size;
-            break;
-        case F::ViewOfs:
-            dst = &v.view_ofs;
-            break;
-        case F::RenderColor:
-            dst = &v.rendercolor;
-            break;
-        case F::VUser1:
-            dst = &v.vuser1;
-            break;
-        case F::VUser2:
-            dst = &v.vuser2;
-            break;
-        case F::VUser3:
-            dst = &v.vuser3;
-            break;
-        case F::VUser4:
-            dst = &v.vuser4;
-            break;
+#define HL_ENTVARS_VEC(enumName, fieldName)                                                                            \
+    case F::enumName:                                                                                                  \
+        v.fieldName = Vector(value.x, value.y, value.z);                                                               \
+        return;
+#include "scripting/hl1/hl1_progdefs_fields.def"
         default:
             return;
         }
-        dst->x = value.x;
-        dst->y = value.y;
-        dst->z = value.z;
     }
 
     static edict_t* ResolveLiveEdict(int idx) noexcept {
@@ -3314,11 +2467,10 @@ struct ScriptedEntityCache {
 
     const hl::scripting::EntityReplacementEntry* ResolveCallable(const char* mapClassname,
                                                                  hl::scripting::EntityVirtualSlot slot,
-                                                                 std::uint64_t activeMask,
+                                                                 const hl::scripting::VirtualSlotMask& activeMask,
                                                                  asIScriptFunction*& outFn) noexcept {
         outFn = nullptr;
-        const std::uint64_t bit = 1ULL << static_cast<std::uint64_t>(slot);
-        if ((activeMask & bit) != 0u || mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
+        if (activeMask.test(static_cast<std::size_t>(slot)) || mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
             return nullptr;
         }
         const std::uint64_t curEpoch = g_runtime.GetMapEpoch();
@@ -3360,37 +2512,37 @@ struct ScriptedEntityCache {
     }
 };
 
-class CScriptedMonster : public CSquadMonster {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
+struct ScriptedAdapterState {
+    entvars_t** pevPtr = nullptr;
+    char mapClassname[64] = {};
+    hl::scripting::EntityHandle scriptHandle;
+    hl::scripting::VirtualSlotMask activeVirtualMask;
+    ScriptedEntityCache cache;
 
     struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
+        hl::scripting::VirtualSlotMask* mask;
+        std::size_t idx;
+        ScopedVirtualBit(hl::scripting::VirtualSlotMask* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), idx(static_cast<std::size_t>(slot)) {
+            mask->set(idx);
         }
         ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
+            mask->reset(idx);
         }
     };
 
     void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            edict_t* entEdict = ENT(pev);
-            if (entEdict != nullptr) {
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
+        if (!g_runtime.IsHandleValid(scriptHandle) && pevPtr != nullptr && *pevPtr != nullptr &&
+            g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* entEdict = ENT(*pevPtr)) {
+                scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
             }
         }
     }
 
     const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
                                                                  asIScriptFunction*& outFn) noexcept {
-        return m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, outFn);
+        return cache.ResolveCallable(mapClassname, slot, activeVirtualMask, outFn);
     }
 
     template <typename PrepareFn, typename CaptureFn>
@@ -3401,7 +2553,7 @@ public:
             return false;
         }
         EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        asIScriptObject* obj = cache.AcquireInstance(mapClassname, scriptHandle);
         if (obj == nullptr) {
             return false;
         }
@@ -3409,7 +2561,7 @@ public:
         g_runtime.GetModuleManager().EnterModuleInvocation(modId);
         hl::scripting::ExecutionResult res;
         {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            ScopedVirtualBit guard(&activeVirtualMask, slot);
             res = g_runtime.GetContextPool().ExecuteFunction(
                 *fn, modId, false,
                 [obj, &prepare](asIScriptContext& ctx) {
@@ -3431,7 +2583,7 @@ public:
             return false;
         }
         EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        asIScriptObject* obj = cache.AcquireInstance(mapClassname, scriptHandle);
         if (obj == nullptr) {
             return false;
         }
@@ -3439,7 +2591,7 @@ public:
         g_runtime.GetModuleManager().EnterModuleInvocation(modId);
         hl::scripting::ExecutionStatus status;
         {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            ScopedVirtualBit guard(&activeVirtualMask, slot);
             status = g_runtime.GetContextPool().ExecuteVoidNoArgFast(*fn, obj, modId);
         }
         g_runtime.GetModuleManager().ExitModuleInvocation(modId);
@@ -3448,613 +2600,33 @@ public:
         return status == hl::scripting::ExecutionStatus::Ok;
     }
 
-    void InvokeVoid(hl::scripting::EntityVirtualSlot slot) {
-        if (!InvokeVoidFast(slot)) {
-            switch (slot) {
-            case hl::scripting::EntityVirtualSlot::Spawn:
-                CSquadMonster::Spawn();
-                break;
-            case hl::scripting::EntityVirtualSlot::Precache:
-                CSquadMonster::Precache();
-                break;
-            case hl::scripting::EntityVirtualSlot::SetYawSpeed:
-                CSquadMonster::SetYawSpeed();
-                break;
-            case hl::scripting::EntityVirtualSlot::CheckAmmo:
-                CSquadMonster::CheckAmmo();
-                break;
-            case hl::scripting::EntityVirtualSlot::DeathSound:
-                CSquadMonster::DeathSound();
-                break;
-            case hl::scripting::EntityVirtualSlot::PainSound:
-                CSquadMonster::PainSound();
-                break;
-            case hl::scripting::EntityVirtualSlot::IdleSound:
-                CSquadMonster::IdleSound();
-                break;
-            case hl::scripting::EntityVirtualSlot::PrescheduleThink:
-                CSquadMonster::PrescheduleThink();
-                break;
-            case hl::scripting::EntityVirtualSlot::GibMonster:
-                CSquadMonster::GibMonster();
-                break;
-            default:
-                break;
-            }
-        }
-    }
-
-    int InvokeInt(hl::scripting::EntityVirtualSlot slot, int fallback) {
-        int out = fallback;
-        if (InvokeSlot(
-                slot, [](asIScriptContext&) {},
-                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
-            return out;
-        }
-        return fallback;
-    }
-
-    bool InvokeBool(hl::scripting::EntityVirtualSlot slot, bool fallback) {
-        bool out = fallback;
-        if (InvokeSlot(
-                slot, [](asIScriptContext&) {}, [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
-            return out;
-        }
-        return fallback;
-    }
-
-    hl::scripting::ScriptEntVars* AcquireEdictEntVars(entvars_t* raw) {
+    static hl::scripting::ScriptEntVars* AcquireEntVars(entvars_t* raw) {
         edict_t* e = raw != nullptr ? ENT(raw) : nullptr;
         const int idx = (e != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
         return g_runtime.GetDispatchRegistry().AcquireEntVars(
             &g_runtime, idx >= 0 ? g_runtime.MakeEntityHandle(idx) : hl::scripting::EntityHandle::Invalid());
     }
 
-    void Spawn() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::Spawn);
-    }
-    void Precache() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::Precache);
-    }
-    void KeyValue(KeyValueData* pkvd) override {
-        if (pkvd == nullptr) {
-            return;
+    static asIScriptObject* WrapEntity(CBaseEntity* ent) {
+        if (ent == nullptr || ent->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+            return nullptr;
         }
-        std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
-        std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
-        bool handled = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::KeyValue,
-            [&k, &v](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, &k);
-                ctx.SetArgObject(1, &v);
-            },
-            [&handled](asIScriptContext& ctx) { handled = ctx.GetReturnByte() != 0; });
-        if (ok && handled) {
-            pkvd->fHandled = TRUE;
-        } else {
-            CSquadMonster::KeyValue(pkvd);
+        edict_t* e = ENT(ent->pev);
+        if (e == nullptr) {
+            return nullptr;
         }
-    }
-    void SetYawSpeed() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::SetYawSpeed);
-    }
-    int Classify() override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::Classify, fn) == nullptr) {
-            return CSquadMonster::Classify();
-        }
-        return InvokeInt(hl::scripting::EntityVirtualSlot::Classify, CSquadMonster::Classify());
-    }
-    int ISoundMask() override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::ISoundMask, fn) == nullptr) {
-            return CSquadMonster::ISoundMask();
-        }
-        return InvokeInt(hl::scripting::EntityVirtualSlot::ISoundMask, CSquadMonster::ISoundMask());
-    }
-    int IRelationship(CBaseEntity* pTarget) override {
-        asIScriptFunction* fn = nullptr;
-        if (pTarget == nullptr || pTarget->pev == nullptr ||
-            ResolveCallable(hl::scripting::EntityVirtualSlot::IRelationship, fn) == nullptr) {
-            return CSquadMonster::IRelationship(pTarget);
-        }
-        edict_t* te = ENT(pTarget->pev);
-        hl::scripting::EntityHandle th = (te != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
-                                             ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(te))
-                                             : hl::scripting::EntityHandle::Invalid();
-        int out = 0;
-        if (InvokeSlot(
-                hl::scripting::EntityVirtualSlot::IRelationship,
-                [&th](asIScriptContext& ctx) { ctx.SetArgObject(0, &th); },
-                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
-            return out;
-        }
-        return CSquadMonster::IRelationship(pTarget);
-    }
-    Vector GetGunPosition() override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::GetGunPosition, fn) == nullptr) {
-            return CSquadMonster::GetGunPosition();
-        }
-        hl::scripting::Vec3Value out{};
-        if (InvokeSlot(
-                hl::scripting::EntityVirtualSlot::GetGunPosition, [](asIScriptContext&) {},
-                [&out](asIScriptContext& ctx) {
-                    if (auto* p = static_cast<hl::scripting::Vec3Value*>(ctx.GetReturnObject())) {
-                        out = *p;
-                    }
-                })) {
-            return Vector(out.x, out.y, out.z);
-        }
-        return CSquadMonster::GetGunPosition();
-    }
-    void HandleAnimEvent(MonsterEvent_t* pEvent) override {
-        asIScriptFunction* fn = nullptr;
-        if (pEvent == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::HandleAnimEvent, fn) == nullptr) {
-            CSquadMonster::HandleAnimEvent(pEvent);
-            return;
-        }
-        hl::scripting::ScriptMonsterEvent ev{pEvent->event, pEvent->options != nullptr ? pEvent->options : ""};
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::HandleAnimEvent,
-                [&ev](asIScriptContext& ctx) { ctx.SetArgObject(0, &ev); }, [](asIScriptContext&) {})) {
-            CSquadMonster::HandleAnimEvent(pEvent);
-        }
-    }
-    BOOL FCanCheckAttacks() override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::FCanCheckAttacks, fn) == nullptr) {
-            return CSquadMonster::FCanCheckAttacks();
-        }
-        return InvokeBool(hl::scripting::EntityVirtualSlot::FCanCheckAttacks, CSquadMonster::FCanCheckAttacks() != 0)
-                   ? TRUE
-                   : FALSE;
-    }
-    BOOL CheckMeleeAttack1(float flDot, float flDist) override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::CheckMeleeAttack1, fn) == nullptr) {
-            return CSquadMonster::CheckMeleeAttack1(flDot, flDist);
-        }
-        bool out = false;
-        if (InvokeSlot(
-                hl::scripting::EntityVirtualSlot::CheckMeleeAttack1,
-                [flDot, flDist](asIScriptContext& ctx) {
-                    ctx.SetArgFloat(0, flDot);
-                    ctx.SetArgFloat(1, flDist);
-                },
-                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
-            return out ? TRUE : FALSE;
-        }
-        return CSquadMonster::CheckMeleeAttack1(flDot, flDist);
-    }
-    BOOL CheckRangeAttack1(float flDot, float flDist) override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::CheckRangeAttack1, fn) == nullptr) {
-            return CSquadMonster::CheckRangeAttack1(flDot, flDist);
-        }
-        bool out = false;
-        if (InvokeSlot(
-                hl::scripting::EntityVirtualSlot::CheckRangeAttack1,
-                [flDot, flDist](asIScriptContext& ctx) {
-                    ctx.SetArgFloat(0, flDot);
-                    ctx.SetArgFloat(1, flDist);
-                },
-                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
-            return out ? TRUE : FALSE;
-        }
-        return CSquadMonster::CheckRangeAttack1(flDot, flDist);
-    }
-    BOOL CheckRangeAttack2(float flDot, float flDist) override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::CheckRangeAttack2, fn) == nullptr) {
-            return CSquadMonster::CheckRangeAttack2(flDot, flDist);
-        }
-        bool out = false;
-        if (InvokeSlot(
-                hl::scripting::EntityVirtualSlot::CheckRangeAttack2,
-                [flDot, flDist](asIScriptContext& ctx) {
-                    ctx.SetArgFloat(0, flDot);
-                    ctx.SetArgFloat(1, flDist);
-                },
-                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
-            return out ? TRUE : FALSE;
-        }
-        return CSquadMonster::CheckRangeAttack2(flDot, flDist);
-    }
-    void CheckAmmo() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::CheckAmmo);
-    }
-    void SetActivity(Activity NewActivity) override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::SetActivity, fn) == nullptr) {
-            CSquadMonster::SetActivity(NewActivity);
-            return;
-        }
-        const int act = static_cast<int>(NewActivity);
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::SetActivity,
-                [act](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(act)); },
-                [](asIScriptContext&) {})) {
-            CSquadMonster::SetActivity(NewActivity);
-        }
-    }
-    void StartTask(Task_t* pTask) override {
-        asIScriptFunction* fn = nullptr;
-        if (pTask == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::StartTask, fn) == nullptr) {
-            CSquadMonster::StartTask(pTask);
-            return;
-        }
-        hl::scripting::TaskValue t{pTask->iTask, pTask->flData};
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::StartTask, [&t](asIScriptContext& ctx) { ctx.SetArgObject(0, &t); },
-                [](asIScriptContext&) {})) {
-            CSquadMonster::StartTask(pTask);
-        }
-    }
-    void RunTask(Task_t* pTask) override {
-        asIScriptFunction* fn = nullptr;
-        if (pTask == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::RunTask, fn) == nullptr) {
-            CSquadMonster::RunTask(pTask);
-            return;
-        }
-        hl::scripting::TaskValue t{pTask->iTask, pTask->flData};
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::RunTask, [&t](asIScriptContext& ctx) { ctx.SetArgObject(0, &t); },
-                [](asIScriptContext&) {})) {
-            CSquadMonster::RunTask(pTask);
-        }
-    }
-    void DeathSound() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::DeathSound);
-    }
-    void PainSound() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::PainSound);
-    }
-    void IdleSound() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::IdleSound);
-    }
-    void PrescheduleThink() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::PrescheduleThink);
-    }
-    void GibMonster() override {
-        InvokeVoid(hl::scripting::EntityVirtualSlot::GibMonster);
-    }
-    Schedule_t* GetSchedule() override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::GetSchedule, fn) == nullptr) {
-            return CSquadMonster::GetSchedule();
-        }
-        int id = -1;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::GetSchedule, [](asIScriptContext&) {},
-                [&id](asIScriptContext& ctx) { id = static_cast<int>(ctx.GetReturnDWord()); }) ||
-            id < 0) {
-            return CSquadMonster::GetSchedule();
-        }
-        return ResolveScriptOrStockSchedule(this, id);
-    }
-    Schedule_t* GetScheduleOfType(int Type) override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::GetScheduleOfType, fn) == nullptr) {
-            return CSquadMonster::GetScheduleOfType(Type);
-        }
-        int id = -1;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::GetScheduleOfType,
-                [Type](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(Type)); },
-                [&id](asIScriptContext& ctx) { id = static_cast<int>(ctx.GetReturnDWord()); }) ||
-            id < 0) {
-            return CSquadMonster::GetScheduleOfType(Type);
-        }
-        return ResolveScriptOrStockSchedule(this, id);
-    }
-    void TraceAttack(entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult* ptr,
-                     int bitsDamageType) override {
-        asIScriptFunction* fn = nullptr;
-        if (ptr == nullptr || ResolveCallable(hl::scripting::EntityVirtualSlot::TraceAttack, fn) == nullptr) {
-            CSquadMonster::TraceAttack(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
-            return;
-        }
-        auto* atkObj = AcquireEdictEntVars(pevAttacker);
-        hl::scripting::Vec3Value dir{vecDir.x, vecDir.y, vecDir.z};
-        hl::scripting::ScriptTraceResult tr;
-        tr.fAllSolid = ptr->fAllSolid != 0;
-        tr.fStartSolid = ptr->fStartSolid != 0;
-        tr.fInOpen = ptr->fInOpen != 0;
-        tr.fInWater = ptr->fInWater != 0;
-        tr.flFraction = ptr->flFraction;
-        tr.vecEndPos = {ptr->vecEndPos.x, ptr->vecEndPos.y, ptr->vecEndPos.z};
-        tr.vecPlaneNormal = {ptr->vecPlaneNormal.x, ptr->vecPlaneNormal.y, ptr->vecPlaneNormal.z};
-        tr.pHit = (ptr->pHit != nullptr && !ptr->pHit->free && g_engfuncs.pfnIndexOfEdict != nullptr)
-                      ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(ptr->pHit))
-                      : hl::scripting::EntityHandle::Invalid();
-        tr.iHitgroup = ptr->iHitgroup;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::TraceAttack,
-            [atkObj, flDamage, &dir, &tr, bitsDamageType](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, atkObj);
-                ctx.SetArgFloat(1, flDamage);
-                ctx.SetArgObject(2, &dir);
-                ctx.SetArgObject(3, &tr);
-                ctx.SetArgDWord(4, static_cast<asDWORD>(bitsDamageType));
-            },
-            [](asIScriptContext&) {});
-        g_runtime.GetDispatchRegistry().RecycleEntVars(atkObj);
-        if (!ok) {
-            CSquadMonster::TraceAttack(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
-        }
-    }
-    int TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override {
-        asIScriptFunction* fn = nullptr;
-        if (ResolveCallable(hl::scripting::EntityVirtualSlot::TakeDamage, fn) == nullptr) {
-            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-        }
-        auto* infObj = AcquireEdictEntVars(pevInflictor);
-        auto* atkObj = AcquireEdictEntVars(pevAttacker);
-        int rc = 0;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::TakeDamage,
-            [infObj, atkObj, flDamage, bitsDamageType](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, infObj);
-                ctx.SetArgObject(1, atkObj);
-                ctx.SetArgFloat(2, flDamage);
-                ctx.SetArgDWord(3, static_cast<asDWORD>(bitsDamageType));
-            },
-            [&rc](asIScriptContext& ctx) { rc = static_cast<int>(ctx.GetReturnDWord()); });
-        g_runtime.GetDispatchRegistry().RecycleEntVars(infObj);
-        g_runtime.GetDispatchRegistry().RecycleEntVars(atkObj);
-        if (!ok) {
-            return CSquadMonster::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-        }
-        return rc;
-    }
-};
-
-class CScriptedWeapon : public CBasePlayerWeapon {
-public:
-    char m_mapClassname[64] = {};
-    char m_itemName[64] = {};
-    char m_itemAmmo1[64] = {};
-    char m_itemAmmo2[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            edict_t* entEdict = ENT(pev);
-            if (entEdict != nullptr) {
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
-            }
-        }
+        return g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), false);
     }
 
-    const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
-                                                                 asIScriptFunction*& outFn) noexcept {
-        return m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, outFn);
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = ResolveCallable(slot, fn);
-        if (entry == nullptr || fn == nullptr) {
-            return false;
+    static asIScriptObject* WrapPlayer(CBasePlayer* player) {
+        if (player == nullptr || player->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+            return nullptr;
         }
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr) {
-            return false;
+        edict_t* e = ENT(player->pev);
+        if (e == nullptr) {
+            return nullptr;
         }
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::Spawn();
-        }
-    }
-    void Precache() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::Precache();
-        }
-    }
-    void KeyValue(KeyValueData* pkvd) override {
-        if (pkvd == nullptr) {
-            return;
-        }
-        std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
-        std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
-        bool handled = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::KeyValue,
-            [&k, &v](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, &k);
-                ctx.SetArgObject(1, &v);
-            },
-            [&handled](asIScriptContext& ctx) { handled = ctx.GetReturnByte() != 0; });
-        if (ok && handled) {
-            pkvd->fHandled = TRUE;
-        } else {
-            CBasePlayerWeapon::KeyValue(pkvd);
-        }
-    }
-    int GetItemInfo(ItemInfo* p) override {
-        if (p == nullptr) {
-            return 0;
-        }
-        hl::scripting::ScriptItemInfo info;
-        bool filled = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::GetItemInfo,
-            [&info](asIScriptContext& ctx) { ctx.SetArgObject(0, &info); },
-            [&filled](asIScriptContext& ctx) { filled = ctx.GetReturnByte() != 0; });
-        if (!ok || !filled) {
-            return CBasePlayerWeapon::GetItemInfo(p);
-        }
-        std::snprintf(m_itemName, sizeof(m_itemName), "%s", info.pszName.c_str());
-        std::snprintf(m_itemAmmo1, sizeof(m_itemAmmo1), "%s", info.pszAmmo1.c_str());
-        std::snprintf(m_itemAmmo2, sizeof(m_itemAmmo2), "%s", info.pszAmmo2.c_str());
-        p->pszName = m_itemName[0] != '\0' ? m_itemName : nullptr;
-        p->pszAmmo1 = m_itemAmmo1[0] != '\0' ? m_itemAmmo1 : nullptr;
-        p->iMaxAmmo1 = info.iMaxAmmo1;
-        p->pszAmmo2 = m_itemAmmo2[0] != '\0' ? m_itemAmmo2 : nullptr;
-        p->iMaxAmmo2 = info.iMaxAmmo2;
-        p->iMaxClip = info.iMaxClip;
-        p->iSlot = info.iSlot;
-        p->iPosition = info.iPosition;
-        p->iId = info.iId;
-        p->iWeight = info.iWeight;
-        p->iFlags = info.iFlags;
-        return 1;
-    }
-    void ClearPendingFallThink() noexcept {
-        if (m_pPlayer != nullptr && m_pfnThink == static_cast<void (CBaseEntity::*)()>(&CBasePlayerItem::FallThink)) {
-            SetThink(nullptr);
-        }
-    }
-    BOOL Deploy() override {
-        ClearPendingFallThink();
-        bool ret = false;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Deploy, [](asIScriptContext&) {},
-                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
-            return CBasePlayerWeapon::Deploy();
-        }
-        return ret ? TRUE : FALSE;
-    }
-    void Holster(int skiplocal = 0) override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Holster,
-                [skiplocal](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(skiplocal)); },
-                [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::Holster(skiplocal);
-        }
-    }
-    BOOL CanDeploy() override {
-        bool ret = false;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::CanDeploy, [](asIScriptContext&) {},
-                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
-            return CBasePlayerWeapon::CanDeploy();
-        }
-        return ret ? TRUE : FALSE;
-    }
-    BOOL CanHolster() override {
-        bool ret = false;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::CanHolster, [](asIScriptContext&) {},
-                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
-            return CBasePlayerWeapon::CanHolster();
-        }
-        return ret ? TRUE : FALSE;
-    }
-    void PrimaryAttack() override {
-        ClearPendingFallThink();
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::PrimaryAttack, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::PrimaryAttack();
-        }
-    }
-    void SecondaryAttack() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::SecondaryAttack, [](asIScriptContext&) {},
-                [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::SecondaryAttack();
-        }
-    }
-    void Reload() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Reload, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::Reload();
-        }
-    }
-    void WeaponIdle() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::WeaponIdle, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::WeaponIdle();
-        }
-    }
-    void ItemPostFrame() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::ItemPostFrame, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::ItemPostFrame();
-        }
-    }
-    int AddToPlayer(CBasePlayer* pPlayer) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::AddToPlayer, m_activeVirtualMask,
-                                    fn) == nullptr) {
-            return CBasePlayerWeapon::AddToPlayer(pPlayer);
-        }
-        if (pPlayer == nullptr || pPlayer->pev == nullptr) {
-            return CBasePlayerWeapon::AddToPlayer(pPlayer);
-        }
-        edict_t* pe = ENT(pPlayer->pev);
-        hl::scripting::EntityHandle ph = (pe != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
-                                             ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(pe))
-                                             : hl::scripting::EntityHandle::Invalid();
-        asIScriptObject* playerProxy = g_runtime.GetEntityProxy(ph, true);
-        if (playerProxy == nullptr) {
-            return CBasePlayerWeapon::AddToPlayer(pPlayer);
-        }
-        bool ret = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::AddToPlayer,
-            [playerProxy](asIScriptContext& ctx) { ctx.SetArgObject(0, playerProxy); },
-            [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; });
-        playerProxy->Release();
-        if (!ok) {
-            return CBasePlayerWeapon::AddToPlayer(pPlayer);
-        }
-        return ret ? TRUE : FALSE;
-    }
-    BOOL UseDecrement() override {
-        bool ret = false;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::UseDecrement, [](asIScriptContext&) {},
-                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
-            return CBasePlayerWeapon::UseDecrement();
-        }
-        return ret ? TRUE : FALSE;
-    }
-    void Think() override {
-        if (m_pfnThink != nullptr) {
-            CBasePlayerWeapon::Think();
-            return;
-        }
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
-            CBasePlayerWeapon::Think();
-        }
+        return g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), true);
     }
 };
 
@@ -4068,725 +2640,7 @@ static bool DerivesFromScriptType(const asITypeInfo* type, const char* targetBas
     return false;
 }
 
-class CScriptedEntity : public CBaseToggle {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            if (edict_t* e = ENT(pev))
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
-        }
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
-        if (entry == nullptr || fn == nullptr)
-            return false;
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr)
-            return false;
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    hl::scripting::ScriptEntVars* AcquireEntVars(entvars_t* raw) {
-        edict_t* e = raw != nullptr ? ENT(raw) : nullptr;
-        const int idx = (e != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
-        return g_runtime.GetDispatchRegistry().AcquireEntVars(
-            &g_runtime, idx >= 0 ? g_runtime.MakeEntityHandle(idx) : hl::scripting::EntityHandle::Invalid());
-    }
-
-    asIScriptObject* WrapEntity(CBaseEntity* ent) {
-        if (ent == nullptr || ent->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
-            return nullptr;
-        edict_t* e = ENT(ent->pev);
-        if (e == nullptr)
-            return nullptr;
-        return g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), false);
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CBaseToggle::Spawn();
-    }
-    void Precache() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CBaseToggle::Precache();
-    }
-    void KeyValue(KeyValueData* pkvd) override {
-        if (pkvd == nullptr)
-            return;
-        std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
-        std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
-        bool handled = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::KeyValue,
-            [&k, &v](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, &k);
-                ctx.SetArgObject(1, &v);
-            },
-            [&handled](asIScriptContext& ctx) { handled = ctx.GetReturnByte() != 0; });
-        if (ok && handled)
-            pkvd->fHandled = TRUE;
-        else
-            CBaseToggle::KeyValue(pkvd);
-    }
-    void Think() override {
-        if (m_pfnThink != nullptr) {
-            CBaseToggle::Think();
-            return;
-        }
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CBaseToggle::Think();
-    }
-    void Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Use, m_activeVirtualMask, fn) ==
-            nullptr) {
-            CBaseToggle::Use(pActivator, pCaller, useType, value);
-            return;
-        }
-        asIScriptObject* act = WrapEntity(pActivator);
-        asIScriptObject* call = WrapEntity(pCaller);
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::Use,
-            [act, call, useType, value](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, act);
-                ctx.SetArgObject(1, call);
-                ctx.SetArgDWord(2, static_cast<asDWORD>(useType));
-                ctx.SetArgFloat(3, value);
-            },
-            [](asIScriptContext&) {});
-        if (act != nullptr)
-            act->Release();
-        if (call != nullptr)
-            call->Release();
-        if (!ok)
-            CBaseToggle::Use(pActivator, pCaller, useType, value);
-    }
-    void Touch(CBaseEntity* pOther) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Touch, m_activeVirtualMask, fn) ==
-            nullptr) {
-            CBaseToggle::Touch(pOther);
-            return;
-        }
-        asIScriptObject* other = WrapEntity(pOther);
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::Touch, [other](asIScriptContext& ctx) { ctx.SetArgObject(0, other); },
-            [](asIScriptContext&) {});
-        if (other != nullptr)
-            other->Release();
-        if (!ok)
-            CBaseToggle::Touch(pOther);
-    }
-    void Blocked(CBaseEntity* pOther) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Blocked, m_activeVirtualMask,
-                                    fn) == nullptr) {
-            CBaseToggle::Blocked(pOther);
-            return;
-        }
-        asIScriptObject* other = WrapEntity(pOther);
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::Blocked, [other](asIScriptContext& ctx) { ctx.SetArgObject(0, other); },
-            [](asIScriptContext&) {});
-        if (other != nullptr)
-            other->Release();
-        if (!ok)
-            CBaseToggle::Blocked(pOther);
-    }
-    int ObjectCaps() override {
-        int out = 0;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::ObjectCaps, [](asIScriptContext&) {},
-                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
-            return CBaseToggle::ObjectCaps();
-        }
-        return out;
-    }
-    int TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::TakeDamage, m_activeVirtualMask,
-                                    fn) == nullptr)
-            return CBaseToggle::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-        auto* inf = AcquireEntVars(pevInflictor);
-        auto* atk = AcquireEntVars(pevAttacker);
-        int out = 0;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::TakeDamage,
-            [inf, atk, flDamage, bitsDamageType](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, inf);
-                ctx.SetArgObject(1, atk);
-                ctx.SetArgFloat(2, flDamage);
-                ctx.SetArgDWord(3, static_cast<asDWORD>(bitsDamageType));
-            },
-            [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); });
-        if (inf != nullptr)
-            g_runtime.GetDispatchRegistry().RecycleEntVars(inf);
-        if (atk != nullptr)
-            g_runtime.GetDispatchRegistry().RecycleEntVars(atk);
-        return ok ? out : CBaseToggle::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
-    }
-    void Killed(entvars_t* pevAttacker, int iGib) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Killed, m_activeVirtualMask,
-                                    fn) == nullptr) {
-            CBaseToggle::Killed(pevAttacker, iGib);
-            return;
-        }
-        auto* atk = AcquireEntVars(pevAttacker);
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::Killed,
-            [atk, iGib](asIScriptContext& ctx) {
-                ctx.SetArgObject(0, atk);
-                ctx.SetArgDWord(1, static_cast<asDWORD>(iGib));
-            },
-            [](asIScriptContext&) {});
-        if (atk != nullptr)
-            g_runtime.GetDispatchRegistry().RecycleEntVars(atk);
-        if (!ok)
-            CBaseToggle::Killed(pevAttacker, iGib);
-    }
-    int Classify() override {
-        int out = 0;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Classify, [](asIScriptContext&) {},
-                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
-            return CBaseToggle::Classify();
-        }
-        return out;
-    }
-    BOOL IsAlive() override {
-        return CBaseToggle::IsAlive();
-    }
-};
-
-class CScriptedItem : public CItem {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            if (edict_t* e = ENT(pev))
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
-        }
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
-        if (entry == nullptr || fn == nullptr)
-            return false;
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr)
-            return false;
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CItem::Spawn();
-    }
-    void Precache() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CItem::Precache();
-    }
-    BOOL MyTouch(CBasePlayer* pPlayer) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::MyTouch, m_activeVirtualMask,
-                                    fn) == nullptr)
-            return CItem::MyTouch(pPlayer);
-        if (pPlayer == nullptr || pPlayer->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
-            return FALSE;
-        edict_t* pe = ENT(pPlayer->pev);
-        asIScriptObject* playerProxy =
-            pe != nullptr ? g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(pe)), true)
-                          : nullptr;
-        if (playerProxy == nullptr)
-            return CItem::MyTouch(pPlayer);
-        bool ret = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::MyTouch,
-            [playerProxy](asIScriptContext& ctx) { ctx.SetArgObject(0, playerProxy); },
-            [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; });
-        playerProxy->Release();
-        return ok ? (ret ? TRUE : FALSE) : CItem::MyTouch(pPlayer);
-    }
-    void Think() override {
-        if (m_pfnThink != nullptr) {
-            CItem::Think();
-            return;
-        }
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CItem::Think();
-    }
-};
-
-class CScriptedAmmo : public CBasePlayerAmmo {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            if (edict_t* e = ENT(pev))
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
-        }
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
-        if (entry == nullptr || fn == nullptr)
-            return false;
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr)
-            return false;
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CBasePlayerAmmo::Spawn();
-    }
-    void Precache() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CBasePlayerAmmo::Precache();
-    }
-    BOOL AddAmmo(CBaseEntity* pOther) override {
-        asIScriptFunction* fn = nullptr;
-        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::AddAmmo, m_activeVirtualMask,
-                                    fn) == nullptr)
-            return CBasePlayerAmmo::AddAmmo(pOther);
-        if (pOther == nullptr || pOther->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
-            return FALSE;
-        edict_t* e = ENT(pOther->pev);
-        asIScriptObject* entProxy =
-            e != nullptr ? g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), false)
-                         : nullptr;
-        if (entProxy == nullptr)
-            return CBasePlayerAmmo::AddAmmo(pOther);
-        bool ret = false;
-        const bool ok = InvokeSlot(
-            hl::scripting::EntityVirtualSlot::AddAmmo,
-            [entProxy](asIScriptContext& ctx) { ctx.SetArgObject(0, entProxy); },
-            [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; });
-        entProxy->Release();
-        return ok ? (ret ? TRUE : FALSE) : CBasePlayerAmmo::AddAmmo(pOther);
-    }
-};
-
-class CScriptedTalkMonster : public CTalkMonster {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            if (edict_t* e = ENT(pev))
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
-        }
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
-        if (entry == nullptr || fn == nullptr)
-            return false;
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr)
-            return false;
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CTalkMonster::Spawn();
-    }
-    void Precache() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CTalkMonster::Precache();
-    }
-    void SetYawSpeed() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::SetYawSpeed, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CTalkMonster::SetYawSpeed();
-    }
-    int Classify() override {
-        int out = 0;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Classify, [](asIScriptContext&) {},
-                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); }))
-            return CTalkMonster::Classify();
-        return out;
-    }
-    void AlertSound() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::AlertSound, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CTalkMonster::AlertSound();
-    }
-    void PainSound() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::PainSound, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CTalkMonster::PainSound();
-    }
-    void DeathSound() override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::DeathSound, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CTalkMonster::DeathSound();
-    }
-};
-
-class CScriptedFlyingMonster : public CFlyingMonster {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            if (edict_t* e = ENT(pev))
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
-        }
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
-        if (entry == nullptr || fn == nullptr)
-            return false;
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr)
-            return false;
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CFlyingMonster::Spawn();
-    }
-    void Precache() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CFlyingMonster::Precache();
-    }
-    void Move(float flInterval = 0.1f) override {
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Move,
-                [flInterval](asIScriptContext& ctx) { ctx.SetArgFloat(0, flInterval); }, [](asIScriptContext&) {}))
-            CFlyingMonster::Move(flInterval);
-    }
-    void Stop() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Stop, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CFlyingMonster::Stop();
-    }
-    int Classify() override {
-        int out = 0;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::Classify, [](asIScriptContext&) {},
-                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); }))
-            return CFlyingMonster::Classify();
-        return out;
-    }
-};
-
-class CScriptedGrenade : public CGrenade {
-public:
-    char m_mapClassname[64] = {};
-    hl::scripting::EntityHandle m_scriptHandle;
-    std::uint64_t m_activeVirtualMask = 0;
-    ScriptedEntityCache m_cache;
-
-    struct ScopedVirtualBit {
-        std::uint64_t* mask;
-        std::uint64_t bit;
-        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
-            *mask |= bit;
-        }
-        ~ScopedVirtualBit() noexcept {
-            *mask &= ~bit;
-        }
-    };
-
-    void EnsureValidHandle() noexcept {
-        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
-            if (edict_t* e = ENT(pev))
-                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
-        }
-    }
-
-    template <typename PrepareFn, typename CaptureFn>
-    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
-        if (entry == nullptr || fn == nullptr)
-            return false;
-        EnsureValidHandle();
-        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
-        if (obj == nullptr)
-            return false;
-        const std::uint64_t modId = entry->moduleId;
-        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
-        hl::scripting::ExecutionResult res;
-        {
-            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
-            res = g_runtime.GetContextPool().ExecuteFunction(
-                *fn, modId, false,
-                [obj, &prepare](asIScriptContext& ctx) {
-                    ctx.SetObject(obj);
-                    prepare(ctx);
-                },
-                capture);
-        }
-        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
-        obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
-        return res.status == hl::scripting::ExecutionStatus::Ok;
-    }
-
-    void Spawn() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CGrenade::Spawn();
-    }
-    void Precache() override {
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CGrenade::Precache();
-    }
-    void Think() override {
-        if (m_pfnThink != nullptr) {
-            CGrenade::Think();
-            return;
-        }
-        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
-            CGrenade::Think();
-    }
-};
-
-template <typename AdapterT>
-static int SpawnScriptedAdapter(hl::scripting::ScriptRuntime* rt, const char* mapClassname, entvars_s* pev,
-                                const hl::scripting::EntityHandle& handle) {
-    AdapterT* ent = new (pev) AdapterT;
-    if (ent == nullptr) {
-        return 0;
-    }
-    ent->pev = pev;
-    std::snprintf(ent->m_mapClassname, sizeof(ent->m_mapClassname), "%s", mapClassname);
-    ent->m_scriptHandle = handle;
-    asIScriptObject* obj = rt->CreateReplacedEntityInstance(ent->m_mapClassname, ent->m_scriptHandle);
-    if (obj != nullptr) {
-        obj->Release();
-    }
-    return 1;
-}
-
-static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s* pev, void* userData) {
-    auto* rt = static_cast<hl::scripting::ScriptRuntime*>(userData);
-    if (rt == nullptr || mapClassname == nullptr || pev == nullptr || !rt->IsInitialized() ||
-        !rt->GetEntityReplacements().HasReplacements()) {
-        return 0;
-    }
-    if (std::strlen(mapClassname) >= sizeof(CScriptedMonster::m_mapClassname)) {
-        return 0;
-    }
-    if (std::strcmp(mapClassname, "player") == 0 || std::strcmp(mapClassname, "worldspawn") == 0 ||
-        std::strcmp(mapClassname, "bodyque") == 0) {
-        return 0;
-    }
-    const auto* entry = rt->GetEntityReplacements().Find(mapClassname);
-    if (entry == nullptr) {
-        return 0;
-    }
-    edict_t* entEdict = ENT(pev);
-    if (entEdict == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr || GET_PRIVATE(entEdict) != nullptr) {
-        return 0;
-    }
-    const hl::scripting::EntityHandle handle = rt->MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
-    if (DerivesFromScriptType(entry->scriptType, "CBasePlayerWeapon")) {
-        return SpawnScriptedAdapter<CScriptedWeapon>(rt, mapClassname, pev, handle);
-    }
-    if (DerivesFromScriptType(entry->scriptType, "CBasePlayerAmmo")) {
-        return SpawnScriptedAdapter<CScriptedAmmo>(rt, mapClassname, pev, handle);
-    }
-    if (DerivesFromScriptType(entry->scriptType, "CItem")) {
-        return SpawnScriptedAdapter<CScriptedItem>(rt, mapClassname, pev, handle);
-    }
-    if (DerivesFromScriptType(entry->scriptType, "CTalkMonster")) {
-        return SpawnScriptedAdapter<CScriptedTalkMonster>(rt, mapClassname, pev, handle);
-    }
-    if (DerivesFromScriptType(entry->scriptType, "CFlyingMonster")) {
-        return SpawnScriptedAdapter<CScriptedFlyingMonster>(rt, mapClassname, pev, handle);
-    }
-    if (DerivesFromScriptType(entry->scriptType, "CGrenade")) {
-        return SpawnScriptedAdapter<CScriptedGrenade>(rt, mapClassname, pev, handle);
-    }
-    if (DerivesFromScriptType(entry->scriptType, "CBaseMonster")) {
-        return SpawnScriptedAdapter<CScriptedMonster>(rt, mapClassname, pev, handle);
-    }
-    return SpawnScriptedAdapter<CScriptedEntity>(rt, mapClassname, pev, handle);
-}
+#include "scripted_adapters_gen.h"
 #endif
 
 void HL_Script_GameDLLInit() {
@@ -4794,6 +2648,13 @@ void HL_Script_GameDLLInit() {
 #ifdef HL_ENABLE_STAGE3_CODEGEN
     g_runtime.GetDispatchRegistry().SetTargetHookSlot(
         "CZombie::TakeDamage", hl::scripting::generated::FindGeneratedHookId("CZombie::TakeDamage"));
+    {
+        std::vector<std::string> deny;
+        for (const char* name : kGeneratedReplacementDenylist) {
+            deny.emplace_back(name);
+        }
+        g_runtime.GetEntityReplacements().SetDenylist(std::move(deny));
+    }
     hl::scripting::HookTable::SetEntitySpawnCallback(TrySpawnScriptedEntityTrampoline, &g_runtime);
     g_runtime.GetScheduleRegistry().SetUnloadCallback(ResetSchedulesForUnloadingModule);
 #endif

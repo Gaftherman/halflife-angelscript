@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace hl::scripting {
 
@@ -69,6 +70,14 @@ struct RawEntVarsBinding {
     int cachedSerial = 0;
 };
 
+enum class EntVarsIntrinsicKind : std::uint8_t { Float = 0, Int = 1, Vec = 2 };
+
+struct EntVarsIntrinsicFieldDesc {
+    const char* name = nullptr;
+    EntVarsIntrinsicKind kind = EntVarsIntrinsicKind::Float;
+    std::size_t rawOffset = 0;
+};
+
 struct EntVarsLayoutDesc {
     std::size_t rawPtrOffset = 0;
     std::size_t liveEpochPtrOffset = 0;
@@ -78,131 +87,30 @@ struct EntVarsLayoutDesc {
     std::size_t cachedSerialOffset = 0;
     std::size_t isLoadingPtrOffset = 0;
     std::size_t refCountOffset = 0;
-    std::size_t fieldHealth = 0;
-    std::size_t fieldMaxHealth = 0;
-    std::size_t fieldYawSpeed = 0;
-    std::size_t fieldNextThink = 0;
-    std::size_t fieldDeadFlag = 0;
-    std::size_t fieldFlags = 0;
-    std::size_t fieldBody = 0;
-    std::size_t fieldEffects = 0;
-    std::size_t fieldWeapons = 0;
-    std::size_t fieldSpawnFlags = 0;
-    std::size_t fieldOrigin = 0;
-    std::size_t fieldAngles = 0;
-    std::size_t fieldVAngle = 0;
-    std::size_t fieldVelocity = 0;
-    std::size_t fieldPunchAngle = 0;
+    std::vector<EntVarsIntrinsicFieldDesc> fields;
     bool valid = false;
 };
 
 enum class EntVarsFieldId : int {
-    Classname = 0,
-    Globalname,
-    Targetname,
-    Target,
-    Netname,
-    Message,
-    Model,
-    Noise,
-    Noise1,
-    Noise2,
-    Noise3,
-    Origin,
-    OldOrigin,
-    Velocity,
-    BaseVelocity,
-    MoveDir,
-    Angles,
-    AVelocity,
-    PunchAngle,
-    VAngle,
-    AbsMin,
-    AbsMax,
-    Mins,
-    Maxs,
-    Size,
-    ViewOfs,
-    RenderColor,
-    VUser1,
-    VUser2,
-    VUser3,
-    VUser4,
-    Health,
-    MaxHealth,
-    ArmorValue,
-    ArmorType,
-    TakeDamage,
-    Frags,
-    Dmg,
-    DmgTake,
-    DmgSave,
-    DmgTime,
-    Speed,
-    MaxSpeed,
-    YawSpeed,
-    Gravity,
-    Friction,
-    NextThink,
-    LTime,
-    Frame,
-    FrameRate,
-    AnimTime,
-    Scale,
-    RenderAmt,
-    AirFinished,
-    PainFinished,
-    RadsuitFinished,
-    Fov,
-    FallVelocity,
-    FUser1,
-    FUser2,
-    FUser3,
-    FUser4,
-    DeadFlag,
-    Effects,
-    Skin,
-    Body,
-    Sequence,
-    GaitSequence,
-    Solid,
-    MoveType,
-    Flags,
-    SpawnFlags,
-    WaterLevel,
-    WaterType,
-    RenderMode,
-    RenderFx,
-    ModelIndex,
-    ViewModel,
-    WeaponModel,
-    Weapons,
-    Button,
-    OldButtons,
-    Impulse,
-    ColorMap,
-    Team,
-    LightLevel,
-    FixAngle,
-    PlayerClass,
-    WeaponAnim,
-    PushMsec,
-    BInDuck,
-    GroupInfo,
-    IUser1,
-    IUser2,
-    IUser3,
-    IUser4,
-    Owner,
-    Enemy,
-    AimEnt,
-    GroundEntity,
-    Chain,
-    DmgInflictor,
-    EUser1,
-    EUser2,
-    EUser3,
-    EUser4
+#define HL_ENTVARS_STR(enumName, fieldName) enumName,
+#define HL_ENTVARS_VEC(enumName, fieldName) enumName,
+#define HL_ENTVARS_FLOAT(enumName, fieldName) enumName,
+#define HL_ENTVARS_INT(enumName, fieldName) enumName,
+#define HL_ENTVARS_EDICT(enumName, fieldName) enumName,
+#define HL_ENTVARS_EDICT_RO(enumName, fieldName) enumName,
+#define HL_ENTVARS_BYTE_ARRAY(enumName, fieldName, arraySize) enumName,
+#include "scripting/hl1/hl1_progdefs_fields.def"
+    Count
+};
+
+enum class GlobalVarsFieldId : int {
+#define HL_GLOBALVARS_FLOAT(enumName, fieldName) enumName,
+#define HL_GLOBALVARS_INT(enumName, fieldName) enumName,
+#define HL_GLOBALVARS_VEC(enumName, fieldName) enumName,
+#define HL_GLOBALVARS_STR(enumName, fieldName) enumName,
+#define HL_GLOBALVARS_EDICT(enumName, fieldName) enumName,
+#include "scripting/hl1/hl1_progdefs_fields.def"
+    Count
 };
 
 class IGoldSrcHost {
@@ -301,6 +209,60 @@ public:
     }
     virtual bool SetEntVarsEdict(int, EntVarsFieldId, int) noexcept {
         return false;
+    }
+    virtual int GetEntVarsByte(int, EntVarsFieldId, int) const noexcept {
+        return 0;
+    }
+    virtual bool SetEntVarsByte(int, EntVarsFieldId, int, int) noexcept {
+        return false;
+    }
+
+    virtual float GetGlobalVarsFloat(GlobalVarsFieldId field) const noexcept {
+        switch (field) {
+        case GlobalVarsFieldId::Time:
+            return GetTime();
+        case GlobalVarsFieldId::Frametime:
+            return GetGlobalFrametime();
+        case GlobalVarsFieldId::Deathmatch:
+            return GetGlobalDeathmatch();
+        case GlobalVarsFieldId::Coop:
+            return GetGlobalCoop();
+        case GlobalVarsFieldId::Teamplay:
+            return GetGlobalTeamplay();
+        default:
+            return 0.0f;
+        }
+    }
+    virtual int GetGlobalVarsInt(GlobalVarsFieldId field) const noexcept {
+        switch (field) {
+        case GlobalVarsFieldId::MaxClients:
+            return GetGlobalMaxClients();
+        case GlobalVarsFieldId::MaxEntities:
+            return GetMaxEntities();
+        default:
+            return 0;
+        }
+    }
+    virtual std::string GetGlobalVarsString(GlobalVarsFieldId field) const {
+        if (field == GlobalVarsFieldId::MapName) {
+            return GetMapName();
+        }
+        return "";
+    }
+    virtual Vec3Value GetGlobalVarsVec(GlobalVarsFieldId field) const noexcept {
+        switch (field) {
+        case GlobalVarsFieldId::VForward:
+            return GetGlobalVForward();
+        case GlobalVarsFieldId::VRight:
+            return GetGlobalVRight();
+        case GlobalVarsFieldId::VUp:
+            return GetGlobalVUp();
+        default:
+            return Vec3Value{};
+        }
+    }
+    virtual int GetGlobalVarsEdict(GlobalVarsFieldId) const noexcept {
+        return -1;
     }
 
     virtual float GetGlobalFrametime() const noexcept {
@@ -668,6 +630,9 @@ public:
         return nullptr;
     }
     virtual int GetUserMsgId(const char*) const noexcept {
+        return 0;
+    }
+    virtual int RegUserMsg(const char*, int) {
         return 0;
     }
     virtual bool MessageBegin(int, int, const Vec3Value*, int) noexcept {

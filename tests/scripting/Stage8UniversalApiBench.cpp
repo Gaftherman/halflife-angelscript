@@ -254,21 +254,24 @@ public:
         static const EntVarsLayoutDesc kDesc = []() {
             EntVarsLayoutDesc d;
             ScriptEntVars::FillIntrinsicLayout(d);
-            d.fieldHealth = offsetof(MockRawEntVars, health);
-            d.fieldMaxHealth = offsetof(MockRawEntVars, maxHealth);
-            d.fieldYawSpeed = offsetof(MockRawEntVars, yawSpeed);
-            d.fieldNextThink = offsetof(MockRawEntVars, nextThink);
-            d.fieldDeadFlag = offsetof(MockRawEntVars, deadFlag);
-            d.fieldFlags = offsetof(MockRawEntVars, flags);
-            d.fieldBody = offsetof(MockRawEntVars, body);
-            d.fieldEffects = offsetof(MockRawEntVars, effects);
-            d.fieldWeapons = offsetof(MockRawEntVars, weapons);
-            d.fieldSpawnFlags = offsetof(MockRawEntVars, spawnFlags);
-            d.fieldOrigin = offsetof(MockRawEntVars, origin);
-            d.fieldAngles = offsetof(MockRawEntVars, angles);
-            d.fieldVAngle = offsetof(MockRawEntVars, vAngle);
-            d.fieldVelocity = offsetof(MockRawEntVars, velocity);
-            d.fieldPunchAngle = offsetof(MockRawEntVars, punchAngle);
+            using K = EntVarsIntrinsicKind;
+            d.fields = {
+                {"health", K::Float, offsetof(MockRawEntVars, health)},
+                {"max_health", K::Float, offsetof(MockRawEntVars, maxHealth)},
+                {"yaw_speed", K::Float, offsetof(MockRawEntVars, yawSpeed)},
+                {"nextthink", K::Float, offsetof(MockRawEntVars, nextThink)},
+                {"deadflag", K::Int, offsetof(MockRawEntVars, deadFlag)},
+                {"flags", K::Int, offsetof(MockRawEntVars, flags)},
+                {"body", K::Int, offsetof(MockRawEntVars, body)},
+                {"effects", K::Int, offsetof(MockRawEntVars, effects)},
+                {"weapons", K::Int, offsetof(MockRawEntVars, weapons)},
+                {"spawnflags", K::Int, offsetof(MockRawEntVars, spawnFlags)},
+                {"origin", K::Vec, offsetof(MockRawEntVars, origin)},
+                {"angles", K::Vec, offsetof(MockRawEntVars, angles)},
+                {"v_angle", K::Vec, offsetof(MockRawEntVars, vAngle)},
+                {"velocity", K::Vec, offsetof(MockRawEntVars, velocity)},
+                {"punchangle", K::Vec, offsetof(MockRawEntVars, punchAngle)},
+            };
             d.valid = true;
             return d;
         }();

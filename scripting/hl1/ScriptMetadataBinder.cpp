@@ -214,6 +214,44 @@ bool CollectKeyValues(asITypeInfo* typeInfo, CScriptBuilder& builder, std::vecto
     return true;
 }
 
+bool CollectSaveFields(asIScriptEngine& engine, asITypeInfo* typeInfo, CScriptBuilder& builder,
+                       std::vector<SaveFieldSpec>& outFields, std::string& outError) {
+    const int typeId = typeInfo->GetTypeId();
+    const int strTypeId = engine.GetTypeIdByDecl("string");
+    const int vecTypeId = engine.GetTypeIdByDecl("Vector");
+    const asUINT propCount = typeInfo->GetPropertyCount();
+    for (asUINT p = 0; p < propCount; ++p) {
+        const auto raw = builder.GetMetadataForTypeProperty(typeId, static_cast<int>(p));
+        if (raw.empty()) {
+            continue;
+        }
+        ParsedMetadata pm;
+        if (!ScriptMetadataParser::ParseList(raw, pm, outError)) {
+            outError = std::string("Property metadata error on ") + typeInfo->GetName() + ": " + outError;
+            return false;
+        }
+        if (!pm.saveField) {
+            continue;
+        }
+        const char* propName = nullptr;
+        int propTypeId = 0;
+        if (typeInfo->GetProperty(p, &propName, &propTypeId) < 0 || propName == nullptr) {
+            outError = std::string("Failed to inspect [SaveField] property on ") + typeInfo->GetName();
+            return false;
+        }
+        const bool supported = propTypeId == asTYPEID_INT32 || propTypeId == asTYPEID_FLOAT ||
+                               propTypeId == asTYPEID_BOOL || (strTypeId >= 0 && propTypeId == strTypeId) ||
+                               (vecTypeId >= 0 && propTypeId == vecTypeId);
+        if (!supported) {
+            outError = std::string("[SaveField] on '") + typeInfo->GetName() + "::" + propName +
+                       "' only supports int, float, bool, string, or Vector";
+            return false;
+        }
+        outFields.push_back(SaveFieldSpec{propName, static_cast<int>(p), propTypeId});
+    }
+    return true;
+}
+
 } // namespace
 
 bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string& logicalModuleName,
@@ -244,7 +282,7 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
             return false;
         }
         if (pm.entityClassname.has_value() || pm.factoryFunc.has_value() || pm.keyValue.has_value() ||
-            pm.range.has_value() || pm.save || pm.priority.has_value()) {
+            pm.range.has_value() || pm.save || pm.saveField || pm.priority.has_value()) {
             outError = std::string("Misplaced class/property metadata on free function '") + fn->GetName() + "'";
             return false;
         }
@@ -288,6 +326,11 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
         ParsedMetadata typeMeta;
         if (!rawType.empty() && !ScriptMetadataParser::ParseList(rawType, typeMeta, outError)) {
             outError = std::string("Type '") + ti->GetName() + "': " + outError;
+            return false;
+        }
+        if (typeMeta.saveField) {
+            outError =
+                std::string("[SaveField] is only allowed on class properties, not class '") + ti->GetName() + "'";
             return false;
         }
 
@@ -459,6 +502,16 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
                                                              outError)) {
                     return false;
                 }
+            }
+        }
+        if (entities != nullptr) {
+            std::vector<SaveFieldSpec> saveFields;
+            if (!CollectSaveFields(engine, ti, builder, saveFields, outError)) {
+                return false;
+            }
+            if (!saveFields.empty() &&
+                !entities->RegisterSaveFields(moduleId, true, ti, std::move(saveFields), outError)) {
+                return false;
             }
         }
     }

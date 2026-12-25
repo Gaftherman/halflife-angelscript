@@ -42,6 +42,13 @@ void PendingEntityClasses::Clear() noexcept {
         }
     }
     entries.clear();
+    for (TypeSaveFieldsEntry& sf : saveFields) {
+        if (sf.typeInfo != nullptr) {
+            sf.typeInfo->Release();
+            sf.typeInfo = nullptr;
+        }
+    }
+    saveFields.clear();
 }
 
 ScriptEntityRegistry::~ScriptEntityRegistry() {
@@ -102,6 +109,26 @@ void ScriptEntityRegistry::CommitStaging(std::uint64_t stagingModuleId, std::uin
             m_classes.push_back(std::move(entry));
             entry.factory = nullptr;
             entry.typeInfo = nullptr;
+        }
+        for (TypeSaveFieldsEntry& sf : it->saveFields) {
+            if (sf.typeInfo == nullptr) {
+                continue;
+            }
+            bool replaced = false;
+            for (TypeSaveFieldsEntry& ex : m_saveFields) {
+                if (ex.typeInfo == sf.typeInfo) {
+                    ex.moduleId = sf.moduleId;
+                    ex.fields = std::move(sf.fields);
+                    sf.typeInfo->Release();
+                    sf.typeInfo = nullptr;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                m_saveFields.push_back(std::move(sf));
+                sf.typeInfo = nullptr;
+            }
         }
         it->Clear();
         m_staging.erase(it);
@@ -492,6 +519,18 @@ void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
             entry.removed = true;
         }
     }
+    auto sfIt = m_saveFields.begin();
+    while (sfIt != m_saveFields.end()) {
+        if (sfIt->moduleId == moduleId) {
+            if (sfIt->typeInfo != nullptr) {
+                sfIt->typeInfo->Release();
+                sfIt->typeInfo = nullptr;
+            }
+            sfIt = m_saveFields.erase(sfIt);
+        } else {
+            ++sfIt;
+        }
+    }
     std::vector<ScriptEntityInstance> doomed;
     auto it = m_instances.begin();
     while (it != m_instances.end()) {
@@ -637,6 +676,132 @@ void ScriptEntityRegistry::ClearAll() noexcept {
         }
     }
     m_classes.clear();
+    for (TypeSaveFieldsEntry& sf : m_saveFields) {
+        if (sf.typeInfo != nullptr) {
+            sf.typeInfo->Release();
+            sf.typeInfo = nullptr;
+        }
+    }
+    m_saveFields.clear();
+}
+
+bool ScriptEntityRegistry::RegisterSaveFields(std::uint64_t moduleId, bool isLoading, asITypeInfo* typeInfo,
+                                              std::vector<SaveFieldSpec> fields, std::string& outError) {
+    outError.clear();
+    if (moduleId == 0 || typeInfo == nullptr || fields.empty()) {
+        return true;
+    }
+    TypeSaveFieldsEntry entry;
+    entry.moduleId = moduleId;
+    entry.typeInfo = typeInfo;
+    entry.typeInfo->AddRef();
+    entry.fields = std::move(fields);
+    if (isLoading) {
+        PendingEntityClasses* st = FindStaging(moduleId);
+        if (st == nullptr) {
+            BeginStaging(moduleId);
+            st = FindStaging(moduleId);
+        }
+        for (TypeSaveFieldsEntry& ex : st->saveFields) {
+            if (ex.typeInfo == typeInfo) {
+                ex.fields = std::move(entry.fields);
+                entry.typeInfo->Release();
+                return true;
+            }
+        }
+        st->saveFields.push_back(std::move(entry));
+        return true;
+    }
+    for (TypeSaveFieldsEntry& ex : m_saveFields) {
+        if (ex.typeInfo == typeInfo) {
+            ex.moduleId = moduleId;
+            ex.fields = std::move(entry.fields);
+            entry.typeInfo->Release();
+            return true;
+        }
+    }
+    m_saveFields.push_back(std::move(entry));
+    return true;
+}
+
+EntityFieldSnapshot ScriptEntityRegistry::CaptureSaveFields(asIScriptEngine& engine, asIScriptObject& obj) const {
+    EntityFieldSnapshot snap;
+    const asITypeInfo* ti = obj.GetObjectType();
+    if (ti == nullptr) {
+        return snap;
+    }
+    const int strTypeId = engine.GetTypeIdByDecl("string");
+    const int vecTypeId = engine.GetTypeIdByDecl("Vector");
+    for (const asITypeInfo* cur = ti; cur != nullptr; cur = cur->GetBaseType()) {
+        for (const TypeSaveFieldsEntry& entry : m_saveFields) {
+            if (entry.typeInfo != cur) {
+                continue;
+            }
+            for (const SaveFieldSpec& f : entry.fields) {
+                void* addr = obj.GetAddressOfProperty(static_cast<asUINT>(f.propIndex));
+                if (addr == nullptr) {
+                    continue;
+                }
+                if (f.typeId == asTYPEID_INT32) {
+                    snap[f.name] = *static_cast<const int*>(addr);
+                } else if (f.typeId == asTYPEID_FLOAT) {
+                    snap[f.name] = *static_cast<const float*>(addr);
+                } else if (f.typeId == asTYPEID_BOOL) {
+                    snap[f.name] = (*static_cast<const asBYTE*>(addr)) != 0;
+                } else if (strTypeId >= 0 && f.typeId == strTypeId) {
+                    snap[f.name] = *static_cast<const std::string*>(addr);
+                } else if (vecTypeId >= 0 && f.typeId == vecTypeId) {
+                    snap[f.name] = *static_cast<const Vec3Value*>(addr);
+                }
+            }
+        }
+    }
+    return snap;
+}
+
+std::size_t ScriptEntityRegistry::RestoreSaveFields(asIScriptEngine& engine, asIScriptObject& obj,
+                                                    const EntityFieldSnapshot& snap) const {
+    const asITypeInfo* ti = obj.GetObjectType();
+    if (ti == nullptr || snap.empty()) {
+        return 0;
+    }
+    const int strTypeId = engine.GetTypeIdByDecl("string");
+    const int vecTypeId = engine.GetTypeIdByDecl("Vector");
+    std::size_t restored = 0;
+    for (const asITypeInfo* cur = ti; cur != nullptr; cur = cur->GetBaseType()) {
+        for (const TypeSaveFieldsEntry& entry : m_saveFields) {
+            if (entry.typeInfo != cur) {
+                continue;
+            }
+            for (const SaveFieldSpec& f : entry.fields) {
+                auto it = snap.find(f.name);
+                if (it == snap.end()) {
+                    continue;
+                }
+                void* addr = obj.GetAddressOfProperty(static_cast<asUINT>(f.propIndex));
+                if (addr == nullptr) {
+                    continue;
+                }
+                if (f.typeId == asTYPEID_INT32 && std::holds_alternative<int>(it->second)) {
+                    *static_cast<int*>(addr) = std::get<int>(it->second);
+                    ++restored;
+                } else if (f.typeId == asTYPEID_FLOAT && std::holds_alternative<float>(it->second)) {
+                    *static_cast<float*>(addr) = std::get<float>(it->second);
+                    ++restored;
+                } else if (f.typeId == asTYPEID_BOOL && std::holds_alternative<bool>(it->second)) {
+                    *static_cast<asBYTE*>(addr) = std::get<bool>(it->second) ? 1 : 0;
+                    ++restored;
+                } else if (strTypeId >= 0 && f.typeId == strTypeId && std::holds_alternative<std::string>(it->second)) {
+                    *static_cast<std::string*>(addr) = std::get<std::string>(it->second);
+                    ++restored;
+                } else if (vecTypeId >= 0 && f.typeId == vecTypeId && std::holds_alternative<Vec3Value>(it->second)) {
+                    *static_cast<Vec3Value*>(addr) = std::get<Vec3Value>(it->second);
+                    ++restored;
+                }
+            }
+        }
+    }
+    return restored;
 }
 
 bool ScriptEntityRegistry::HasEntityClass(const std::string& classname) const noexcept {

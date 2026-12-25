@@ -192,6 +192,14 @@ bool ScriptMetadataParser::ParseOne(const std::string& rawTag, ParsedMetadata& o
         out.save = true;
         return true;
     }
+    if (tagName == "SaveField") {
+        if (!rest.empty()) {
+            outError = "[SaveField] does not accept arguments";
+            return false;
+        }
+        out.saveField = true;
+        return true;
+    }
     if (tagName == "Name") {
         std::string inner, val;
         if (!ParseParenArgs(tag, tagName, inner, outError) || !ParseQuotedArg(inner, val, outError)) {

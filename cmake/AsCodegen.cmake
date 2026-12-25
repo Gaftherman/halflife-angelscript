@@ -22,6 +22,7 @@ set(HL_STAGE5_FIELDS_H "${HL_STAGE3_GEN_DIR}/cpp/stage5_fields_gen.h")
 set(HL_STAGE5_FIELDS_CPP "${HL_STAGE3_GEN_DIR}/cpp/stage5_fields_gen.cpp")
 set(HL_AS_HOOKS_H "${HL_STAGE3_GEN_DIR}/cpp/as_hooks_gen.h")
 set(HL_AS_HOOKS_CPP "${HL_STAGE3_GEN_DIR}/cpp/as_hooks_gen.cpp")
+set(HL_SCRIPTED_ADAPTERS_H "${HL_STAGE3_GEN_DIR}/cpp/scripted_adapters_gen.h")
 set(HL_STAGE3_BASE_AS "${HL_STAGE3_GEN_DIR}/scripts/hl_generated_base.as")
 set(HL_STAGE5_EXTERN_AS "${HL_STAGE3_GEN_DIR}/scripts/hl_generated_extern.as")
 set(HL_STAGE3_METADATA "${HL_STAGE3_GEN_DIR}/metadata.json")
@@ -130,6 +131,7 @@ set(_hl_codegen_deps
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/ast_scanner.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/type_mapper.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/emit_cpp.py"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/emit_adapters.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/emit_as.py"
   "${CMAKE_CURRENT_SOURCE_DIR}/tools/as_codegen/instrument_tu.py"
   "${HL_STAGE3_ANALYSIS_CC}"
@@ -160,6 +162,7 @@ add_custom_command(
     "${HL_STAGE5_FIELDS_CPP}"
     "${HL_AS_HOOKS_H}"
     "${HL_AS_HOOKS_CPP}"
+    "${HL_SCRIPTED_ADAPTERS_H}"
     "${HL_STAGE3_BASE_AS}"
     "${HL_STAGE5_EXTERN_AS}"
     "${HL_STAGE3_METADATA}"
@@ -185,6 +188,7 @@ add_custom_target(hl_stage3_codegen ALL
     "${HL_STAGE5_FIELDS_CPP}"
     "${HL_AS_HOOKS_H}"
     "${HL_AS_HOOKS_CPP}"
+    "${HL_SCRIPTED_ADAPTERS_H}"
     "${HL_STAGE3_BASE_AS}"
     "${HL_STAGE5_EXTERN_AS}"
     "${HL_STAGE3_METADATA}"
@@ -220,6 +224,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       "stage7_weapon_perf_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage7CppVsAsBench.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
       "stage8_universal_api_bench;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage8UniversalApiBench.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
       "stage9_jit009_bench;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage9Jit009Bench.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
+      "stage10_codegen_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage10CodegenTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
     )
       list(GET _test_spec 0 _tname)
       list(GET _test_spec 1 _tsrc)
@@ -230,7 +235,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       target_compile_features(${_tname} PRIVATE cxx_std_20)
       target_link_libraries(${_tname} PRIVATE hl_script_runtime)
       target_include_directories(${_tname} PRIVATE "${HL_STAGE3_GEN_DIR}/cpp")
-      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests" OR _tname STREQUAL "stage7_weapon_perf_tests" OR _tname STREQUAL "stage8_universal_api_bench" OR _tname STREQUAL "stage9_jit009_bench")
+      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests" OR _tname STREQUAL "stage7_weapon_perf_tests" OR _tname STREQUAL "stage8_universal_api_bench" OR _tname STREQUAL "stage9_jit009_bench" OR _tname STREQUAL "stage10_codegen_tests")
         target_sources(${_tname} PRIVATE "${HL_AS_HOOKS_CPP}")
       endif()
       set_target_properties(${_tname} PROPERTIES

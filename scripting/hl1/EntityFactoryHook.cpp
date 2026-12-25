@@ -10,59 +10,8 @@ struct SlotDecl {
 };
 
 constexpr SlotDecl kVirtualSlotDecls[] = {
-    {EntityVirtualSlot::Spawn, "void Spawn()"},
-    {EntityVirtualSlot::Precache, "void Precache()"},
-    {EntityVirtualSlot::KeyValue, "bool KeyValue(const string &in, const string &in)"},
-    {EntityVirtualSlot::SetYawSpeed, "void SetYawSpeed()"},
-    {EntityVirtualSlot::Classify, "int Classify()"},
-    {EntityVirtualSlot::ISoundMask, "int ISoundMask()"},
-    {EntityVirtualSlot::IRelationship, "int IRelationship(const EHANDLE &in)"},
-    {EntityVirtualSlot::GetGunPosition, "Vector GetGunPosition()"},
-    {EntityVirtualSlot::HandleAnimEvent, "void HandleAnimEvent(const MonsterEvent &in)"},
-    {EntityVirtualSlot::FCanCheckAttacks, "bool FCanCheckAttacks()"},
-    {EntityVirtualSlot::CheckMeleeAttack1, "bool CheckMeleeAttack1(float, float)"},
-    {EntityVirtualSlot::CheckRangeAttack1, "bool CheckRangeAttack1(float, float)"},
-    {EntityVirtualSlot::CheckRangeAttack2, "bool CheckRangeAttack2(float, float)"},
-    {EntityVirtualSlot::CheckAmmo, "void CheckAmmo()"},
-    {EntityVirtualSlot::SetActivity, "void SetActivity(int)"},
-    {EntityVirtualSlot::StartTask, "void StartTask(const Task &in)"},
-    {EntityVirtualSlot::RunTask, "void RunTask(const Task &in)"},
-    {EntityVirtualSlot::DeathSound, "void DeathSound()"},
-    {EntityVirtualSlot::PainSound, "void PainSound()"},
-    {EntityVirtualSlot::IdleSound, "void IdleSound()"},
-    {EntityVirtualSlot::PrescheduleThink, "void PrescheduleThink()"},
-    {EntityVirtualSlot::GibMonster, "void GibMonster()"},
-    {EntityVirtualSlot::GetSchedule, "int GetSchedule()"},
-    {EntityVirtualSlot::GetScheduleOfType, "int GetScheduleOfType(int)"},
-    {EntityVirtualSlot::TraceAttack, "void TraceAttack(entvars_t@, float, const Vector &in, TraceResult &in, int)"},
-    {EntityVirtualSlot::TakeDamage, "int TakeDamage(entvars_t@, entvars_t@, float, int)"},
-    {EntityVirtualSlot::GetItemInfo, "bool GetItemInfo(ItemInfo &out)"},
-    {EntityVirtualSlot::Deploy, "bool Deploy()"},
-    {EntityVirtualSlot::Holster, "void Holster(int)"},
-    {EntityVirtualSlot::CanDeploy, "bool CanDeploy()"},
-    {EntityVirtualSlot::CanHolster, "bool CanHolster()"},
-    {EntityVirtualSlot::PrimaryAttack, "void PrimaryAttack()"},
-    {EntityVirtualSlot::SecondaryAttack, "void SecondaryAttack()"},
-    {EntityVirtualSlot::Reload, "void Reload()"},
-    {EntityVirtualSlot::WeaponIdle, "void WeaponIdle()"},
-    {EntityVirtualSlot::ItemPostFrame, "void ItemPostFrame()"},
-    {EntityVirtualSlot::AddToPlayer, "bool AddToPlayer(CBasePlayer@)"},
-    {EntityVirtualSlot::UseDecrement, "bool UseDecrement()"},
-    {EntityVirtualSlot::Think, "void Think()"},
-    {EntityVirtualSlot::Use, "void Use(CBaseEntity@, CBaseEntity@, int, float)"},
-    {EntityVirtualSlot::Touch, "void Touch(CBaseEntity@)"},
-    {EntityVirtualSlot::Blocked, "void Blocked(CBaseEntity@)"},
-    {EntityVirtualSlot::ObjectCaps, "int ObjectCaps()"},
-    {EntityVirtualSlot::Killed, "void Killed(entvars_t@, int)"},
-    {EntityVirtualSlot::MyTouch, "bool MyTouch(CBasePlayer@)"},
-    {EntityVirtualSlot::Respawn, "void Respawn()"},
-    {EntityVirtualSlot::AddAmmo, "bool AddAmmo(CBaseEntity@)"},
-    {EntityVirtualSlot::TakeHealth, "int TakeHealth(float, int)"},
-    {EntityVirtualSlot::FBecomeProne, "bool FBecomeProne()"},
-    {EntityVirtualSlot::AlertSound, "void AlertSound()"},
-    {EntityVirtualSlot::AttackSound, "void AttackSound()"},
-    {EntityVirtualSlot::Move, "void Move(float)"},
-    {EntityVirtualSlot::Stop, "void Stop()"},
+#define HL_VIRTUAL_SLOT(slotName, asDecl) {EntityVirtualSlot::slotName, asDecl},
+#include "scripting/hl1/hl1_virtual_slots.def"
 };
 
 } // namespace
@@ -209,6 +158,21 @@ void EntityFactoryHook::CommitStaging(std::uint64_t stagingModuleId, std::uint64
     m_generation.fetch_add(1, std::memory_order_release);
 }
 
+bool EntityFactoryHook::IsDenylisted(std::string_view mapClassname) const noexcept {
+    for (const std::string& item : m_denylist) {
+        if (item == mapClassname) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void EntityFactoryHook::SetDenylist(std::vector<std::string> names) {
+    if (!names.empty()) {
+        m_denylist = std::move(names);
+    }
+}
+
 bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoading, const std::string& mapClassname,
                                             const std::string& baseClassname, asITypeInfo* scriptType,
                                             asIScriptFunction* factory, std::string& outError) {
@@ -217,7 +181,7 @@ bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoadi
         outError = "Invalid [ReplaceEntity] registration";
         return false;
     }
-    if (mapClassname == "player" || mapClassname == "worldspawn" || mapClassname == "bodyque") {
+    if (IsDenylisted(mapClassname)) {
         outError = "Refusing to replace engine-critical class \"" + mapClassname + "\"";
         return false;
     }

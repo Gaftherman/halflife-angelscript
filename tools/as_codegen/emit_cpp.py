@@ -513,14 +513,42 @@ def emit_fields_cpp(
             "void HL_CallBaseSpawn(int edictIndex, BaseClassId baseClass) {",
             f"    {root_cls}* ent = ResolveEntity(edictIndex);",
             "    if (!ent) return;",
-            "    (void)baseClass;",
+            "    switch (baseClass) {",
+        ]
+    )
+    for cinfo in header_classes:
+        cn = cinfo.name
+        if cn == root_cls:
+            continue
+        c_lines.append(f"    case BaseClassId::{cn}:")
+        c_lines.append(f"        if (auto* m = dynamic_cast<{cn}*>(ent)) {{ m->{cn}::Spawn(); return; }}")
+        c_lines.append("        break;")
+    c_lines.extend(
+        [
+            "    default:",
+            "        break;",
+            "    }",
             f"    ent->{root_cls}::Spawn();",
             "}",
             "",
             "void HL_CallBasePrecache(int edictIndex, BaseClassId baseClass) {",
             f"    {root_cls}* ent = ResolveEntity(edictIndex);",
             "    if (!ent) return;",
-            "    (void)baseClass;",
+            "    switch (baseClass) {",
+        ]
+    )
+    for cinfo in header_classes:
+        cn = cinfo.name
+        if cn == root_cls:
+            continue
+        c_lines.append(f"    case BaseClassId::{cn}:")
+        c_lines.append(f"        if (auto* m = dynamic_cast<{cn}*>(ent)) {{ m->{cn}::Precache(); return; }}")
+        c_lines.append("        break;")
+    c_lines.extend(
+        [
+            "    default:",
+            "        break;",
+            "    }",
             f"    ent->{root_cls}::Precache();",
             "}",
             "",

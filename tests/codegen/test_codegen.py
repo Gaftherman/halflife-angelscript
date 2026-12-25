@@ -177,6 +177,117 @@ def main() -> int:
             return 1
         print("[6A-cg] negative-ambiguous-hook: PASS")
 
+        # Stage 10 parity checks against Valve headers and generated adapters
+        import re
+
+        progdefs_txt = (root / "engine/progdefs.h").read_text(encoding="utf-8", errors="ignore")
+        ev_body = re.search(r"typedef struct entvars_s\s*\{(.*?)\}\s*entvars_t;", progdefs_txt, re.S).group(1)
+        ev_hdr_fields = set(
+            re.findall(r"^\s*(?:string_t|vec3_t|float|int|byte|edict_t)\s+\*?(\w+)(?:\[\d+\])?\s*;", ev_body, re.M)
+        )
+        gv_body = re.search(r"typedef struct\s*\{(.*?)\}\s*globalvars_t;", progdefs_txt, re.S).group(1)
+        gv_hdr_fields = set(
+            re.findall(r"^\s*(?:const\s+char|void|string_t|vec3_t|float|int|edict_t)\s+\*?(\w+)\s*;", gv_body, re.M)
+        )
+        def_prog = (root / "scripting/hl1/hl1_progdefs_fields.def").read_text(encoding="utf-8")
+        ev_def_fields = set(re.findall(r"^HL_ENTVARS_\w+\(\s*\w+\s*,\s*(\w+)", def_prog, re.M))
+        gv_def_fields = set(re.findall(r"^HL_GLOBALVARS_\w+\(\s*\w+\s*,\s*(\w+)", def_prog, re.M))
+        if ev_hdr_fields != ev_def_fields or len(ev_def_fields) != 123:
+            print(
+                f"[10-cg] FAIL entvars_t parity: hdr={len(ev_hdr_fields)} def={len(ev_def_fields)} "
+                f"missing={ev_hdr_fields - ev_def_fields} extra={ev_def_fields - ev_hdr_fields}",
+                file=sys.stderr,
+            )
+            return 1
+        expected_gv = gv_hdr_fields - {"pStringBase", "pSaveData"}
+        if expected_gv != gv_def_fields or len(gv_hdr_fields) != 31 or len(gv_def_fields) != 29:
+            print(
+                f"[10-cg] FAIL globalvars_t parity: hdr={len(gv_hdr_fields)} def={len(gv_def_fields)} "
+                f"missing={expected_gv - gv_def_fields} extra={gv_def_fields - expected_gv}",
+                file=sys.stderr,
+            )
+            return 1
+
+        ev_ro_match = re.findall(r"^HL_ENTVARS_EDICT_RO\(\s*(\w+)\s*,\s*(\w+)\s*\)", def_prog, re.M)
+        if ev_ro_match != [("PContainingEntity", "pContainingEntity")]:
+            print(f"[10-cg] FAIL pContainingEntity must be HL_ENTVARS_EDICT_RO, got {ev_ro_match}", file=sys.stderr)
+            return 1
+
+        skill_txt = (root / "dlls/skill.h").read_text(encoding="utf-8", errors="ignore")
+        sk_body = re.search(r"struct skilldata_t\s*\{(.*?)\};", skill_txt, re.S).group(1)
+        sk_hdr_order = re.findall(r"^\s*(int|float)\s+(\w+)\s*;", sk_body, re.M)
+        def_skill = (root / "scripting/hl1/hl1_skill_fields.def").read_text(encoding="utf-8")
+        sk_def_order = [
+            ("int" if kind == "INT" else "float", name)
+            for kind, name in re.findall(r"^HL_SKILL_(INT|FLOAT)\(\s*(\w+)\s*,", def_skill, re.M)
+        ]
+        if sk_hdr_order != sk_def_order or len(sk_def_order) != 85:
+            print(
+                f"[10-cg] FAIL skilldata_t ordered/typed parity: hdr={len(sk_hdr_order)} def={len(sk_def_order)}",
+                file=sys.stderr,
+            )
+            return 1
+
+        player_txt = (root / "dlls/player.cpp").read_text(encoding="utf-8", errors="ignore")
+        gmsg_hdr = set(re.findall(r"^int\s+(gmsg\w+)\s*=\s*0;", player_txt, re.M))
+        def_gmsg = (root / "scripting/hl1/hl1_usermsgs.def").read_text(encoding="utf-8")
+        gmsg_def_pairs = re.findall(r'^HL_USERMSG\(\s*(gmsg\w+)\s*,\s*"([^"]*)"\s*\)', def_gmsg, re.M)
+        gmsg_def = {sym for sym, _ in gmsg_def_pairs}
+        if gmsg_hdr != gmsg_def or len(gmsg_def) != 37:
+            print(
+                f"[10-cg] FAIL gmsg parity: hdr={len(gmsg_hdr)} def={len(gmsg_def)} "
+                f"missing={gmsg_hdr - gmsg_def} extra={gmsg_def - gmsg_hdr}",
+                file=sys.stderr,
+            )
+            return 1
+        static_wire_hdr = dict(
+            re.findall(r'^\s*(gmsg\w+)\s*=\s*REG_USER_MSG\(\s*"([^"]+)"', player_txt, re.M)
+        )
+        static_wire_def = {sym: wire for sym, wire in gmsg_def_pairs if wire}
+        for sym, wire in static_wire_def.items():
+            if static_wire_hdr.get(sym) != wire:
+                print(
+                    f"[10-cg] FAIL gmsg wire name mismatch for {sym}: hdr={static_wire_hdr.get(sym)!r} def={wire!r}",
+                    file=sys.stderr,
+                )
+                return 1
+        # gmsgLogo is registered lazily inside player.cpp; gmsgSetCurWeap has no REG_USER_MSG call
+        missing_wire = set(static_wire_hdr.keys()) - set(static_wire_def.keys()) - {"gmsgLogo"}
+        if missing_wire:
+            print(f"[10-cg] FAIL missing static gmsg wire names: {missing_wire}", file=sys.stderr)
+            return 1
+
+        def_slots = (root / "scripting/hl1/hl1_virtual_slots.def").read_text(encoding="utf-8")
+        slot_names = re.findall(r'^HL_VIRTUAL_SLOT\(\s*(\w+)\s*,\s*"([^"]+)"\s*\)', def_slots, re.M)
+        if len(slot_names) < 53 or len(slot_names) != len({n for n, _ in slot_names}):
+            print(f"[10-cg] FAIL hl1_virtual_slots.def count/duplication error: {len(slot_names)}", file=sys.stderr)
+            return 1
+
+        adapters1 = (out1 / "cpp/scripted_adapters_gen.h").read_text(encoding="utf-8")
+        adapters2 = (out2 / "cpp/scripted_adapters_gen.h").read_text(encoding="utf-8")
+        if adapters1 != adapters2:
+            print("[10-cg] FAIL scripted_adapters_gen.h is not deterministic", file=sys.stderr)
+            return 1
+        for req_cls in (
+            "class CScriptedWeapon : public CBasePlayerWeapon",
+            "class CScriptedAmmo : public CBasePlayerAmmo",
+            "class CScriptedItem : public CItem",
+            "class CScriptedTalkMonster : public CTalkMonster",
+            "class CScriptedFlyingMonster : public CFlyingMonster",
+            "class CScriptedGrenade : public CGrenade",
+            "class CScriptedSquadMonster : public CSquadMonster",
+            "class CScriptedMonster : public CBaseMonster",
+            "class CScriptedToggle : public CBaseToggle",
+            "class CScriptedAnimating : public CBaseAnimating",
+            "class CScriptedEntity : public CBaseEntity",
+            "kGeneratedReplacementDenylist",
+            "TrySpawnScriptedEntityTrampoline",
+        ):
+            if req_cls not in adapters1:
+                print(f"[10-cg] FAIL scripted_adapters_gen.h missing {req_cls}", file=sys.stderr)
+                return 1
+        print("[10-cg] single-source-parity-and-generated-adapters: PASS")
+
     print("[6A-cg] ALL PASS")
     return 0
 

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -14,62 +15,14 @@
 namespace hl::scripting {
 
 enum class EntityVirtualSlot : std::uint32_t {
-    Spawn = 0,
-    Precache,
-    KeyValue,
-    SetYawSpeed,
-    Classify,
-    ISoundMask,
-    IRelationship,
-    GetGunPosition,
-    HandleAnimEvent,
-    FCanCheckAttacks,
-    CheckMeleeAttack1,
-    CheckRangeAttack1,
-    CheckRangeAttack2,
-    CheckAmmo,
-    SetActivity,
-    StartTask,
-    RunTask,
-    DeathSound,
-    PainSound,
-    IdleSound,
-    PrescheduleThink,
-    GibMonster,
-    GetSchedule,
-    GetScheduleOfType,
-    TraceAttack,
-    TakeDamage,
-    GetItemInfo,
-    Deploy,
-    Holster,
-    CanDeploy,
-    CanHolster,
-    PrimaryAttack,
-    SecondaryAttack,
-    Reload,
-    WeaponIdle,
-    ItemPostFrame,
-    AddToPlayer,
-    UseDecrement,
-    Think,
-    Use,
-    Touch,
-    Blocked,
-    ObjectCaps,
-    Killed,
-    MyTouch,
-    Respawn,
-    AddAmmo,
-    TakeHealth,
-    FBecomeProne,
-    AlertSound,
-    AttackSound,
-    Move,
-    Stop,
+#define HL_VIRTUAL_SLOT(slotName, asDecl) slotName,
+#include "scripting/hl1/hl1_virtual_slots.def"
     Count
 };
-static_assert(static_cast<std::size_t>(EntityVirtualSlot::Count) <= 64, "EntityVirtualSlot mask overflow");
+static constexpr std::size_t kMaxVirtualSlots = 128;
+using VirtualSlotMask = std::bitset<kMaxVirtualSlots>;
+static_assert(static_cast<std::size_t>(EntityVirtualSlot::Count) <= kMaxVirtualSlots,
+              "EntityVirtualSlot mask overflow");
 
 struct ReplacedEntityVTable {
     static constexpr std::size_t kSlotCount = static_cast<std::size_t>(EntityVirtualSlot::Count);
@@ -129,6 +82,9 @@ public:
         return m_active.size();
     }
 
+    bool IsDenylisted(std::string_view mapClassname) const noexcept;
+    void SetDenylist(std::vector<std::string> names);
+
     static void ResolveVTable(asITypeInfo& type, ReplacedEntityVTable& outVTable) noexcept;
 
 private:
@@ -148,6 +104,7 @@ private:
 
     std::unordered_map<std::string, EntityReplacementEntry, TransparentHash, std::equal_to<>> m_active;
     std::vector<PendingEntityReplacements> m_staging;
+    std::vector<std::string> m_denylist = {"player", "worldspawn", "bodyque"};
     std::atomic<std::size_t> m_activeCount{0};
     std::atomic<std::uint64_t> m_generation{1};
 };

@@ -1,0 +1,119 @@
+#ifndef HL_SKILL_INT
+#define HL_SKILL_INT(fieldName, defaultVal)
+#endif
+#ifndef HL_SKILL_FLOAT
+#define HL_SKILL_FLOAT(fieldName, defaultVal)
+#endif
+
+HL_SKILL_INT(iSkillLevel, 2)
+
+HL_SKILL_FLOAT(agruntHealth, 90.0f)
+HL_SKILL_FLOAT(agruntDmgPunch, 20.0f)
+
+HL_SKILL_FLOAT(apacheHealth, 250.0f)
+
+HL_SKILL_FLOAT(barneyHealth, 35.0f)
+
+HL_SKILL_FLOAT(bigmommaHealthFactor, 1.5f)
+HL_SKILL_FLOAT(bigmommaDmgSlash, 60.0f)
+HL_SKILL_FLOAT(bigmommaDmgBlast, 120.0f)
+HL_SKILL_FLOAT(bigmommaRadiusBlast, 250.0f)
+
+HL_SKILL_FLOAT(bullsquidHealth, 40.0f)
+HL_SKILL_FLOAT(bullsquidDmgBite, 25.0f)
+HL_SKILL_FLOAT(bullsquidDmgWhip, 35.0f)
+HL_SKILL_FLOAT(bullsquidDmgSpit, 10.0f)
+
+HL_SKILL_FLOAT(gargantuaHealth, 800.0f)
+HL_SKILL_FLOAT(gargantuaDmgSlash, 30.0f)
+HL_SKILL_FLOAT(gargantuaDmgFire, 5.0f)
+HL_SKILL_FLOAT(gargantuaDmgStomp, 100.0f)
+
+HL_SKILL_FLOAT(hassassinHealth, 50.0f)
+
+HL_SKILL_FLOAT(headcrabHealth, 10.0f)
+HL_SKILL_FLOAT(headcrabDmgBite, 10.0f)
+
+HL_SKILL_FLOAT(hgruntHealth, 50.0f)
+HL_SKILL_FLOAT(hgruntDmgKick, 10.0f)
+HL_SKILL_FLOAT(hgruntShotgunPellets, 5.0f)
+HL_SKILL_FLOAT(hgruntGrenadeSpeed, 600.0f)
+
+HL_SKILL_FLOAT(houndeyeHealth, 20.0f)
+HL_SKILL_FLOAT(houndeyeDmgBlast, 15.0f)
+
+HL_SKILL_FLOAT(slaveHealth, 30.0f)
+HL_SKILL_FLOAT(slaveDmgClaw, 10.0f)
+HL_SKILL_FLOAT(slaveDmgClawrake, 25.0f)
+HL_SKILL_FLOAT(slaveDmgZap, 10.0f)
+
+HL_SKILL_FLOAT(ichthyosaurHealth, 200.0f)
+HL_SKILL_FLOAT(ichthyosaurDmgShake, 35.0f)
+
+HL_SKILL_FLOAT(leechHealth, 2.0f)
+HL_SKILL_FLOAT(leechDmgBite, 2.0f)
+
+HL_SKILL_FLOAT(controllerHealth, 60.0f)
+HL_SKILL_FLOAT(controllerDmgZap, 25.0f)
+HL_SKILL_FLOAT(controllerSpeedBall, 800.0f)
+HL_SKILL_FLOAT(controllerDmgBall, 4.0f)
+
+HL_SKILL_FLOAT(nihilanthHealth, 800.0f)
+HL_SKILL_FLOAT(nihilanthZap, 30.0f)
+
+HL_SKILL_FLOAT(scientistHealth, 20.0f)
+
+HL_SKILL_FLOAT(snarkHealth, 2.0f)
+HL_SKILL_FLOAT(snarkDmgBite, 10.0f)
+HL_SKILL_FLOAT(snarkDmgPop, 5.0f)
+
+HL_SKILL_FLOAT(zombieHealth, 50.0f)
+HL_SKILL_FLOAT(zombieDmgOneSlash, 20.0f)
+HL_SKILL_FLOAT(zombieDmgBothSlash, 40.0f)
+
+HL_SKILL_FLOAT(turretHealth, 50.0f)
+HL_SKILL_FLOAT(miniturretHealth, 40.0f)
+HL_SKILL_FLOAT(sentryHealth, 40.0f)
+
+HL_SKILL_FLOAT(plrDmgCrowbar, 10.0f)
+HL_SKILL_FLOAT(plrDmg9MM, 8.0f)
+HL_SKILL_FLOAT(plrDmg357, 40.0f)
+HL_SKILL_FLOAT(plrDmgMP5, 5.0f)
+HL_SKILL_FLOAT(plrDmgM203Grenade, 100.0f)
+HL_SKILL_FLOAT(plrDmgBuckshot, 5.0f)
+HL_SKILL_FLOAT(plrDmgCrossbowClient, 10.0f)
+HL_SKILL_FLOAT(plrDmgCrossbowMonster, 50.0f)
+HL_SKILL_FLOAT(plrDmgRPG, 100.0f)
+HL_SKILL_FLOAT(plrDmgGauss, 20.0f)
+HL_SKILL_FLOAT(plrDmgEgonNarrow, 6.0f)
+HL_SKILL_FLOAT(plrDmgEgonWide, 14.0f)
+HL_SKILL_FLOAT(plrDmgHornet, 7.0f)
+HL_SKILL_FLOAT(plrDmgHandGrenade, 100.0f)
+HL_SKILL_FLOAT(plrDmgSatchel, 150.0f)
+HL_SKILL_FLOAT(plrDmgTripmine, 150.0f)
+
+HL_SKILL_FLOAT(monDmg9MM, 5.0f)
+HL_SKILL_FLOAT(monDmgMP5, 4.0f)
+HL_SKILL_FLOAT(monDmg12MM, 10.0f)
+HL_SKILL_FLOAT(monDmgHornet, 5.0f)
+
+HL_SKILL_FLOAT(suitchargerCapacity, 50.0f)
+HL_SKILL_FLOAT(batteryCapacity, 15.0f)
+HL_SKILL_FLOAT(healthchargerCapacity, 40.0f)
+HL_SKILL_FLOAT(healthkitCapacity, 15.0f)
+HL_SKILL_FLOAT(scientistHeal, 25.0f)
+
+HL_SKILL_FLOAT(monHead, 3.0f)
+HL_SKILL_FLOAT(monChest, 1.0f)
+HL_SKILL_FLOAT(monStomach, 1.0f)
+HL_SKILL_FLOAT(monLeg, 1.0f)
+HL_SKILL_FLOAT(monArm, 1.0f)
+
+HL_SKILL_FLOAT(plrHead, 3.0f)
+HL_SKILL_FLOAT(plrChest, 1.0f)
+HL_SKILL_FLOAT(plrStomach, 1.0f)
+HL_SKILL_FLOAT(plrLeg, 1.0f)
+HL_SKILL_FLOAT(plrArm, 1.0f)
+
+#undef HL_SKILL_INT
+#undef HL_SKILL_FLOAT

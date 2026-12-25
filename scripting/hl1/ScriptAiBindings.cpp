@@ -1054,12 +1054,24 @@ void PlayerAmmoSetAt(PlayerAmmoArrayValue* self, int idx, int val) {
 struct ScriptGameRulesDummy {};
 ScriptGameRulesDummy g_gameRulesInstance;
 Vec3Value g_vecZeroValue{};
-int g_msgItemPickup = 0;
-int g_msgAmmoPickup = 0;
-int g_msgWeapPickup = 0;
-int g_msgCurWeapon = 0;
-int g_msgDamage = 0;
-int g_msgSetFOV = 0;
+#define HL_USERMSG(symbolName, wireName) int g_val_##symbolName = 0;
+#include "scripting/hl1/hl1_usermsgs.def"
+
+int HlRegUserMsg(const std::string& name, int size) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || name.empty()) {
+        return 0;
+    }
+    return rt->GetHost().RegUserMsg(name.c_str(), size);
+}
+
+int HlGetUserMsgId(const std::string& name) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || name.empty()) {
+        return 0;
+    }
+    return rt->GetHost().GetUserMsgId(name.c_str());
+}
 
 bool GameRulesIsMultiplayer(const ScriptGameRulesDummy*) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -1932,24 +1944,16 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
         CheckRc(engine.RegisterGlobalProperty("const Vector g_vecZero", &g_vecZeroValue), "global g_vecZero", outError);
     if (rc < 0)
         return rc;
-    rc = CheckRc(engine.RegisterGlobalProperty("int gmsgItemPickup", &g_msgItemPickup), "gmsgItemPickup", outError);
-    if (rc < 0)
+#define HL_USERMSG(symbolName, wireName)                                                                               \
+    rc = CheckRc(engine.RegisterGlobalProperty("const int " #symbolName, &g_val_##symbolName), #symbolName, outError); \
+    if (rc < 0)                                                                                                        \
         return rc;
-    rc = CheckRc(engine.RegisterGlobalProperty("int gmsgAmmoPickup", &g_msgAmmoPickup), "gmsgAmmoPickup", outError);
-    if (rc < 0)
+#include "scripting/hl1/hl1_usermsgs.def"
+
+    if (!reg("int REG_USER_MSG(const string &in, int)", asFUNCTION(HlRegUserMsg), "REG_USER_MSG") ||
+        !reg("int GetUserMsgId(const string &in)", asFUNCTION(HlGetUserMsgId), "GetUserMsgId")) {
         return rc;
-    rc = CheckRc(engine.RegisterGlobalProperty("int gmsgWeapPickup", &g_msgWeapPickup), "gmsgWeapPickup", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterGlobalProperty("int gmsgCurWeapon", &g_msgCurWeapon), "gmsgCurWeapon", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterGlobalProperty("int gmsgDamage", &g_msgDamage), "gmsgDamage", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterGlobalProperty("int gmsgSetFOV", &g_msgSetFOV), "gmsgSetFOV", outError);
-    if (rc < 0)
-        return rc;
+    }
 
     if (!reg("int PRECACHE_MODEL(const string &in)", asFUNCTION(EnginePrecacheModel), "PRECACHE_MODEL") ||
         !reg("int PRECACHE_SOUND(const string &in)", asFUNCTION(EnginePrecacheSound), "PRECACHE_SOUND") ||
@@ -2325,12 +2329,8 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
 
 void SyncUserMsgIds(ScriptRuntime& runtime) noexcept {
     IGoldSrcHost& host = runtime.GetHost();
-    g_msgItemPickup = host.GetUserMsgId("ItemPickup");
-    g_msgAmmoPickup = host.GetUserMsgId("AmmoPickup");
-    g_msgWeapPickup = host.GetUserMsgId("WeapPickup");
-    g_msgCurWeapon = host.GetUserMsgId("CurWeapon");
-    g_msgDamage = host.GetUserMsgId("Damage");
-    g_msgSetFOV = host.GetUserMsgId("SetFOV");
+#define HL_USERMSG(symbolName, wireName) g_val_##symbolName = (wireName[0] != '\0') ? host.GetUserMsgId(wireName) : 0;
+#include "scripting/hl1/hl1_usermsgs.def"
 }
 
 } // namespace hl::scripting

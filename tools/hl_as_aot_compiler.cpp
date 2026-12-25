@@ -108,21 +108,11 @@ public:
             hl::scripting::EntVarsLayoutDesc d;
             hl::scripting::ScriptEntVars::FillIntrinsicLayout(d);
             using EV = hl_aot_layout::entvars_t;
-            d.fieldHealth = offsetof(EV, health);
-            d.fieldMaxHealth = offsetof(EV, max_health);
-            d.fieldYawSpeed = offsetof(EV, yaw_speed);
-            d.fieldNextThink = offsetof(EV, nextthink);
-            d.fieldDeadFlag = offsetof(EV, deadflag);
-            d.fieldFlags = offsetof(EV, flags);
-            d.fieldBody = offsetof(EV, body);
-            d.fieldEffects = offsetof(EV, effects);
-            d.fieldWeapons = offsetof(EV, weapons);
-            d.fieldSpawnFlags = offsetof(EV, spawnflags);
-            d.fieldOrigin = offsetof(EV, origin);
-            d.fieldAngles = offsetof(EV, angles);
-            d.fieldVAngle = offsetof(EV, v_angle);
-            d.fieldVelocity = offsetof(EV, velocity);
-            d.fieldPunchAngle = offsetof(EV, punchangle);
+            using K = hl::scripting::EntVarsIntrinsicKind;
+#define HL_ENTVARS_FLOAT(enumName, fieldName) d.fields.push_back({#fieldName, K::Float, offsetof(EV, fieldName)});
+#define HL_ENTVARS_INT(enumName, fieldName) d.fields.push_back({#fieldName, K::Int, offsetof(EV, fieldName)});
+#define HL_ENTVARS_VEC(enumName, fieldName) d.fields.push_back({#fieldName, K::Vec, offsetof(EV, fieldName)});
+#include "scripting/hl1/hl1_progdefs_fields.def"
             d.valid = true;
             return d;
         }();

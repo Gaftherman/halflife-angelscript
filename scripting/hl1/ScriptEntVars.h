@@ -45,6 +45,8 @@ public:
     void SetVec(EntVarsFieldId field, const Vec3Value& value) noexcept;
     EntityHandle GetEdict(EntVarsFieldId field) const noexcept;
     void SetEdict(EntVarsFieldId field, const EntityHandle& value) noexcept;
+    int GetByte(EntVarsFieldId field, int index) const noexcept;
+    void SetByte(EntVarsFieldId field, int index, int value) noexcept;
 
 private:
     ~ScriptEntVars() = default;
@@ -67,6 +69,12 @@ class ScriptGlobalVars {
 public:
     ScriptGlobalVars() = default;
     void Attach(ScriptRuntime* runtime) noexcept;
+
+    float GetGlobalFloat(GlobalVarsFieldId field) const noexcept;
+    int GetGlobalInt(GlobalVarsFieldId field) const noexcept;
+    std::string GetGlobalString(GlobalVarsFieldId field) const;
+    Vec3Value GetGlobalVec(GlobalVarsFieldId field) const noexcept;
+    EntityHandle GetGlobalEdict(GlobalVarsFieldId field) const noexcept;
 
     float GetTime() const noexcept;
     float GetFrametime() const noexcept;

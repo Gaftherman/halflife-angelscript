@@ -10,6 +10,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from as_codegen.ast_scanner import FieldInfo, load_libclang, scan_compile_commands
+from as_codegen.emit_adapters import emit_adapters_header
 from as_codegen.emit_as import _order_classes, emit_angelscript
 from as_codegen.emit_cpp import emit_fields_cpp, emit_hooks_cpp
 from as_codegen.instrument_tu import instrument_tu_source
@@ -127,6 +128,7 @@ def main() -> int:
     as_base, as_extern = emit_angelscript(scan, types_config, all_fields, field_ids, constants_text)
     fields_h, fields_cpp, tu_footers = emit_fields_cpp(scan, types_config, all_fields, field_ids)
     hooks_h, hooks_cpp, dispatch_h, dispatch_cpp = emit_hooks_cpp(scan, types_config, config_sha, args.target_abi)
+    adapters_h = emit_adapters_header(types_config)
 
     outputs: List[Path] = []
     for rel_path, content in (
@@ -138,6 +140,7 @@ def main() -> int:
         ("cpp/as_hooks_gen.cpp", hooks_cpp),
         ("cpp/stage3_dispatch_gen.h", dispatch_h),
         ("cpp/stage3_dispatch_gen.cpp", dispatch_cpp),
+        ("cpp/scripted_adapters_gen.h", adapters_h),
     ):
         target = out_dir / rel_path
         write_if_changed(target, content)

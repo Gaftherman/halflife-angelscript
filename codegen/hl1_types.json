@@ -222,6 +222,24 @@
     "CGrenade"
   ],
   "abstract_classes": [],
+  "replacement_denylist": [
+    "player",
+    "worldspawn",
+    "bodyque"
+  ],
+  "scripted_adapters": [
+    { "adapter_name": "CScriptedWeapon", "cpp_base": "CBasePlayerWeapon", "script_base": "CBasePlayerWeapon", "groups": ["weapon"] },
+    { "adapter_name": "CScriptedAmmo", "cpp_base": "CBasePlayerAmmo", "script_base": "CBasePlayerAmmo", "groups": ["ammo"] },
+    { "adapter_name": "CScriptedItem", "cpp_base": "CItem", "script_base": "CItem", "groups": ["item"] },
+    { "adapter_name": "CScriptedTalkMonster", "cpp_base": "CTalkMonster", "script_base": "CTalkMonster", "groups": ["monster", "talk_monster"] },
+    { "adapter_name": "CScriptedFlyingMonster", "cpp_base": "CFlyingMonster", "script_base": "CFlyingMonster", "groups": ["monster", "flying_monster"] },
+    { "adapter_name": "CScriptedGrenade", "cpp_base": "CGrenade", "script_base": "CGrenade", "groups": ["monster", "grenade"] },
+    { "adapter_name": "CScriptedSquadMonster", "cpp_base": "CSquadMonster", "script_base": "CSquadMonster", "groups": ["monster"] },
+    { "adapter_name": "CScriptedMonster", "cpp_base": "CBaseMonster", "script_base": "CBaseMonster", "groups": ["monster"] },
+    { "adapter_name": "CScriptedToggle", "cpp_base": "CBaseToggle", "script_base": "CBaseToggle", "groups": ["entity"] },
+    { "adapter_name": "CScriptedAnimating", "cpp_base": "CBaseAnimating", "script_base": "CBaseAnimating", "groups": ["entity"] },
+    { "adapter_name": "CScriptedEntity", "cpp_base": "CBaseEntity", "script_base": "CBaseEntity", "groups": ["entity"] }
+  ],
   "dispatch_overrides": {
     "CZombie::TakeDamage": {
       "original_symbol_suffix": "__hl_as_orig_TakeDamage",

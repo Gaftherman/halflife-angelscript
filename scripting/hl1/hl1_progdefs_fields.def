@@ -1,0 +1,209 @@
+#ifndef HL_ENTVARS_STR
+#define HL_ENTVARS_STR(enumName, fieldName)
+#endif
+#ifndef HL_ENTVARS_VEC
+#define HL_ENTVARS_VEC(enumName, fieldName)
+#endif
+#ifndef HL_ENTVARS_FLOAT
+#define HL_ENTVARS_FLOAT(enumName, fieldName)
+#endif
+#ifndef HL_ENTVARS_INT
+#define HL_ENTVARS_INT(enumName, fieldName)
+#endif
+#ifndef HL_ENTVARS_EDICT
+#define HL_ENTVARS_EDICT(enumName, fieldName)
+#endif
+#ifndef HL_ENTVARS_EDICT_RO
+#define HL_ENTVARS_EDICT_RO(enumName, fieldName)
+#endif
+#ifndef HL_ENTVARS_BYTE_ARRAY
+#define HL_ENTVARS_BYTE_ARRAY(enumName, fieldName, arraySize)
+#endif
+
+#ifndef HL_GLOBALVARS_FLOAT
+#define HL_GLOBALVARS_FLOAT(enumName, fieldName)
+#endif
+#ifndef HL_GLOBALVARS_INT
+#define HL_GLOBALVARS_INT(enumName, fieldName)
+#endif
+#ifndef HL_GLOBALVARS_VEC
+#define HL_GLOBALVARS_VEC(enumName, fieldName)
+#endif
+#ifndef HL_GLOBALVARS_STR
+#define HL_GLOBALVARS_STR(enumName, fieldName)
+#endif
+#ifndef HL_GLOBALVARS_EDICT
+#define HL_GLOBALVARS_EDICT(enumName, fieldName)
+#endif
+
+HL_ENTVARS_STR(Classname, classname)
+HL_ENTVARS_STR(Globalname, globalname)
+HL_ENTVARS_STR(Targetname, targetname)
+HL_ENTVARS_STR(Target, target)
+HL_ENTVARS_STR(Netname, netname)
+HL_ENTVARS_STR(Message, message)
+HL_ENTVARS_STR(Model, model)
+HL_ENTVARS_STR(Noise, noise)
+HL_ENTVARS_STR(Noise1, noise1)
+HL_ENTVARS_STR(Noise2, noise2)
+HL_ENTVARS_STR(Noise3, noise3)
+
+HL_ENTVARS_VEC(Origin, origin)
+HL_ENTVARS_VEC(OldOrigin, oldorigin)
+HL_ENTVARS_VEC(Velocity, velocity)
+HL_ENTVARS_VEC(BaseVelocity, basevelocity)
+HL_ENTVARS_VEC(ClBaseVelocity, clbasevelocity)
+HL_ENTVARS_VEC(MoveDir, movedir)
+HL_ENTVARS_VEC(Angles, angles)
+HL_ENTVARS_VEC(AVelocity, avelocity)
+HL_ENTVARS_VEC(PunchAngle, punchangle)
+HL_ENTVARS_VEC(VAngle, v_angle)
+HL_ENTVARS_VEC(EndPos, endpos)
+HL_ENTVARS_VEC(StartPos, startpos)
+HL_ENTVARS_VEC(AbsMin, absmin)
+HL_ENTVARS_VEC(AbsMax, absmax)
+HL_ENTVARS_VEC(Mins, mins)
+HL_ENTVARS_VEC(Maxs, maxs)
+HL_ENTVARS_VEC(Size, size)
+HL_ENTVARS_VEC(ViewOfs, view_ofs)
+HL_ENTVARS_VEC(RenderColor, rendercolor)
+HL_ENTVARS_VEC(VUser1, vuser1)
+HL_ENTVARS_VEC(VUser2, vuser2)
+HL_ENTVARS_VEC(VUser3, vuser3)
+HL_ENTVARS_VEC(VUser4, vuser4)
+
+HL_ENTVARS_FLOAT(ImpactTime, impacttime)
+HL_ENTVARS_FLOAT(StartTime, starttime)
+HL_ENTVARS_FLOAT(IdealPitch, idealpitch)
+HL_ENTVARS_FLOAT(PitchSpeed, pitch_speed)
+HL_ENTVARS_FLOAT(IdealYaw, ideal_yaw)
+HL_ENTVARS_FLOAT(Health, health)
+HL_ENTVARS_FLOAT(MaxHealth, max_health)
+HL_ENTVARS_FLOAT(TeleportTime, teleport_time)
+HL_ENTVARS_FLOAT(ArmorValue, armorvalue)
+HL_ENTVARS_FLOAT(ArmorType, armortype)
+HL_ENTVARS_FLOAT(TakeDamage, takedamage)
+HL_ENTVARS_FLOAT(Frags, frags)
+HL_ENTVARS_FLOAT(Dmg, dmg)
+HL_ENTVARS_FLOAT(DmgTake, dmg_take)
+HL_ENTVARS_FLOAT(DmgSave, dmg_save)
+HL_ENTVARS_FLOAT(DmgTime, dmgtime)
+HL_ENTVARS_FLOAT(Speed, speed)
+HL_ENTVARS_FLOAT(MaxSpeed, maxspeed)
+HL_ENTVARS_FLOAT(YawSpeed, yaw_speed)
+HL_ENTVARS_FLOAT(Gravity, gravity)
+HL_ENTVARS_FLOAT(Friction, friction)
+HL_ENTVARS_FLOAT(NextThink, nextthink)
+HL_ENTVARS_FLOAT(LTime, ltime)
+HL_ENTVARS_FLOAT(Frame, frame)
+HL_ENTVARS_FLOAT(FrameRate, framerate)
+HL_ENTVARS_FLOAT(AnimTime, animtime)
+HL_ENTVARS_FLOAT(Scale, scale)
+HL_ENTVARS_FLOAT(RenderAmt, renderamt)
+HL_ENTVARS_FLOAT(AirFinished, air_finished)
+HL_ENTVARS_FLOAT(PainFinished, pain_finished)
+HL_ENTVARS_FLOAT(RadsuitFinished, radsuit_finished)
+HL_ENTVARS_FLOAT(Fov, fov)
+HL_ENTVARS_FLOAT(FallVelocity, flFallVelocity)
+HL_ENTVARS_FLOAT(FUser1, fuser1)
+HL_ENTVARS_FLOAT(FUser2, fuser2)
+HL_ENTVARS_FLOAT(FUser3, fuser3)
+HL_ENTVARS_FLOAT(FUser4, fuser4)
+
+HL_ENTVARS_INT(DeadFlag, deadflag)
+HL_ENTVARS_INT(Effects, effects)
+HL_ENTVARS_INT(Skin, skin)
+HL_ENTVARS_INT(Body, body)
+HL_ENTVARS_INT(Sequence, sequence)
+HL_ENTVARS_INT(GaitSequence, gaitsequence)
+HL_ENTVARS_INT(Solid, solid)
+HL_ENTVARS_INT(MoveType, movetype)
+HL_ENTVARS_INT(Flags, flags)
+HL_ENTVARS_INT(SpawnFlags, spawnflags)
+HL_ENTVARS_INT(WaterLevel, waterlevel)
+HL_ENTVARS_INT(WaterType, watertype)
+HL_ENTVARS_INT(RenderMode, rendermode)
+HL_ENTVARS_INT(RenderFx, renderfx)
+HL_ENTVARS_INT(ModelIndex, modelindex)
+HL_ENTVARS_INT(ViewModel, viewmodel)
+HL_ENTVARS_INT(WeaponModel, weaponmodel)
+HL_ENTVARS_INT(Weapons, weapons)
+HL_ENTVARS_INT(Button, button)
+HL_ENTVARS_INT(OldButtons, oldbuttons)
+HL_ENTVARS_INT(Impulse, impulse)
+HL_ENTVARS_INT(ColorMap, colormap)
+HL_ENTVARS_INT(Team, team)
+HL_ENTVARS_INT(LightLevel, light_level)
+HL_ENTVARS_INT(FixAngle, fixangle)
+HL_ENTVARS_INT(PlayerClass, playerclass)
+HL_ENTVARS_INT(WeaponAnim, weaponanim)
+HL_ENTVARS_INT(PushMsec, pushmsec)
+HL_ENTVARS_INT(BInDuck, bInDuck)
+HL_ENTVARS_INT(FlTimeStepSound, flTimeStepSound)
+HL_ENTVARS_INT(FlSwimTime, flSwimTime)
+HL_ENTVARS_INT(FlDuckTime, flDuckTime)
+HL_ENTVARS_INT(IStepLeft, iStepLeft)
+HL_ENTVARS_INT(GameState, gamestate)
+HL_ENTVARS_INT(GroupInfo, groupinfo)
+HL_ENTVARS_INT(IUser1, iuser1)
+HL_ENTVARS_INT(IUser2, iuser2)
+HL_ENTVARS_INT(IUser3, iuser3)
+HL_ENTVARS_INT(IUser4, iuser4)
+
+HL_ENTVARS_EDICT(Owner, owner)
+HL_ENTVARS_EDICT(Enemy, enemy)
+HL_ENTVARS_EDICT(AimEnt, aiment)
+HL_ENTVARS_EDICT(GroundEntity, groundentity)
+HL_ENTVARS_EDICT(Chain, chain)
+HL_ENTVARS_EDICT(DmgInflictor, dmg_inflictor)
+HL_ENTVARS_EDICT_RO(PContainingEntity, pContainingEntity)
+HL_ENTVARS_EDICT(EUser1, euser1)
+HL_ENTVARS_EDICT(EUser2, euser2)
+HL_ENTVARS_EDICT(EUser3, euser3)
+HL_ENTVARS_EDICT(EUser4, euser4)
+
+HL_ENTVARS_BYTE_ARRAY(Controller, controller, 4)
+HL_ENTVARS_BYTE_ARRAY(Blending, blending, 2)
+
+HL_GLOBALVARS_FLOAT(Time, time)
+HL_GLOBALVARS_FLOAT(Frametime, frametime)
+HL_GLOBALVARS_FLOAT(ForceRetouch, force_retouch)
+HL_GLOBALVARS_STR(MapName, mapname)
+HL_GLOBALVARS_STR(StartSpot, startspot)
+HL_GLOBALVARS_FLOAT(Deathmatch, deathmatch)
+HL_GLOBALVARS_FLOAT(Coop, coop)
+HL_GLOBALVARS_FLOAT(Teamplay, teamplay)
+HL_GLOBALVARS_FLOAT(ServerFlags, serverflags)
+HL_GLOBALVARS_FLOAT(FoundSecrets, found_secrets)
+HL_GLOBALVARS_VEC(VForward, v_forward)
+HL_GLOBALVARS_VEC(VUp, v_up)
+HL_GLOBALVARS_VEC(VRight, v_right)
+HL_GLOBALVARS_FLOAT(TraceAllSolid, trace_allsolid)
+HL_GLOBALVARS_FLOAT(TraceStartSolid, trace_startsolid)
+HL_GLOBALVARS_FLOAT(TraceFraction, trace_fraction)
+HL_GLOBALVARS_VEC(TraceEndPos, trace_endpos)
+HL_GLOBALVARS_VEC(TracePlaneNormal, trace_plane_normal)
+HL_GLOBALVARS_FLOAT(TracePlaneDist, trace_plane_dist)
+HL_GLOBALVARS_EDICT(TraceEnt, trace_ent)
+HL_GLOBALVARS_FLOAT(TraceInOpen, trace_inopen)
+HL_GLOBALVARS_FLOAT(TraceInWater, trace_inwater)
+HL_GLOBALVARS_INT(TraceHitGroup, trace_hitgroup)
+HL_GLOBALVARS_INT(TraceFlags, trace_flags)
+HL_GLOBALVARS_INT(MsgEntity, msg_entity)
+HL_GLOBALVARS_INT(CdAudioTrack, cdAudioTrack)
+HL_GLOBALVARS_INT(MaxClients, maxClients)
+HL_GLOBALVARS_INT(MaxEntities, maxEntities)
+HL_GLOBALVARS_VEC(VecLandmarkOffset, vecLandmarkOffset)
+
+#undef HL_ENTVARS_STR
+#undef HL_ENTVARS_VEC
+#undef HL_ENTVARS_FLOAT
+#undef HL_ENTVARS_INT
+#undef HL_ENTVARS_EDICT
+#undef HL_ENTVARS_EDICT_RO
+#undef HL_ENTVARS_BYTE_ARRAY
+#undef HL_GLOBALVARS_FLOAT
+#undef HL_GLOBALVARS_INT
+#undef HL_GLOBALVARS_VEC
+#undef HL_GLOBALVARS_STR
+#undef HL_GLOBALVARS_EDICT

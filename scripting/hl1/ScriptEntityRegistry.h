@@ -2,11 +2,14 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include <angelscript.h>
 
 #include "scripting/hl1/EntityHandle.h"
+#include "scripting/hl1/IGoldSrcHost.h"
 
 namespace hl::scripting {
 
@@ -19,6 +22,21 @@ struct KeyValuePropertySpec {
     bool hasRange = false;
     double minVal = 0.0;
     double maxVal = 0.0;
+};
+
+struct SaveFieldSpec {
+    std::string name;
+    int propIndex = -1;
+    int typeId = 0;
+};
+
+using SavedFieldValue = std::variant<int, float, bool, std::string, Vec3Value>;
+using EntityFieldSnapshot = std::unordered_map<std::string, SavedFieldValue>;
+
+struct TypeSaveFieldsEntry {
+    std::uint64_t moduleId = 0;
+    asITypeInfo* typeInfo = nullptr;
+    std::vector<SaveFieldSpec> fields;
 };
 
 struct EntityClassEntry {
@@ -34,6 +52,7 @@ struct PendingEntityClasses {
     std::uint64_t moduleId = 0;
     std::uint64_t replaceModuleId = 0;
     std::vector<EntityClassEntry> entries;
+    std::vector<TypeSaveFieldsEntry> saveFields;
 
     void Clear() noexcept;
 };
@@ -85,6 +104,11 @@ public:
     std::size_t GetClassCount() const noexcept;
     std::size_t GetInstanceCount() const noexcept;
 
+    bool RegisterSaveFields(std::uint64_t moduleId, bool isLoading, asITypeInfo* typeInfo,
+                            std::vector<SaveFieldSpec> fields, std::string& outError);
+    EntityFieldSnapshot CaptureSaveFields(asIScriptEngine& engine, asIScriptObject& obj) const;
+    std::size_t RestoreSaveFields(asIScriptEngine& engine, asIScriptObject& obj, const EntityFieldSnapshot& snap) const;
+
     static bool InjectEdictHandle(asIScriptEngine& engine, asIScriptObject* obj, EntityHandle handle) noexcept;
 
 private:
@@ -106,6 +130,7 @@ private:
 
     static constexpr std::size_t kInvalidInstanceIdx = static_cast<std::size_t>(-1);
     std::vector<EntityClassEntry> m_classes;
+    std::vector<TypeSaveFieldsEntry> m_saveFields;
     std::vector<PendingEntityClasses> m_staging;
     std::vector<ScriptEntityInstance> m_instances;
     std::vector<std::size_t> m_edictToInstance;

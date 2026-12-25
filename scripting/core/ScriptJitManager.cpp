@@ -254,38 +254,28 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         ev.is_loading_ptr_offset = entVarsLayout->isLoadingPtrOffset;
         ev.refcount_offset = entVarsLayout->refCountOffset;
         ev.inline_refcount = options.inlineEntVarsRefcount;
-        ev.fields = {
-            {"get_health", FK::FloatGet, entVarsLayout->fieldHealth},
-            {"set_health", FK::FloatSet, entVarsLayout->fieldHealth},
-            {"get_max_health", FK::FloatGet, entVarsLayout->fieldMaxHealth},
-            {"set_max_health", FK::FloatSet, entVarsLayout->fieldMaxHealth},
-            {"get_yaw_speed", FK::FloatGet, entVarsLayout->fieldYawSpeed},
-            {"set_yaw_speed", FK::FloatSet, entVarsLayout->fieldYawSpeed},
-            {"get_nextthink", FK::FloatGet, entVarsLayout->fieldNextThink},
-            {"set_nextthink", FK::FloatSet, entVarsLayout->fieldNextThink},
-            {"get_deadflag", FK::IntGet, entVarsLayout->fieldDeadFlag},
-            {"set_deadflag", FK::IntSet, entVarsLayout->fieldDeadFlag},
-            {"get_flags", FK::IntGet, entVarsLayout->fieldFlags},
-            {"set_flags", FK::IntSet, entVarsLayout->fieldFlags},
-            {"get_body", FK::IntGet, entVarsLayout->fieldBody},
-            {"set_body", FK::IntSet, entVarsLayout->fieldBody},
-            {"get_effects", FK::IntGet, entVarsLayout->fieldEffects},
-            {"set_effects", FK::IntSet, entVarsLayout->fieldEffects},
-            {"get_weapons", FK::IntGet, entVarsLayout->fieldWeapons},
-            {"set_weapons", FK::IntSet, entVarsLayout->fieldWeapons},
-            {"get_spawnflags", FK::IntGet, entVarsLayout->fieldSpawnFlags},
-            {"set_spawnflags", FK::IntSet, entVarsLayout->fieldSpawnFlags},
-            {"get_origin", FK::VecGet, entVarsLayout->fieldOrigin},
-            {"set_origin", FK::VecSet, entVarsLayout->fieldOrigin},
-            {"get_angles", FK::VecGet, entVarsLayout->fieldAngles},
-            {"set_angles", FK::VecSet, entVarsLayout->fieldAngles},
-            {"get_v_angle", FK::VecGet, entVarsLayout->fieldVAngle},
-            {"set_v_angle", FK::VecSet, entVarsLayout->fieldVAngle},
-            {"get_velocity", FK::VecGet, entVarsLayout->fieldVelocity},
-            {"set_velocity", FK::VecSet, entVarsLayout->fieldVelocity},
-            {"get_punchangle", FK::VecGet, entVarsLayout->fieldPunchAngle},
-            {"set_punchangle", FK::VecSet, entVarsLayout->fieldPunchAngle},
-        };
+        ev.fields.clear();
+        ev.fields.reserve(entVarsLayout->fields.size() * 2);
+        for (const auto& f : entVarsLayout->fields) {
+            if (f.name == nullptr) {
+                continue;
+            }
+            const std::string base(f.name);
+            switch (f.kind) {
+            case EntVarsIntrinsicKind::Float:
+                ev.fields.push_back({"get_" + base, FK::FloatGet, f.rawOffset});
+                ev.fields.push_back({"set_" + base, FK::FloatSet, f.rawOffset});
+                break;
+            case EntVarsIntrinsicKind::Int:
+                ev.fields.push_back({"get_" + base, FK::IntGet, f.rawOffset});
+                ev.fields.push_back({"set_" + base, FK::IntSet, f.rawOffset});
+                break;
+            case EntVarsIntrinsicKind::Vec:
+                ev.fields.push_back({"get_" + base, FK::VecGet, f.rawOffset});
+                ev.fields.push_back({"set_" + base, FK::VecSet, f.rawOffset});
+                break;
+            }
+        }
     }
     cfg.experimental_register_locals = options.registerLocals;
     cfg.experimental_direct_native_call = options.directNativeCall;
