@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import locale
 import os
 import platform
@@ -102,6 +103,54 @@ def compile_c_aot(
         raise RuntimeError(f"AOT compile failed for {c_path} (exit {proc.returncode})")
 
 
+def _is_confined_regular_file(candidate: Path, root: Path) -> bool:
+    try:
+        if candidate.is_symlink():
+            return False
+        canon_root = root.resolve(strict=True)
+        canon_cand = candidate.resolve(strict=True)
+        canon_cand.relative_to(canon_root)
+        return canon_cand.is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def collect_client_scripts(game_dir: Path, extras: list[str]) -> list[tuple[Path, str]]:
+    client_dir = game_dir / "scripts" / "client"
+    items: list[tuple[Path, str]] = []
+    pj = client_dir / "plugins.json"
+    if pj.is_file():
+        data = json.loads(pj.read_text(encoding="utf-8", errors="ignore"))
+        plugins = data.get("plugins", [])
+        if not isinstance(plugins, list):
+            raise ValueError(f"'plugins' must be a list in {pj}")
+        for rel in plugins:
+            if not isinstance(rel, str) or not rel:
+                continue
+            rp = Path(rel)
+            if rp.is_absolute() or ".." in rp.parts:
+                raise ValueError(f"Disallowed client plugin path in {pj}: {rel}")
+            sp = client_dir / rp
+            if not _is_confined_regular_file(sp, client_dir):
+                raise ValueError(f"Client plugin path escaped {client_dir}: {rel}")
+            items.append((sp, sp.stem))
+    maps_dir = client_dir / "maps"
+    if maps_dir.is_dir():
+        for mp in sorted(maps_dir.glob("*.as")):
+            if not _is_confined_regular_file(mp, client_dir):
+                raise ValueError(f"Client map script escaped {client_dir}: {mp}")
+            items.append((mp, f"map_{mp.stem}"))
+    for rel in extras:
+        rp = Path(rel)
+        if rp.is_absolute() or ".." in rp.parts:
+            raise ValueError(f"Disallowed --extra client script path: {rel}")
+        sp = client_dir / rp
+        if not _is_confined_regular_file(sp, client_dir):
+            raise ValueError(f"Client extra script escaped {client_dir}: {rel}")
+        items.append((sp, sp.stem))
+    return items
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Compile and verify all enabled mod scripts to x86 AOT modules")
     parser.add_argument("--game-dir", required=True)
@@ -112,6 +161,7 @@ def main() -> int:
     parser.add_argument("--mode", type=int, default=1, choices=(1, 2))
     parser.add_argument("--extra", action="append", default=[])
     parser.add_argument("--cc", default="")
+    parser.add_argument("--client", action="store_true")
     parser.add_argument("--keep-temp", action="store_true")
     args = parser.parse_args()
 
@@ -119,7 +169,8 @@ def main() -> int:
     game_dir = Path(args.game_dir).resolve()
     build_dir = Path(args.build_dir).resolve()
     gen_dir = Path(args.gen_dir).resolve() if args.gen_dir else (build_dir / "generated" / "scripts")
-    out_dir = Path(args.out_dir).resolve() if args.out_dir else (game_dir / "scripts" / "aot")
+    default_out = (game_dir / "scripts" / "client" / "aot") if args.client else (game_dir / "scripts" / "aot")
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else default_out
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.aot_compiler:
@@ -133,36 +184,36 @@ def main() -> int:
         return 1
 
     compiler = args.cc or (shutil.which("gcc-13") or "gcc")
-    scripts_rel = parse_plugins_cfg(game_dir / "scripts" / "plugins.cfg") + args.extra
-    if not scripts_rel:
+    if args.client:
+        entries = collect_client_scripts(game_dir, args.extra)
+    else:
+        entries = [(game_dir / "scripts" / rel, (game_dir / "scripts" / rel).stem) for rel in (parse_plugins_cfg(game_dir / "scripts" / "plugins.cfg") + args.extra)]
+    if not entries:
         print("[build_mod_aot] No enabled scripts found")
         return 0
 
     ext = ".aot.dll" if is_windows else ".aot.so"
-    seen_stems: dict[str, str] = {}
-    for rel in scripts_rel:
-        script_path = game_dir / "scripts" / rel
+    seen_stems: dict[str, Path] = {}
+    for script_path, stem in entries:
         if not script_path.is_file():
             print(f"[build_mod_aot] Missing script: {script_path}", file=sys.stderr)
             return 1
-        stem = script_path.stem
         if stem in seen_stems:
             print(
-                f"[build_mod_aot] Duplicate output stem '{stem}' for {rel} and {seen_stems[stem]}",
+                f"[build_mod_aot] Duplicate output stem '{stem}' for {script_path} and {seen_stems[stem]}",
                 file=sys.stderr,
             )
             return 1
-        seen_stems[stem] = rel
+        seen_stems[stem] = script_path
 
-    for rel in scripts_rel:
-        script_path = game_dir / "scripts" / rel
-        stem = script_path.stem
+    mode_flags = ["--client"] if args.client else ["--gen-dir", str(gen_dir)]
+    for script_path, stem in entries:
         out_base = out_dir / stem
         c_path = Path(f"{out_base}.c")
         obj_path = Path(f"{out_base}.obj")
         out_bin = Path(f"{out_base}{ext}")
         verified = False
-        print(f"[build_mod_aot] Exporting {rel} -> {out_bin} (mode={args.mode})")
+        print(f"[build_mod_aot] Exporting {script_path.name} -> {out_bin} (mode={args.mode}{' client' if args.client else ''})")
         try:
             exp = subprocess.run(
                 [
@@ -175,8 +226,7 @@ def main() -> int:
                     str(args.mode),
                     "--game-dir",
                     str(game_dir),
-                    "--gen-dir",
-                    str(gen_dir),
+                    *mode_flags,
                 ],
                 check=False,
             )
@@ -194,8 +244,7 @@ def main() -> int:
                     str(args.mode),
                     "--game-dir",
                     str(game_dir),
-                    "--gen-dir",
-                    str(gen_dir),
+                    *mode_flags,
                 ],
                 check=False,
             )
@@ -203,15 +252,19 @@ def main() -> int:
                 return ver.returncode
             verified = True
         finally:
-            if not verified and out_bin.is_file():
-                out_bin.unlink(missing_ok=True)
+            if not verified:
+                if out_bin.is_file():
+                    out_bin.unlink(missing_ok=True)
+                ext_path = Path(f"{out_base}.externs")
+                if ext_path.is_file():
+                    ext_path.unlink(missing_ok=True)
             if not args.keep_temp:
                 for suffix in (".c", ".obj", ".exp", ".lib", ".aot.exp", ".aot.lib"):
                     tmp = Path(f"{out_base}{suffix}")
                     if tmp.is_file():
                         tmp.unlink(missing_ok=True)
 
-    print(f"[build_mod_aot] PASS built and verified {len(scripts_rel)} AOT module(s) in {out_dir}")
+    print(f"[build_mod_aot] PASS built and verified {len(entries)} AOT module(s) in {out_dir}")
     return 0
 
 

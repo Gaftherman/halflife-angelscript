@@ -6,6 +6,7 @@
 #include <new>
 #include <type_traits>
 
+#include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/ScriptRuntime.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
@@ -13,7 +14,6 @@ namespace hl::scripting {
 
 namespace {
 
-static_assert(std::is_trivially_copyable_v<Vec3Value>, "Vec3Value must be trivially copyable");
 static_assert(std::is_trivially_copyable_v<EntityHandle>, "EntityHandle must be trivially copyable");
 
 int CheckRc(int rc, const char* context, std::string& outError) {
@@ -21,59 +21,6 @@ int CheckRc(int rc, const char* context, std::string& outError) {
         outError = std::string(context) + " failed with code " + std::to_string(rc);
     }
     return rc;
-}
-
-void ConstructVecDefault(Vec3Value* self) {
-    new (self) Vec3Value{};
-}
-
-void ConstructVecXYZ(float x, float y, float z, Vec3Value* self) {
-    new (self) Vec3Value{x, y, z};
-}
-
-Vec3Value VecAdd(const Vec3Value* a, const Vec3Value& b) {
-    return Vec3Value{a->x + b.x, a->y + b.y, a->z + b.z};
-}
-
-Vec3Value VecSub(const Vec3Value* a, const Vec3Value& b) {
-    return Vec3Value{a->x - b.x, a->y - b.y, a->z - b.z};
-}
-
-Vec3Value VecMul(const Vec3Value* a, float s) {
-    return Vec3Value{a->x * s, a->y * s, a->z * s};
-}
-
-Vec3Value VecMulR(const Vec3Value* a, float s) {
-    return Vec3Value{a->x * s, a->y * s, a->z * s};
-}
-
-Vec3Value VecNeg(const Vec3Value* a) {
-    return Vec3Value{-a->x, -a->y, -a->z};
-}
-
-bool VecEquals(const Vec3Value* a, const Vec3Value& b) {
-    return a->x == b.x && a->y == b.y && a->z == b.z;
-}
-
-float VecLength(const Vec3Value* a) {
-    return std::sqrt(a->x * a->x + a->y * a->y + a->z * a->z);
-}
-
-float VecLength2D(const Vec3Value* a) {
-    return std::sqrt(a->x * a->x + a->y * a->y);
-}
-
-float VecDot(const Vec3Value* a, const Vec3Value& b) {
-    return a->x * b.x + a->y * b.y + a->z * b.z;
-}
-
-Vec3Value VecNormalize(const Vec3Value* a) {
-    const float len = VecLength(a);
-    if (len <= 0.0f) {
-        return Vec3Value{};
-    }
-    const float inv = 1.0f / len;
-    return Vec3Value{a->x * inv, a->y * inv, a->z * inv};
 }
 
 void ConstructEHandleDefault(void* self) {
@@ -549,78 +496,7 @@ Vec3Value ScriptGlobalVars::GetVUp() const noexcept {
 }
 
 int RegisterGoldSrcTypes(asIScriptEngine& engine, ScriptRuntime& runtime, std::string& outError) {
-    int rc = CheckRc(engine.RegisterObjectType("Vector", sizeof(Vec3Value),
-                                               asOBJ_VALUE | asOBJ_POD | asOBJ_APP_CLASS | asOBJ_APP_CLASS_ALLFLOATS),
-                     "type Vector", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("Vector", asBEHAVE_CONSTRUCT, "void f()",
-                                                asFUNCTION(ConstructVecDefault), asCALL_CDECL_OBJLAST),
-                 "Vector()", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectBehaviour("Vector", asBEHAVE_CONSTRUCT, "void f(float x, float y, float z)",
-                                                asFUNCTION(ConstructVecXYZ), asCALL_CDECL_OBJLAST),
-                 "Vector(x,y,z)", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectProperty("Vector", "float x", asOFFSET(Vec3Value, x)), "Vector::x", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectProperty("Vector", "float y", asOFFSET(Vec3Value, y)), "Vector::y", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectProperty("Vector", "float z", asOFFSET(Vec3Value, z)), "Vector::z", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("Vector", "Vector opAdd(const Vector &in) const", asFUNCTION(VecAdd),
-                                             asCALL_CDECL_OBJFIRST),
-                 "Vector::opAdd", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("Vector", "Vector opSub(const Vector &in) const", asFUNCTION(VecSub),
-                                             asCALL_CDECL_OBJFIRST),
-                 "Vector::opSub", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(
-        engine.RegisterObjectMethod("Vector", "Vector opMul(float) const", asFUNCTION(VecMul), asCALL_CDECL_OBJFIRST),
-        "Vector::opMul", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("Vector", "Vector opMul_r(float) const", asFUNCTION(VecMulR),
-                                             asCALL_CDECL_OBJFIRST),
-                 "Vector::opMul_r", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(
-        engine.RegisterObjectMethod("Vector", "Vector opNeg() const", asFUNCTION(VecNeg), asCALL_CDECL_OBJFIRST),
-        "Vector::opNeg", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("Vector", "bool opEquals(const Vector &in) const", asFUNCTION(VecEquals),
-                                             asCALL_CDECL_OBJFIRST),
-                 "Vector::opEquals", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(
-        engine.RegisterObjectMethod("Vector", "float Length() const", asFUNCTION(VecLength), asCALL_CDECL_OBJFIRST),
-        "Vector::Length", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(
-        engine.RegisterObjectMethod("Vector", "float Length2D() const", asFUNCTION(VecLength2D), asCALL_CDECL_OBJFIRST),
-        "Vector::Length2D", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("Vector", "float DotProduct(const Vector &in) const", asFUNCTION(VecDot),
-                                             asCALL_CDECL_OBJFIRST),
-                 "Vector::DotProduct", outError);
-    if (rc < 0)
-        return rc;
-    rc = CheckRc(engine.RegisterObjectMethod("Vector", "Vector Normalize() const", asFUNCTION(VecNormalize),
-                                             asCALL_CDECL_OBJFIRST),
-                 "Vector::Normalize", outError);
+    int rc = RegisterVectorType(engine, outError);
     if (rc < 0)
         return rc;
 

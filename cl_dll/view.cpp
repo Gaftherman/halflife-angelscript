@@ -20,6 +20,9 @@
 #include "shake.h"
 #include "hltv.h"
 #include "Exports.h"
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "client_script_bridge.h"
+#endif
 
 
 #ifndef M_PI
@@ -1652,6 +1655,9 @@ void CL_DLLEXPORT V_CalcRefdef( struct ref_params_s *pparams )
 	{
 		V_CalcNormalRefdef ( pparams );
 	}
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_CalcRefdef( pparams );
+#endif
 
 /*
 // Example of how to overlay the whole screen with red at 50 % alpha

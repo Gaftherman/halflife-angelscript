@@ -14,6 +14,9 @@
 #include "pm_shared.h"
 #include "bench.h"
 #include "Exports.h"
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "client_script_bridge.h"
+#endif
 
 #include "particleman.h"
 extern IParticleMan *g_pParticleMan;
@@ -61,6 +64,10 @@ int CL_DLLEXPORT HUD_AddEntity( int type, struct cl_entity_s *ent, const char *m
 
 	}
 
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	if ( !HL_ClientScript_AddEntity( type, ent, modelname ) )
+		return 0;
+#endif
 	return 1;
 }
 

@@ -282,8 +282,9 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
             return false;
         }
         if (pm.entityClassname.has_value() || pm.factoryFunc.has_value() || pm.keyValue.has_value() ||
-            pm.range.has_value() || pm.save || pm.saveField || pm.priority.has_value()) {
-            outError = std::string("Misplaced class/property metadata on free function '") + fn->GetName() + "'";
+            pm.range.has_value() || pm.save || pm.saveField || pm.priority.has_value() ||
+            pm.replaceHudElement.has_value() || pm.hookMessage.has_value() || pm.hookEvent.has_value()) {
+            outError = std::string("Misplaced class/property/client metadata on free function '") + fn->GetName() + "'";
             return false;
         }
         if (pm.hookName.has_value()) {
@@ -331,6 +332,11 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
         if (typeMeta.saveField) {
             outError =
                 std::string("[SaveField] is only allowed on class properties, not class '") + ti->GetName() + "'";
+            return false;
+        }
+        if (typeMeta.replaceHudElement.has_value() || typeMeta.hookMessage.has_value() ||
+            typeMeta.hookEvent.has_value()) {
+            outError = std::string("Client-only metadata is not allowed on server class '") + ti->GetName() + "'";
             return false;
         }
 

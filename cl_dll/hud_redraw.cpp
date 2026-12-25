@@ -21,6 +21,9 @@
 #include "bench.h"
 
 #include "vgui_TeamFortressViewport.h"
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "client_script_bridge.h"
+#endif
 
 #define MAX_LOGO_FRAMES 56
 
@@ -50,7 +53,12 @@ void CHud::Think(void)
 	while (pList)
 	{
 		if (pList->p->m_iFlags & HUD_ACTIVE)
+		{
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+			if (!HL_ClientScript_IsHudElementReplaced(pList->p))
+#endif
 			pList->p->Think();
+		}
 		pList = pList->pNext;
 	}
 
@@ -90,6 +98,9 @@ void CHud::Think(void)
 	}
 
 	Bench_CheckStart();
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_HudThink();
+#endif
 }
 
 // Redraw
@@ -154,12 +165,22 @@ int CHud :: Redraw( float flTime, int intermission )
 				if ( !intermission )
 				{
 					if ( (pList->p->m_iFlags & HUD_ACTIVE) && !(m_iHideHUDDisplay & HIDEHUD_ALL) )
+					{
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+						if (!HL_ClientScript_IsHudElementReplaced(pList->p))
+#endif
 						pList->p->Draw(flTime);
+					}
 				}
 				else
 				{  // it's an intermission,  so only draw hud elements that are set to draw during intermissions
 					if ( pList->p->m_iFlags & HUD_INTERMISSION )
+					{
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+						if (!HL_ClientScript_IsHudElementReplaced(pList->p))
+#endif
 						pList->p->Draw( flTime );
+					}
 				}
 			}
 			else

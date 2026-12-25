@@ -371,6 +371,10 @@ Return 1 to allow engine to process the key, otherwise, act on it as needed
 int CL_DLLEXPORT HUD_Key_Event( int down, int keynum, const char *pszCurrentBinding )
 {
 //	RecClKeyEvent(down, keynum, pszCurrentBinding);
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	if ( !HL_ClientScript_KeyEvent( down, keynum, pszCurrentBinding ) )
+		return 0;
+#endif
 
 	if (gViewPort)
 		return gViewPort->KeyInput(down, keynum, pszCurrentBinding);
@@ -767,6 +771,9 @@ void CL_DLLEXPORT CL_CreateMove ( float frametime, struct usercmd_s *cmd, int ac
 	}
 
 	Bench_SetViewAngles( 1, (float *)&cmd->viewangles, frametime, cmd );
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_CreateMove( frametime, cmd, active );
+#endif
 }
 
 /*

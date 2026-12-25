@@ -269,6 +269,9 @@ void CL_DLLEXPORT HUD_Reset( void )
 //	RecClHudReset();
 
 	gHUD.VidInit();
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+	HL_ClientScript_Reset();
+#endif
 }
 
 /*

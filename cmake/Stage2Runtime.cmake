@@ -2,6 +2,7 @@ set(HL_RUNTIME_SOURCES
   "${CMAKE_SOURCE_DIR}/scripting/core/HookTable.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/core/ScriptContextPool.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/core/ScriptJitManager.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/core/ScriptMathBindings.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/core/ScriptMetadata.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/core/ScriptModuleManager.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/EntityFactoryHook.cpp"

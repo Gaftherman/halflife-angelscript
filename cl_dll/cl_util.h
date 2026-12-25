@@ -28,7 +28,12 @@
 #include <string.h> // for strncpy()
 
 // Macros to hook function calls into the HUD object
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "client_script_bridge.h"
+#define HOOK_MESSAGE(x) HL_ClientScript_RegisterStockUserMsg(#x, __MsgFunc_##x)
+#else
 #define HOOK_MESSAGE(x) gEngfuncs.pfnHookUserMsg(#x, __MsgFunc_##x );
+#endif
 
 #define DECLARE_MESSAGE(y, x) int __MsgFunc_##x(const char *pszName, int iSize, void *pbuf) \
 							{ \

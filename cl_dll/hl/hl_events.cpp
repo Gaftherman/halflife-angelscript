@@ -15,6 +15,12 @@
 #include "../hud.h"
 #include "../cl_util.h"
 #include "event_api.h"
+#ifdef HL_ENABLE_CLIENT_SCRIPTING
+#include "../client_script_bridge.h"
+#define HL_HOOK_EVENT(name, fn) HL_ClientScript_RegisterStockEvent(name, fn)
+#else
+#define HL_HOOK_EVENT(name, fn) gEngfuncs.pfnHookEvent(name, fn)
+#endif
 
 extern "C"
 {
@@ -58,23 +64,23 @@ That was what we were going to do, but we ran out of time...oh well.
 */
 void Game_HookEvents( void )
 {
-	gEngfuncs.pfnHookEvent( "events/glock1.sc",					EV_FireGlock1 );
-	gEngfuncs.pfnHookEvent( "events/glock2.sc",					EV_FireGlock2 );
-	gEngfuncs.pfnHookEvent( "events/shotgun1.sc",				EV_FireShotGunSingle );
-	gEngfuncs.pfnHookEvent( "events/shotgun2.sc",				EV_FireShotGunDouble );
-	gEngfuncs.pfnHookEvent( "events/mp5.sc",					EV_FireMP5 );
-	gEngfuncs.pfnHookEvent( "events/mp52.sc",					EV_FireMP52 );
-	gEngfuncs.pfnHookEvent( "events/python.sc",					EV_FirePython );
-	gEngfuncs.pfnHookEvent( "events/gauss.sc",					EV_FireGauss );
-	gEngfuncs.pfnHookEvent( "events/gaussspin.sc",				EV_SpinGauss );
-	gEngfuncs.pfnHookEvent( "events/train.sc",					EV_TrainPitchAdjust );
-	gEngfuncs.pfnHookEvent( "events/crowbar.sc",				EV_Crowbar );
-	gEngfuncs.pfnHookEvent( "events/crossbow1.sc",				EV_FireCrossbow );
-	gEngfuncs.pfnHookEvent( "events/crossbow2.sc",				EV_FireCrossbow2 );
-	gEngfuncs.pfnHookEvent( "events/rpg.sc",					EV_FireRpg );
-	gEngfuncs.pfnHookEvent( "events/egon_fire.sc",				EV_EgonFire );
-	gEngfuncs.pfnHookEvent( "events/egon_stop.sc",				EV_EgonStop );
-	gEngfuncs.pfnHookEvent( "events/firehornet.sc",				EV_HornetGunFire );
-	gEngfuncs.pfnHookEvent( "events/tripfire.sc",				EV_TripmineFire );
-	gEngfuncs.pfnHookEvent( "events/snarkfire.sc",				EV_SnarkFire );
+	HL_HOOK_EVENT( "events/glock1.sc",					EV_FireGlock1 );
+	HL_HOOK_EVENT( "events/glock2.sc",					EV_FireGlock2 );
+	HL_HOOK_EVENT( "events/shotgun1.sc",				EV_FireShotGunSingle );
+	HL_HOOK_EVENT( "events/shotgun2.sc",				EV_FireShotGunDouble );
+	HL_HOOK_EVENT( "events/mp5.sc",					EV_FireMP5 );
+	HL_HOOK_EVENT( "events/mp52.sc",					EV_FireMP52 );
+	HL_HOOK_EVENT( "events/python.sc",					EV_FirePython );
+	HL_HOOK_EVENT( "events/gauss.sc",					EV_FireGauss );
+	HL_HOOK_EVENT( "events/gaussspin.sc",				EV_SpinGauss );
+	HL_HOOK_EVENT( "events/train.sc",					EV_TrainPitchAdjust );
+	HL_HOOK_EVENT( "events/crowbar.sc",				EV_Crowbar );
+	HL_HOOK_EVENT( "events/crossbow1.sc",				EV_FireCrossbow );
+	HL_HOOK_EVENT( "events/crossbow2.sc",				EV_FireCrossbow2 );
+	HL_HOOK_EVENT( "events/rpg.sc",					EV_FireRpg );
+	HL_HOOK_EVENT( "events/egon_fire.sc",				EV_EgonFire );
+	HL_HOOK_EVENT( "events/egon_stop.sc",				EV_EgonStop );
+	HL_HOOK_EVENT( "events/firehornet.sc",				EV_HornetGunFire );
+	HL_HOOK_EVENT( "events/tripfire.sc",				EV_TripmineFire );
+	HL_HOOK_EVENT( "events/snarkfire.sc",				EV_SnarkFire );
 }

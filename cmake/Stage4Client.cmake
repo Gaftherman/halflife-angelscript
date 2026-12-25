@@ -334,6 +334,10 @@ if(HL_BUILD_CLIENT)
     target_compile_definitions(hl_client PRIVATE HL_ENABLE_CLIENT_SCRIPTING=1)
     target_link_libraries(hl_client PRIVATE hl_client_script_bridge)
   endif()
+  if(TARGET hl_as_aot_compiler)
+    target_link_libraries(hl_as_aot_compiler PRIVATE hl_client_script_runtime)
+    target_compile_definitions(hl_as_aot_compiler PRIVATE HL_ENABLE_CLIENT_AOT=1)
+  endif()
 endif()
 
 if(HL_BUILD_STAGE4_TESTS)
@@ -368,6 +372,41 @@ if(HL_BUILD_STAGE4_TESTS)
   )
   if(HL_SCRIPT_SANITIZERS)
     set_tests_properties(client_runtime_tests PROPERTIES
+      ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
+    )
+  endif()
+
+  add_executable(stage11_client_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage11ClientTests.cpp")
+  target_compile_features(stage11_client_tests PRIVATE cxx_std_20)
+  target_link_libraries(stage11_client_tests PRIVATE hl_client_script_runtime)
+  set_target_properties(stage11_client_tests PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage11_client_tests PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage11_client_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage11_client_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(
+    NAME stage11_client_tests
+    COMMAND stage11_client_tests "${CMAKE_SOURCE_DIR}/mod/half-life-angelscript/scripts/client"
+  )
+  if(HL_SCRIPT_SANITIZERS)
+    set_tests_properties(stage11_client_tests PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

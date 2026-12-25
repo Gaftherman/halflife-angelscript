@@ -22,6 +22,9 @@ struct ParsedMetadata {
     std::optional<RangeMeta> range;
     std::optional<std::string> hookName;
     std::optional<std::string> commandName;
+    std::optional<std::string> replaceHudElement;
+    std::optional<std::string> hookMessage;
+    std::optional<std::string> hookEvent;
     bool serverOnly = false;
     bool clientAllowed = false;
     bool save = false;
@@ -29,8 +32,8 @@ struct ParsedMetadata {
 
     bool Empty() const noexcept {
         return !name && !overrideTarget && !priority && !entityClassname && replaceEntityClassnames.empty() &&
-               !factoryFunc && !keyValue && !range && !hookName && !commandName && !serverOnly && !clientAllowed &&
-               !save && !saveField;
+               !factoryFunc && !keyValue && !range && !hookName && !commandName && !replaceHudElement && !hookMessage &&
+               !hookEvent && !serverOnly && !clientAllowed && !save && !saveField;
     }
 };
 

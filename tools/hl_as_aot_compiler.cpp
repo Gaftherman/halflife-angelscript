@@ -11,6 +11,10 @@
 #include "scripting/hl1/ScriptBindings.h"
 #include "scripting/hl1/ScriptEntVars.h"
 #include "scripting/hl1/ScriptRuntime.h"
+#ifdef HL_ENABLE_CLIENT_AOT
+#include "scripting/client/ClientScriptRuntime.h"
+#include "scripting/client/IClientHost.h"
+#endif
 
 namespace hl_aot_layout {
 typedef unsigned char byte;
@@ -147,15 +151,22 @@ static bool IsAotIncludeUnderRoot(const std::filesystem::path& candidate, const 
     return cIt != canonCand.end();
 }
 
+struct AotIncludeConfig {
+    std::string rootDir;
+    bool allowServerGenerated = true;
+};
+
 static int AotIncludeCallback(const char* include, const char* from, CScriptBuilder* builder, void* userParam) {
     if (include == nullptr || builder == nullptr) {
         return asINVALID_ARG;
     }
+    const auto* cfg = static_cast<const AotIncludeConfig*>(userParam);
     const std::string inc(include);
     if (inc.empty() || inc.find('\0') != std::string::npos || inc.find(':') != std::string::npos) {
         return asERROR;
     }
-    if (inc == "hl_generated_base.as" || inc == "hl_generated_extern.as") {
+    if ((cfg == nullptr || cfg->allowServerGenerated) &&
+        (inc == "hl_generated_base.as" || inc == "hl_generated_extern.as")) {
         return asSUCCESS;
     }
     const std::filesystem::path rel(inc);
@@ -167,20 +178,26 @@ static int AotIncludeCallback(const char* include, const char* from, CScriptBuil
             return asERROR;
         }
     }
-    const auto* genDir = static_cast<const std::string*>(userParam);
     std::error_code ec;
     std::filesystem::path resolved;
+    const bool hasRoot = cfg != nullptr && !cfg->rootDir.empty();
+    const std::filesystem::path rootPath = hasRoot ? std::filesystem::path(cfg->rootDir) : std::filesystem::path();
     if (from != nullptr && *from != '\0') {
         const auto fromDir = std::filesystem::path(from).parent_path();
-        const auto cand = fromDir / rel;
-        if (IsAotIncludeUnderRoot(cand, fromDir) && std::filesystem::is_regular_file(cand, ec)) {
-            resolved = cand;
+        const bool fromAllowed =
+            !hasRoot || cfg->allowServerGenerated || fromDir == rootPath || IsAotIncludeUnderRoot(fromDir, rootPath);
+        if (fromAllowed) {
+            const auto cand = fromDir / rel;
+            if (IsAotIncludeUnderRoot(cand, fromDir) && !std::filesystem::is_symlink(cand, ec) &&
+                std::filesystem::is_regular_file(cand, ec)) {
+                resolved = cand;
+            }
         }
     }
-    if (resolved.empty() && genDir != nullptr && !genDir->empty()) {
-        const std::filesystem::path gRoot(*genDir);
-        const auto cand = gRoot / rel;
-        if (IsAotIncludeUnderRoot(cand, gRoot) && std::filesystem::is_regular_file(cand, ec)) {
+    if (resolved.empty() && hasRoot) {
+        const auto cand = rootPath / rel;
+        if (IsAotIncludeUnderRoot(cand, rootPath) && !std::filesystem::is_symlink(cand, ec) &&
+            std::filesystem::is_regular_file(cand, ec)) {
             resolved = cand;
         }
     }
@@ -189,6 +206,192 @@ static int AotIncludeCallback(const char* include, const char* from, CScriptBuil
     }
     return builder->AddSectionFromFile(resolved.string().c_str());
 }
+
+#ifdef HL_ENABLE_CLIENT_AOT
+class ClientExportHost final : public hl::scripting::client::IClientHost {
+public:
+    ClientExportHost(std::string gameDir, int jitMode) : m_gameDir(std::move(gameDir)), m_jitMode(jitMode) {}
+
+    void LogInfo(const std::string& msg) noexcept override {
+        try {
+            std::cout << msg << "\n";
+        } catch (...) {
+        }
+    }
+    void LogWarning(const std::string& msg) noexcept override {
+        try {
+            std::cerr << msg << "\n";
+        } catch (...) {
+        }
+    }
+    void LogError(const std::string& msg) noexcept override {
+        try {
+            std::cerr << msg << "\n";
+        } catch (...) {
+        }
+    }
+    std::string GetGameDir() const override {
+        return m_gameDir;
+    }
+    std::string GetMapName() const override {
+        return "c1a1b";
+    }
+    float GetTime() const noexcept override {
+        return 1.0f;
+    }
+    int GetScreenWidth() const noexcept override {
+        return 1280;
+    }
+    int GetScreenHeight() const noexcept override {
+        return 720;
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return true;
+    }
+    int GetJitMode() const noexcept override {
+        return m_jitMode;
+    }
+    int GetBudgetMs() const noexcept override {
+        return 1000;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return 10000000;
+    }
+    float GetCvarFloat(const std::string&) const noexcept override {
+        return 0.0f;
+    }
+    std::string GetCvarString(const std::string&) const override {
+        return "";
+    }
+    void ConsolePrint(const std::string&) noexcept override {}
+    void PlaySound(const std::string&, float) noexcept override {}
+    void DrawString(int, int, const std::string&, int, int, int) noexcept override {}
+    void FillRGBA(int, int, int, int, int, int, int, int) noexcept override {}
+
+private:
+    std::string m_gameDir;
+    int m_jitMode = 1;
+};
+
+static int RunClientAot(const std::string& scriptPath, const std::string& outBase, const std::string& verifyLoadBase,
+                        const std::string& runCmd, const std::string& gameDir, int jitMode, int repeatCount,
+                        bool expectReject) {
+    ClientExportHost host(gameDir, jitMode);
+    hl::scripting::client::ClientScriptRuntime rt;
+    rt.AttachHost(host);
+    rt.SetAutoLoadPlugins(false);
+
+    std::string err;
+    if (!rt.EnsureInitialized(err)) {
+        std::cerr << "Failed to initialize client runtime: " << err << "\n";
+        return 1;
+    }
+
+    AotIncludeConfig incCfg{(std::filesystem::path(gameDir) / "scripts" / "client").string(), false};
+    CScriptBuilder builder;
+    builder.SetIncludeCallback(AotIncludeCallback, &incCfg);
+    if (builder.StartNewModule(&rt.GetEngine().Ref(), "client_aot_export") < 0) {
+        std::cerr << "StartNewModule failed\n";
+        rt.Shutdown();
+        return 1;
+    }
+    if (builder.AddSectionFromFile(scriptPath.c_str()) < 0) {
+        std::cerr << "Failed to add client script: " << scriptPath << "\n";
+        rt.GetContextPool().DiscardModuleBounded("client_aot_export");
+        rt.Shutdown();
+        return 1;
+    }
+    if (builder.BuildModule() < 0) {
+        std::cerr << "BuildModule failed\n";
+        rt.GetContextPool().DiscardModuleBounded("client_aot_export");
+        rt.Shutdown();
+        return 1;
+    }
+
+    asIScriptModule* mod = rt.GetEngine().Ref().GetModule("client_aot_export", asGM_ONLY_IF_EXISTS);
+    if (mod == nullptr) {
+        std::cerr << "Client module missing after build\n";
+        rt.Shutdown();
+        return 1;
+    }
+
+    int exitCode = 0;
+    if (!outBase.empty()) {
+        const auto parent = std::filesystem::path(outBase).parent_path();
+        if (!parent.empty()) {
+            std::filesystem::create_directories(parent);
+        }
+        if (!rt.GetJitManager().ExportModuleC(*mod, outBase, err)) {
+            std::cerr << "Client export failed: " << err << "\n";
+            exitCode = 1;
+        } else {
+            std::cout << "[hl_as_aot_compiler][client] exported " << outBase << ".c and " << outBase
+                      << ".externs (mode=" << jitMode << " backend=" << hl::scripting::ScriptJitManager::BackendName()
+                      << ")\n";
+        }
+    }
+
+    if (exitCode == 0 && !verifyLoadBase.empty()) {
+        std::string diag;
+        const std::size_t loaded = rt.GetJitManager().TryLoadAot(*mod, verifyLoadBase, diag);
+        std::size_t moduleFuncs = static_cast<std::size_t>(mod->GetFunctionCount());
+        for (asUINT ti = 0; ti < mod->GetObjectTypeCount(); ++ti) {
+            if (asITypeInfo* objType = mod->GetObjectTypeByIndex(ti)) {
+                moduleFuncs += static_cast<std::size_t>(objType->GetMethodCount());
+            }
+        }
+        const auto& stats = rt.GetJitManager().GetStats();
+        std::cout << "[hl_as_aot_compiler][client] verify-load loaded=" << loaded << " module_funcs=" << moduleFuncs
+                  << " fallbacks=" << stats.aotFallbacks << " diag=" << diag << "\n";
+        if (expectReject) {
+            if (loaded >= moduleFuncs && stats.aotFallbacks == 0) {
+                std::cerr << "Expected client AOT rejection/fallback\n";
+                exitCode = 1;
+            }
+        } else if (jitMode > 0 && loaded == 0) {
+            std::cerr << "Expected client AOT functions loaded > 0\n";
+            exitCode = 1;
+        }
+        if (exitCode == 0 && !runCmd.empty()) {
+            const auto gr = rt.GetContextPool().ResetGlobalVars(*mod, 1, true);
+            if (gr.status != hl::scripting::ExecutionStatus::Ok) {
+                std::cerr << "ResetGlobalVars failed: " << gr.diagnostic << "\n";
+                exitCode = 1;
+            } else if (asIScriptFunction* fn = mod->GetFunctionByName(runCmd.c_str())) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int rep = 0; rep < repeatCount; ++rep) {
+                    const auto er = rt.GetContextPool().ExecuteFunction(*fn, 1, false);
+                    if (er.status != hl::scripting::ExecutionStatus::Ok) {
+                        std::cerr << "Client function execution failed: " << er.diagnostic << "\n";
+                        exitCode = 1;
+                        break;
+                    }
+                }
+                const auto totalUs = static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0)
+                        .count());
+                if (exitCode == 0 && repeatCount > 1) {
+                    std::cout << "[hl_as_aot_compiler][client] bench"
+                              << " backend=" << hl::scripting::ScriptJitManager::BackendName() << " mode=" << jitMode
+                              << " repeat=" << repeatCount << " total_us=" << totalUs
+                              << " avg_us=" << (totalUs / static_cast<std::uint64_t>(repeatCount)) << "\n";
+                }
+            } else {
+                std::cerr << "Client function not found: " << runCmd << "\n";
+                exitCode = 1;
+            }
+        }
+    }
+
+    rt.GetContextPool().DiscardModuleBounded("client_aot_export");
+    const int rem = rt.Shutdown();
+    if (rem != 0) {
+        std::cerr << "Client shutdown remaining_refs=" << rem << "\n";
+        return 1;
+    }
+    return exitCode;
+}
+#endif
 
 int main(int argc, char** argv) {
     std::string scriptPath;
@@ -200,6 +403,7 @@ int main(int argc, char** argv) {
     int jitMode = 1;
     int repeatCount = 1;
     bool expectReject = false;
+    bool clientMode = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -211,6 +415,8 @@ int main(int argc, char** argv) {
             verifyLoadBase = argv[++i];
         else if (arg == "--expect-reject")
             expectReject = true;
+        else if (arg == "--client")
+            clientMode = true;
         else if (arg == "--run-cmd" && i + 1 < argc)
             runCmd = argv[++i];
         else if (arg == "--repeat" && i + 1 < argc)
@@ -230,8 +436,9 @@ int main(int argc, char** argv) {
         repeatCount = 1;
 
     if (scriptPath.empty() || (outBase.empty() && verifyLoadBase.empty())) {
-        std::cerr << "Usage: hl_as_aot_compiler --script <file.as> (--out-base <base> | --verify-load <base> "
-                     "[--expect-reject] [--run-cmd <name>]) [--game-dir <dir>] [--gen-dir <dir>] [--mode 0|1|2]\n";
+        std::cerr << "Usage: hl_as_aot_compiler [--client] --script <file.as> (--out-base <base> | --verify-load "
+                     "<base> [--expect-reject] [--run-cmd <name>]) [--game-dir <dir>] [--gen-dir <dir>] [--mode "
+                     "0|1|2]\n";
         return 2;
     }
 
@@ -243,6 +450,15 @@ int main(int argc, char** argv) {
     if (jitMode > 2)
         jitMode = 2;
 
+    if (clientMode) {
+#ifdef HL_ENABLE_CLIENT_AOT
+        return RunClientAot(scriptPath, outBase, verifyLoadBase, runCmd, gameDir, jitMode, repeatCount, expectReject);
+#else
+        std::cerr << "This build of hl_as_aot_compiler was compiled without HL_ENABLE_CLIENT_AOT\n";
+        return 2;
+#endif
+    }
+
     ExportHost host(gameDir, genDir, jitMode);
     hl::scripting::ScriptRuntime rt;
     rt.AttachHost(host);
@@ -253,9 +469,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    AotIncludeConfig srvIncCfg{genDir, true};
     CScriptBuilder builder;
     if (!genDir.empty()) {
-        builder.SetIncludeCallback(AotIncludeCallback, &genDir);
+        builder.SetIncludeCallback(AotIncludeCallback, &srvIncCfg);
     }
     if (builder.StartNewModule(&rt.GetEngine().Ref(), "aot_export") < 0) {
         std::cerr << "StartNewModule failed\n";

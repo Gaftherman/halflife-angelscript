@@ -260,6 +260,27 @@ bool ScriptMetadataParser::ParseOne(const std::string& rawTag, ParsedMetadata& o
         }
         return AssignUniqueString(out.commandName, val, "Command", outError);
     }
+    if (tagName == "ReplaceHud") {
+        std::string inner, val;
+        if (!ParseParenArgs(tag, tagName, inner, outError) || !ParseQuotedArg(inner, val, outError)) {
+            return false;
+        }
+        return AssignUniqueString(out.replaceHudElement, val, "ReplaceHud", outError);
+    }
+    if (tagName == "HookMessage") {
+        std::string inner, val;
+        if (!ParseParenArgs(tag, tagName, inner, outError) || !ParseQuotedArg(inner, val, outError)) {
+            return false;
+        }
+        return AssignUniqueString(out.hookMessage, val, "HookMessage", outError);
+    }
+    if (tagName == "HookEvent") {
+        std::string inner, val;
+        if (!ParseParenArgs(tag, tagName, inner, outError) || !ParseQuotedArg(inner, val, outError)) {
+            return false;
+        }
+        return AssignUniqueString(out.hookEvent, val, "HookEvent", outError);
+    }
     if (tagName == "Priority") {
         if (out.priority.has_value()) {
             outError = "Duplicate metadata tag [Priority]";

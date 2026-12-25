@@ -1,0 +1,21 @@
+#ifndef HL_HUD_ELEM
+#define HL_HUD_ELEM(enumName, memberName)
+#endif
+
+HL_HUD_ELEM(Health, m_Health)
+HL_HUD_ELEM(Battery, m_Battery)
+HL_HUD_ELEM(Ammo, m_Ammo)
+HL_HUD_ELEM(AmmoSecondary, m_AmmoSecondary)
+HL_HUD_ELEM(Geiger, m_Geiger)
+HL_HUD_ELEM(Flashlight, m_Flash)
+HL_HUD_ELEM(Train, m_Train)
+HL_HUD_ELEM(StatusBar, m_StatusBar)
+HL_HUD_ELEM(Message, m_Message)
+HL_HUD_ELEM(DeathNotice, m_DeathNotice)
+HL_HUD_ELEM(SayText, m_SayText)
+HL_HUD_ELEM(Menu, m_Menu)
+HL_HUD_ELEM(TextMessage, m_TextMessage)
+HL_HUD_ELEM(StatusIcons, m_StatusIcons)
+HL_HUD_ELEM(Spectator, m_Spectator)
+
+#undef HL_HUD_ELEM
