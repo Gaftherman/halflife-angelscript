@@ -334,3 +334,15 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
 - **Client diagnostics:** `cl_as_jit_status` prints the attached client JIT backend, mode, and loaded AOT module/function counts.
 - **Additional CTest & benchmark:** `cmake/Stage4Client.cmake` registers `stage11_client_tests` (Win32/Linux x86 `15/15`, Linux x64 strict sanitizers `18/18`). Export `stage11_client_m1.c` / `stage11_client_m2.c` using `HL_STAGE11_EXPORT_AOT_DIR=<dir>`, compile without any extra Linux shim (`gcc-13 -m32 -O3 -msse2 -mfpmath=sse -fno-math-errno -fvisibility=hidden -flto -shared -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 ... -lm`) or on Win32 with `/FI<msvc_shim.h>`, then run with `HL_STAGE11_AOT_DIR=<dir>` to measure AOT throughput.
 - **GitHub Actions CI:** `.github/workflows/hl1-stage4.yml` builds and verifies the 5 client AOT modules on Win32 and Linux x86 and uploads `stage11_client_tests` from Linux x64 sanitizers.
+
+## Stage 12. `CGameRules`, Hot-Reload Migration, Showcase Scripts, and Auto-AOT Packaging
+
+- **Single-source `CGameRules` slot table:** `scripting/hl1/hl1_gamerules_slots.def` defines 20 virtual slots shared by `ScriptGameRulesRegistry` (included in `cmake/Stage2Runtime.cmake` so Stage 2 parity builds without Clang 18 or Python) and `CScriptedGameRulesProxy` in `dlls/script_bridge.cpp`.
+- **Diagnostics:** `as_status` and `as_profile entities` now include `gamerules=0|1` and `reload_migrated=<count>`.
+- **Automated AOT packaging:**
+  ```bash
+  python tools/package_mod.py --source mod/half-life-angelscript --build-aot --build-dir <build-dir> --aot-mode 1 --out <archive.zip|archive.tar.gz> --install <mod-dir> --backup <backup-dir> --verify-install
+  ```
+  Pass repeatable `--aot-extra-server <rel>` or `--aot-extra-client <rel>` paths (confined inside `scripts/` or `scripts/client/`). All generated `*.aot.dll`, `*.aot.so`, and `*.externs` files are bundled under `scripts/aot/` and `scripts/client/aot/` and recorded in `install-manifest.json`. Omit `--build-aot` for deterministic packaging without invoking a compiler.
+- **Additional CTest & CI:** `cmake/AsCodegen.cmake` registers `stage12_showcase_tests` (Win32/Linux x86 `16/16`, Linux x64 strict sanitizers `19/19`). Set `HL_PACKAGE_TEST_BUILD_DIR=<build-dir>` when running `tests/eval/test_template.py` to exercise `--build-aot` end-to-end. `.github/workflows/hl1-stage4.yml` verifies all 11 server AOT modules on Win32 and Linux x86 and uploads `stage12_showcase_tests` from Linux x64 sanitizers.
+- **JIT/AOT evaluation:** See [JIT_BACKEND_EVAL.md](JIT_BACKEND_EVAL.md) for the measured comparison against Cranelift and LLVM ORC JIT.

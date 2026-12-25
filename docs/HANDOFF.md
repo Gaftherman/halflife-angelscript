@@ -226,6 +226,17 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
   - Linux x64 `stage4-linux-x64-jit-sanitizers`: `18/18` CTest PASS (`184.56s`), **0** ASan/LSan/UBSan findings (`mir-jit-x64`: `safefast=10393.9ns`, `maxperf=10410.8ns`).
   - Carried forward from Pass 1 (unchanged inputs): Stage 0 `scout` (`104/104`, `hl.so` `1c24d94c...`), Win32 `hlds.exe` A/B (`exit 0`, `aot_funcs=2213`), Docker `hlds_linux` A/B (`/proc/63/maps`, `aot_funcs=2213`, pre-existing `steamengine.cpp (3319)` exit `139`), and 3/3 codegen determinism.
 
+## Stage 12 Verified Candidate (`bfa8129af5a012c960a4a478c929b1f26a3b5f3e`)
+
+- **Scope:** Single-source `hl1_gamerules_slots.def` (20 slots), `[GameRules]` metadata + `ScriptGameRulesRegistry`, `CScriptedGameRulesProxy` with minimal `#ifdef HL_ENABLE_SCRIPTING` hooks in `dlls/gamerules.cpp` and `dlls/world.cpp`, `[SaveField]` + `OnHotReload()` hot-reload state migration in `ScriptEntityRegistry` and `ScriptGameRulesRegistry`, five opt-in showcase scripts (`func_door_showcase.as`, `monster_barney_showcase.as`, `monster_ichthyosaur_showcase.as`, `rpg_rocket_showcase.as`, `gamerules_showcase.as`), `mod.json` `1.0.0-stage12`, `--build-aot` in `tools/package_mod.py`, `docs/JIT_BACKEND_EVAL.md`, `stage12_showcase_tests`, and `.github/workflows/hl1-stage4.yml` expansion.
+- **Audit fixes included in `bfa8129`:** Resolved all 3 HIGH and 5 MEDIUM findings from the Stage 12 read-only design review (`fn->AddRef()` + revalidation across `EnsureInstance()`, deferred `g_deferredGameRulesProxies` teardown, `resolve_confined()`/`_is_confined_regular_file()` on server AOT inputs + symlink rejection, `targetModuleId` and `typeName` checks on reload snapshots, `[GameRules]` rejection on properties/methods on server and client, stateless `OnHotReload()` markers, post-`OnHotReload()` handle/callable revalidation, and real `moduleId` invocation tracking + negative/eviction tests in `Stage12ShowcaseTests.cpp`).
+- **Independent `pass1` verification (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage12-evidence/pass1/STATUS.md`):**
+  - Stage 0 `scout`: `104/104` PASS, formally re-baselined unstripped SHA-256 `e46896c5c514b7dda5c116e9ee722ff4b13ea04f4c2e2b2eba3728af935923fb` (+28 B DWARF/build-id from `gamerules.cpp`/`world.cpp` `#ifdef` guards); stripped runtime hashes byte-identical to Stage 11 (`481f7639...` stripped-all, `dbe265f2...` stripped-debug).
+  - Win32 `server-stage4-win32`: `16/16` CTest PASS (`65.64s`), `11/11` server `.aot.dll` + `5/5` client `.aot.dll` (0 warnings, `fallbacks=0`), `test_template.py` `--build-aot` PASS, live `hlds.exe` A/B exit `0` (`aot_mods=4 aot_funcs=2213 aot_fallbacks=0 replaced_classes=6 remaining_refs=0`).
+  - Linux x86 `server-stage4-linux-x86`: `16/16` CTest PASS (`116s`), `11/11` server `.aot.so` + `5/5` client `.aot.so` (0 compiler `-W*` warnings, `fallbacks=0`), `test_template.py` `--build-aot` PASS, live Docker `hlds_linux` A/B (`/proc/62/maps`, `aot_mods=4 aot_funcs=2213 aot_fallbacks=0 remaining_refs=0`, pre-existing `steamengine.cpp (3319)` exit `139`), and 3/3 byte-identical codegen determinism.
+  - Linux x64 `stage4-linux-x64-jit-sanitizers`: `19/19` CTest PASS (`217.71s`), **0** ASan/LSan/UBSan findings.
+- **Note:** `angelscript-jit` remains clean and untouched on local branch `fix/hl1-stage6-jit-opt` at `9cd7d9b6b6429fa7f76c3da824db6851b50e833c` (never pushed upstream).
+
 ## Candidate Record Template
 
 Fill out for every attempt retained as evidence, including blocked attempts.
