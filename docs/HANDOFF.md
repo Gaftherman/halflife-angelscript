@@ -27,7 +27,7 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 10 published SHA | `8a5b2f7b1cdc35d8e69257eca4722aa6c1a94f2f` (verified candidate `1a1f8109d17dea60d0759f22d439ce53f5afe8ca`; 5/5 workflows green) |
 | Stage 11 published SHA | `d621dea57c9e8f56441b851e8a3812c3872e3363` (5/5 workflows green: `51754764858`, `51754764956`, `51754764887`, `51754764833`, `51754764950`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage11-evidence/publish/RELEASE.md`) |
 | Stage 12 published SHA | `a642a52a45d11fe65e779e07d96ff62b6b9d2028` (5/5 workflows green: `51760203823`, `51760203815`, `51760203916`, `51760203805`, `51760203901`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage12-evidence/publish/RELEASE.md`) |
-| Stage 13 working branch | `codex/hl1-stage13-client-1to1-namespaces-docs` (from `a642a52a45d11fe65e779e07d96ff62b6b9d2028`) |
+| Stage 13 working branch | `codex/hl1-stage13-client-1to1-namespaces-docs` (verified candidate `fbd1877cc301654df108cb544788ba83b8925acc`, from `a642a52a45d11fe65e779e07d96ff62b6b9d2028`) |
 | Planned AOT archive branch | `archive/hl1-aot-legacy` (frozen at Stage 13 published SHA before Stage 14 removes AOT) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
@@ -79,7 +79,7 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 10 | **Finished, published, and verified** | Published at `8a5b2f7b1cdc35d8e69257eca4722aa6c1a94f2f` (`1a1f8109d17dea60d0759f22d439ce53f5afe8ca`); 5/5 workflows green. |
 | 11 | **Finished, published, and verified** | Published at `d621dea57c9e8f56441b851e8a3812c3872e3363`; 5/5 workflows green (`51754764858`, `51754764956`, `51754764887`, `51754764833`, `51754764950`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage11-evidence/publish/RELEASE.md`. |
 | 12 | **Finished, published, and verified** | Published at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`; 5/5 workflows green (`51760203823`, `51760203815`, `51760203916`, `51760203805`, `51760203901`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage12-evidence/publish/RELEASE.md`. |
-| 13 | **In progress** | Convert 32 anonymous C++ namespaces to named namespaces, remove all client API shortcuts for 1:1 `gHUD`/`gEngfuncs`/`SCREENINFO` parity, sync all `.md` files, verify across all 5 tracks, publish, and freeze `archive/hl1-aot-legacy`. |
+| 13 | **Verified (`fbd1877`), publishing** | Independent `pass1` **PASS** (Hygiene `105/105`, Stage 0 `scout` `104/104` stripped hashes matched, Win32 `16/16`, Linux x86 `16/16`, Linux x64 sanitizers `19/19` `0` findings, `11/11` server + `5/5` client AOT `0` warnings `fallbacks=0`, `3/3` codegen determinism, live HLDS `c1a3a` on both hosts). Freeze `archive/hl1-aot-legacy` at published SHA. |
 | 14 | **Planned** | Clean-room in-process x86-32 AsmJit JIT (Zlib) replacing offline AOT; delete AOT tooling from active branch after verification. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
@@ -246,6 +246,17 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
   - Linux x86 `server-stage4-linux-x86`: `16/16` CTest PASS (`116s`), `11/11` server `.aot.so` + `5/5` client `.aot.so` (0 compiler `-W*` warnings, `fallbacks=0`), `test_template.py` `--build-aot` PASS, live Docker `hlds_linux` A/B (`/proc/62/maps`, `aot_mods=4 aot_funcs=2213 aot_fallbacks=0 remaining_refs=0`, pre-existing `steamengine.cpp (3319)` exit `139`), and 3/3 byte-identical codegen determinism.
   - Linux x64 `stage4-linux-x64-jit-sanitizers`: `19/19` CTest PASS (`217.71s`), **0** ASan/LSan/UBSan findings.
 - **Note:** `angelscript-jit` remains clean and untouched on local branch `fix/hl1-stage6-jit-opt` at `9cd7d9b6b6429fa7f76c3da824db6851b50e833c` (never pushed upstream).
+
+## Stage 13 Verified Candidate (`fbd1877cc301654df108cb544788ba83b8925acc`)
+
+- **Scope:** Converted all 32 anonymous C++ `namespace {` blocks across 30 files into named namespaces, removed all client API shortcuts (`gHUD_*`, `pEfxAPI::`, `pEventAPI::`, `pTriAPI::`, `Client::`, `Hud::`) in favor of true 1:1 `CHud gHUD`, `SCREENINFO`, `cl_enginefunc_t gEngfuncs`, `ScreenWidth`/`ScreenHeight`, `UnpackRGB`, `ScaleColors` (`&out` safe refs), and `hud.h` constants, extended `tools/check_code_hygiene.py`, added negative compile tests in `stage11_client_tests`, and synchronized all 15 project-owned Markdown files.
+- **Design review:** Read-only `Stage 13 Design Reviewer` returned `VERDICT: NO BLOCKERS` (0 CRITICAL, 0 HIGH); actionable MEDIUM/LOW items fixed before `fbd1877`.
+- **Independent `pass1` verification (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage13-evidence/pass1/STATUS.md`, `VERDICT: PASS`):**
+  - Track 1 (Hygiene): `check_code_hygiene.py --require-clang-format` PASS (`105` files, `63` C++ files), `0` anonymous namespaces, `0` client shortcuts, `0` em/en dashes.
+  - Track 2 (Stage 0 `scout`): `104/104` PASS (`e46896c5...` raw; stripped runtime hashes `481f7639...` / `dbe265f2...` matched Stage 12).
+  - Track 3 (Win32 `server-stage4-win32`): `16/16` CTest PASS (`47.59s`), `hl.dll` (`e6d32914...`), `client.dll` (`a2ff4747...`), `11/11` server + `5/5` client AOT (0 warnings, `fallbacks=0`), `stage11` AOT `vm=9948.8ns m1=645.65ns m2=397ns`, live `hlds.exe` `c1a3a` exit `0` (`aot_funcs=2213 remaining_refs=0`).
+  - Track 4 (Linux x86 `server-stage4-linux-x86`): `16/16` CTest PASS (`89.96s`), `hl.so` (`ab15413b...`), `client.so` (`6703f2b0...`), `11/11` server + `5/5` client AOT (0 compiler `-W*` warnings, `fallbacks=0`), `stage11` AOT `vm=12939.7ns m1=568.309ns m2=229.255ns`, `3/3` codegen determinism, live Docker `hlds_linux` `/proc/61/maps` (`aot_funcs=2213 remaining_refs=0`, pre-existing `steamengine.cpp (3319)` exit `139`).
+  - Track 5 (Linux x64 `stage4-linux-x64-jit-sanitizers`): `19/19` CTest PASS (`164.69s`), `0` ASan/LSan/UBSan findings (`stage11` MIR JIT `vm=54983ns m1=8151.42ns m2=8243.9ns`).
 
 ## Candidate Record Template
 

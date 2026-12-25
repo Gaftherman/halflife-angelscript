@@ -203,3 +203,24 @@ Active modules: `monster_human_grunt` (`572`), `weapon_crowbar` (`548` live / `5
 | --- | ---: | ---: | ---: | ---: | --- |
 | **Win32 `hlds.exe`** Mode 1 (AOT) | 732 | 0 / 1 / 1 / 1 / 15 | 30 | 51 / 4 / 224 / 534 | `exceptions=0 timeouts=0 remaining_refs=0` |
 | **Linux x86 `hlds_linux`** Mode 1 (AOT) | 713 | 1 / 1 / 2 / 2 / 41 | 30 | 79 / 4 / 522 / 797 | `exceptions=0 timeouts=0 remaining_refs=0` |
+
+## Stage 13 Update: Named Namespaces and True 1:1 Client API (`gHUD` / `gEngfuncs`)
+
+Verified independently on `fbd1877cc301654df108cb544788ba83b8925acc` (`pass1`, `VERDICT: PASS`):
+
+### `stage11_client_tests` Before vs After (Stage 11 Pass 2 vs Stage 13 Pass 1)
+
+| Platform & Backend | Stage 11 VM (ns) | Stage 13 VM (ns) | Stage 11 M1 `SafeFast` (ns) | Stage 13 M1 `SafeFast` (ns) | Stage 11 M2 `MaxPerf` (ns) | Stage 13 M2 `MaxPerf` (ns) | Stage 13 Speedup (M1 / M2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Win32 `aot-x86`** | 11376.1 | **9948.8** | 759.8 | **645.65** | 408.1 | **397** | **15.41x / 25.06x** |
+| **Linux x86 `aot-x86`** | 14935.9 | **12939.7** | 590.826 | **568.309** | 236.945 | **229.255** | **22.77x / 56.44x** |
+| **Linux x64 `mir-jit-x64`** (ASan/UBSan) | 71174.7 | **54983** | 10393.9 | **8151.42** | 10410.8 | **8243.9** | **6.75x / 6.67x** |
+
+Replacing flattened underscore shortcuts (`gHUD_*`, `p*API::`, `Client::`, `Hud::`) with true 1:1 `asOBJ_REF | asOBJ_NOCOUNT` singletons (`CHud gHUD`, `cl_enginefunc_t gEngfuncs`) and converting all 32 anonymous C++ namespaces to named namespaces showed zero regression across all three platforms.
+
+### Live HLDS `changelevel c1a3a` Quad-Plugin `as_profile` (Stage 13)
+
+| Host & Mode | `frame_n` | `frame_avg_us` / `p50` / `p95` / `p99` / `max` | `inv_n` | `inv_avg_us` / `p50` / `p95` / `max` | Shutdown |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Win32 `hlds.exe`** Mode 1 (AOT) | 727 | 0 / 0 / 1 / 1 / 9 | 26 | 37 / 3 / 103 / 509 | `exceptions=0 timeouts=0 remaining_refs=0` |
+| **Linux x86 `hlds_linux`** Mode 1 (AOT) | 703 | 1 / 1 / 2 / 3 / 4 | 26 | 70 / 1 / 505 / 623 | `exceptions=0 timeouts=0 remaining_refs=0` |
