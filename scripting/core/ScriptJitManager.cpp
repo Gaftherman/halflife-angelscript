@@ -97,6 +97,7 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.directNativeCall = false;
         opts.fastScriptReturn = false;
         opts.arrayAccessFastPath = false;
+        opts.stackElision = false;
         opts.ignoreSuspend = false;
         opts.eager = false;
         opts.useBuiltinExpect = false;
@@ -107,6 +108,7 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.directNativeCall = true;
         opts.fastScriptReturn = true;
         opts.arrayAccessFastPath = true;
+        opts.stackElision = true;
         opts.ignoreSuspend = false;
         opts.backedgeSuspendPoll = true;
         opts.eager = false;
@@ -118,6 +120,7 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.directNativeCall = true;
         opts.fastScriptReturn = true;
         opts.arrayAccessFastPath = true;
+        opts.stackElision = true;
         opts.ignoreSuspend = true;
         opts.backedgeSuspendPoll = false;
         opts.eager = true;
@@ -206,6 +209,7 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.experimental_register_locals = options.registerLocals;
     cfg.experimental_direct_native_call = options.directNativeCall;
     cfg.experimental_fast_script_return = options.fastScriptReturn;
+    cfg.experimental_stack_elision = options.stackElision;
     cfg.c.use_builtin_expect = options.useBuiltinExpect;
 
     if (options.arrayAccessFastPath && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
@@ -249,6 +253,9 @@ void ScriptJitManager::DetachBeforeEngineShutdown() noexcept {
     if (m_engine != nullptr) {
 #ifdef HL_ENABLE_JIT
         if (m_jitHandle != nullptr) {
+            if (m_options.backedgeSuspendPoll && !m_options.ignoreSuspend) {
+                asea_set_poll_steps_callback(nullptr);
+            }
             m_engine->SetJITCompiler(nullptr);
         }
 #endif

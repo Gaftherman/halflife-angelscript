@@ -33,6 +33,20 @@ struct ScriptSoundInfo {
     int volume = 0;
 };
 
+struct ScriptItemInfo {
+    std::string pszName;
+    std::string pszAmmo1;
+    int iMaxAmmo1 = -1;
+    std::string pszAmmo2;
+    int iMaxAmmo2 = -1;
+    int iMaxClip = -1;
+    int iSlot = 0;
+    int iPosition = 0;
+    int iId = 0;
+    int iWeight = 0;
+    int iFlags = 0;
+};
+
 int RegisterAiBindings(asIScriptEngine& engine, std::string& outError);
 
 } // namespace hl::scripting

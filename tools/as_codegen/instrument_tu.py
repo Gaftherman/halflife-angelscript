@@ -39,6 +39,8 @@ def instrument_tu_source(
         custom_hooks: List[MethodInfo] = []
 
         for hm in sorted(cinfo.hook_methods, key=lambda m: m.hook_id):
+            if hm.source_file != rel_source:
+                continue
             ov = dispatch_overrides.get(hm.qualified_name)
             if not ov:
                 continue
@@ -93,7 +95,11 @@ static {ret_raw} __hl_as_tramp_{hm.hook_id}(
             ).encode("utf-8")
             edits.append((c_off, c_off, insert_txt))
 
-        if cinfo.annotation.replaceable and cinfo.factory_match is not None:
+        if (
+            cinfo.annotation.replaceable
+            and cinfo.factory_match is not None
+            and (cinfo.factory_source is None or cinfo.factory_source == rel_source)
+        ):
             fm_start, fm_end, _ = cinfo.factory_match
             fs = map_off(fm_start)
             fe = map_off(fm_end)

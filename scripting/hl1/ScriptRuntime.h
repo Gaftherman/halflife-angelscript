@@ -86,6 +86,15 @@ public:
     EntityHandle MakeEntityHandle(int edictIndex) const noexcept;
     int ResolveEntityHandle(const EntityHandle& handle) const noexcept;
     bool IsHandleValid(const EntityHandle& handle) const noexcept;
+    bool IsHandleFastMetaValid(const EntityHandle& handle) const noexcept {
+        return m_host != nullptr && !handle.IsEmpty() && handle.edictIndex >= 0 &&
+               static_cast<std::size_t>(handle.edictIndex) < m_slotGenerations.size() &&
+               handle.GetMapEpoch() == m_mapEpoch &&
+               handle.slotGeneration == m_slotGenerations[static_cast<std::size_t>(handle.edictIndex)];
+    }
+    const IGoldSrcHost::FastEntVarsOps* GetFastEntVarsOps() const noexcept {
+        return m_fastEntVarsOps;
+    }
 
     std::string FormatStatus() const;
     std::string FormatDispatchStatus() const;
@@ -127,6 +136,7 @@ private:
     void SyncBudgetFromHost() noexcept;
 
     IGoldSrcHost* m_host = nullptr;
+    const IGoldSrcHost::FastEntVarsOps* m_fastEntVarsOps = nullptr;
     ScriptEngine m_engine;
     ScriptContextPool m_pool;
     ScriptHookRegistry m_hooks;

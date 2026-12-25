@@ -1,3 +1,4 @@
+import re
 from typing import Dict, List, Tuple
 
 from .ast_scanner import ClassInfo, FieldInfo, MethodInfo, ScanResult
@@ -59,7 +60,14 @@ def emit_angelscript(
             seen_consts.add(cname_val)
             const_lines.append(f"const int {cname_val} = {val};")
     if constants_text.strip():
+        const_decl_re = re.compile(r"^\s*const\s+int\s+([A-Za-z_][A-Za-z0-9_]*)\s*=")
         for line in constants_text.replace("\r\n", "\n").splitlines():
+            m = const_decl_re.match(line)
+            if m:
+                cname_val = m.group(1)
+                if cname_val in seen_consts:
+                    raise SystemExit(f"ERROR: Duplicate constant '{cname_val}' in constants_file collides with AST enum")
+                seen_consts.add(cname_val)
             const_lines.append(line)
     if const_lines:
         base_lines.extend(const_lines)

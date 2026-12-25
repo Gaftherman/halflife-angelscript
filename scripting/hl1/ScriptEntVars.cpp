@@ -225,12 +225,27 @@ EntityHandle ScriptEntVars::GetHandle() const noexcept {
 }
 
 float ScriptEntVars::GetFloat(EntVarsFieldId field) const noexcept {
+    if (m_runtime == nullptr) {
+        return 0.0f;
+    }
+    if (const auto* fast = m_runtime->GetFastEntVarsOps()) {
+        if (m_runtime->IsHandleFastMetaValid(m_handle) && fast->getFloat != nullptr) {
+            return fast->getFloat(fast->ctx, m_handle.edictIndex, m_handle.serialNumber, field);
+        }
+        return 0.0f;
+    }
     const int idx = Resolve();
     return idx >= 0 ? m_runtime->GetHost().GetEntVarsFloat(idx, field) : 0.0f;
 }
 
 void ScriptEntVars::SetFloat(EntVarsFieldId field, float value) noexcept {
     if (m_runtime == nullptr || m_runtime->GetContextPool().IsCurrentModuleLoading()) {
+        return;
+    }
+    if (const auto* fast = m_runtime->GetFastEntVarsOps()) {
+        if (m_runtime->IsHandleFastMetaValid(m_handle) && fast->setFloat != nullptr) {
+            fast->setFloat(fast->ctx, m_handle.edictIndex, m_handle.serialNumber, field, value);
+        }
         return;
     }
     const int idx = Resolve();
@@ -240,12 +255,27 @@ void ScriptEntVars::SetFloat(EntVarsFieldId field, float value) noexcept {
 }
 
 int ScriptEntVars::GetInt(EntVarsFieldId field) const noexcept {
+    if (m_runtime == nullptr) {
+        return 0;
+    }
+    if (const auto* fast = m_runtime->GetFastEntVarsOps()) {
+        if (m_runtime->IsHandleFastMetaValid(m_handle) && fast->getInt != nullptr) {
+            return fast->getInt(fast->ctx, m_handle.edictIndex, m_handle.serialNumber, field);
+        }
+        return 0;
+    }
     const int idx = Resolve();
     return idx >= 0 ? m_runtime->GetHost().GetEntVarsInt(idx, field) : 0;
 }
 
 void ScriptEntVars::SetInt(EntVarsFieldId field, int value) noexcept {
     if (m_runtime == nullptr || m_runtime->GetContextPool().IsCurrentModuleLoading()) {
+        return;
+    }
+    if (const auto* fast = m_runtime->GetFastEntVarsOps()) {
+        if (m_runtime->IsHandleFastMetaValid(m_handle) && fast->setInt != nullptr) {
+            fast->setInt(fast->ctx, m_handle.edictIndex, m_handle.serialNumber, field, value);
+        }
         return;
     }
     const int idx = Resolve();
@@ -270,12 +300,27 @@ void ScriptEntVars::SetString(EntVarsFieldId field, const std::string& value) {
 }
 
 Vec3Value ScriptEntVars::GetVec(EntVarsFieldId field) const noexcept {
+    if (m_runtime == nullptr) {
+        return Vec3Value{};
+    }
+    if (const auto* fast = m_runtime->GetFastEntVarsOps()) {
+        if (m_runtime->IsHandleFastMetaValid(m_handle) && fast->getVec != nullptr) {
+            return fast->getVec(fast->ctx, m_handle.edictIndex, m_handle.serialNumber, field);
+        }
+        return Vec3Value{};
+    }
     const int idx = Resolve();
     return idx >= 0 ? m_runtime->GetHost().GetEntVarsVec(idx, field) : Vec3Value{};
 }
 
 void ScriptEntVars::SetVec(EntVarsFieldId field, const Vec3Value& value) noexcept {
     if (m_runtime == nullptr || m_runtime->GetContextPool().IsCurrentModuleLoading()) {
+        return;
+    }
+    if (const auto* fast = m_runtime->GetFastEntVarsOps()) {
+        if (m_runtime->IsHandleFastMetaValid(m_handle) && fast->setVec != nullptr) {
+            fast->setVec(fast->ctx, m_handle.edictIndex, m_handle.serialNumber, field, value);
+        }
         return;
     }
     const int idx = Resolve();

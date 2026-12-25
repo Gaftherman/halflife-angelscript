@@ -11,14 +11,17 @@ FIRST_PARTY_DIRS = [
     "scripting",
     "tests/scripting",
     "tools",
+    "mod/half-life-angelscript/scripts",
 ]
 FIRST_PARTY_FILES = [
     "public/as_reflect.h",
     "dlls/script_bridge.cpp",
     "cl_dll/client_script_bridge.cpp",
+    "codegen/hl1_constants.as",
 ]
 CPP_EXTS = {".h", ".hpp", ".cpp"}
 PY_EXTS = {".py"}
+AS_EXTS = {".as"}
 
 SLOP_PATTERNS = [
     (re.compile(r"^\s*(//|#)\s*[=\-_*]{6,}"), "decorative banner comment"),
@@ -47,12 +50,12 @@ def collect_files(root: Path, exts: set[str]) -> list[Path]:
 
 def check_comments(root: Path) -> list[str]:
     issues: list[str] = []
-    for p in collect_files(root, CPP_EXTS | PY_EXTS):
+    for p in collect_files(root, CPP_EXTS | PY_EXTS | AS_EXTS):
         rel = p.relative_to(root).as_posix()
         for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
             is_comment = False
             stripped = line.lstrip()
-            if p.suffix in CPP_EXTS and (stripped.startswith("//") or stripped.startswith("} //")):
+            if p.suffix in (CPP_EXTS | AS_EXTS) and (stripped.startswith("//") or stripped.startswith("} //")):
                 is_comment = True
             elif p.suffix in PY_EXTS and stripped.startswith("#"):
                 is_comment = True
@@ -109,7 +112,7 @@ def main() -> int:
         for item in issues:
             print(f"[hygiene] FAIL {item}", file=sys.stderr)
         return 1
-    print(f"[hygiene] PASS checked {len(collect_files(root, CPP_EXTS | PY_EXTS))} first-party files")
+    print(f"[hygiene] PASS checked {len(collect_files(root, CPP_EXTS | PY_EXTS | AS_EXTS))} first-party files")
     return 0
 
 

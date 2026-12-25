@@ -246,7 +246,7 @@ index 63db496..36f48bc 100644
  int asea_prepare_script_stack_and_vars(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  void asea_debug_message(asSVMRegisters* vm_registers, const char* text);
 diff --git a/src/angelsea/detail/bytecode2c.cpp b/src/angelsea/detail/bytecode2c.cpp
-index f4720b6..5050d80 100644
+index f4720b6..2b344bf 100644
 --- a/src/angelsea/detail/bytecode2c.cpp
 +++ b/src/angelsea/detail/bytecode2c.cpp
 @@ -43,7 +43,7 @@ constexpr std::size_t MAX_DIRECT_SCRIPT_CALL_DEPTH = 256;
@@ -285,7 +285,7 @@ index f4720b6..5050d80 100644
 +	bool has_script_call = false;
 +	for (InsRef ins : get_bytecode(fn)) {
 +		const auto op = ins.opcode();
-+		if (op == asBC_CALL || op == asBC_CALLINTF || op == asBC_CALLBND || op == asBC_CallPtr) {
++		if (op == asBC_CALL || op == asBC_CALLINTF || op == asBC_CALLBND || op == asBC_CallPtr || op == asBC_ALLOC) {
 +			has_script_call = true;
 +			break;
 +		}
@@ -418,7 +418,24 @@ index f4720b6..5050d80 100644
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_suspend == false"};
  	}
  
-@@ -3666,6 +3691,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
+@@ -3149,8 +3174,15 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call_native(
+ 			push_abi_argument(var_types::void_ptr, "ret_ptr");
+ 		}
+ 	} else {
++		const bool is_win32_cdecl_sret = abi == AbiMask::WINDOWS_MSVC_X86
++		    && is_complex_passed_by_value(fn.returnType)
++		    && (sys_fn.callConv == ICC_CDECL || sys_fn.callConv == ICC_CDECL_OBJFIRST
++		        || sys_fn.callConv == ICC_CDECL_OBJLAST);
+ 		if (is_complex_passed_by_value(fn.returnType)) {
+-			return {.ok = false, .fail_reason = "Complex return types not implemented for this ABI"};
++			if (!is_win32_cdecl_sret) {
++				return {.ok = false, .fail_reason = "Complex return types not implemented for this ABI"};
++			}
++			push_abi_argument(var_types::void_ptr, "ret_ptr");
+ 		}
+ 
+ 		if (is_thiscall_objfirst) {
+@@ -3666,6 +3698,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
  	} else {
  		emit("\t\tif ({TEST}) {{\n", fmt::arg("TEST", expr));
  	}
@@ -543,22 +560,30 @@ index ffe8c94..e4b35a9 100644
  	}
  
 diff --git a/src/angelsea/detail/runtime.cpp b/src/angelsea/detail/runtime.cpp
-index 911bb09..0cd97cd 100644
+index 911bb09..2574816 100644
 --- a/src/angelsea/detail/runtime.cpp
 +++ b/src/angelsea/detail/runtime.cpp
-@@ -20,11 +20,47 @@ static asCScriptEngine& asea_get_engine(asSVMRegisters* regs) {
+@@ -11,6 +11,7 @@
+ #include <as_scriptfunction.h>
+ #include <as_scriptobject.h>
+ #include <as_texts.h>
++#include <atomic>
+ #include <bit>
+ #include <cstring>
+ #include <fmt/format.h>
+@@ -20,11 +21,48 @@ static asCScriptEngine& asea_get_engine(asSVMRegisters* regs) {
  	return static_cast<asCScriptEngine&>(*asea_get_context(regs).GetEngine());
  }
  
-+static asea_poll_steps_cb g_poll_steps_cb = nullptr;
-+thread_local asDWORD      tl_call_poll_ctr = 0;
++static std::atomic<asea_poll_steps_cb> g_poll_steps_cb{nullptr};
++thread_local asDWORD                   tl_call_poll_ctr = 0;
 +
  extern "C" {
  void asea_call_script_function(asSVMRegisters* vm_registers, asCScriptFunction& fn) {
  	asea_get_context(vm_registers).CallScriptFunction(&fn);
  }
  
-+void asea_set_poll_steps_callback(asea_poll_steps_cb cb) { g_poll_steps_cb = cb; }
++void asea_set_poll_steps_callback(asea_poll_steps_cb cb) { g_poll_steps_cb.store(cb, std::memory_order_release); }
 +
 +int asea_poll_suspend(asSVMRegisters* vm_registers) {
 +	asCContext& ctx = asea_get_context(vm_registers);
@@ -572,9 +597,10 @@ index 911bb09..0cd97cd 100644
 +}
 +
 +int asea_poll_suspend_steps(asSVMRegisters* vm_registers, asDWORD steps) {
-+	asCContext& ctx = asea_get_context(vm_registers);
-+	if (g_poll_steps_cb != nullptr) {
-+		g_poll_steps_cb(&ctx, steps);
++	asCContext&              ctx = asea_get_context(vm_registers);
++	const asea_poll_steps_cb cb  = g_poll_steps_cb.load(std::memory_order_acquire);
++	if (cb != nullptr) {
++		cb(&ctx, steps);
 +	} else if (ctx.m_lineCallback) {
 +		ctx.CallLineCallback();
 +	}
@@ -594,7 +620,7 @@ index 911bb09..0cd97cd 100644
  int asea_call_system_function(asSVMRegisters* vm_registers, int fn) {
  	return CallSystemFunction(fn, &asea_get_context(vm_registers));
  }
-@@ -36,8 +72,8 @@ void asea_call_object_method(asSVMRegisters* vm_registers, void* obj, int fn) {
+@@ -36,8 +74,8 @@ void asea_call_object_method(asSVMRegisters* vm_registers, void* obj, int fn) {
  // this is its own function so that we can legally make it inline and tag it as always_inline. otherwise, the compiler
  // chooses not to inline asea_prepare_script_stack from the _and_vars variant, which in this case is wasteful and adds
  // unnecessary stack overhead

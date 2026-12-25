@@ -18,6 +18,9 @@ namespace hl::scripting {
 namespace {
 
 ScriptRuntime* GetActiveRuntime() noexcept {
+    if (void* tls = ScriptContextPool::GetActiveUserRuntime()) {
+        return static_cast<ScriptRuntime*>(tls);
+    }
     asIScriptContext* ctx = asGetActiveContext();
     if (ctx == nullptr) {
         return nullptr;

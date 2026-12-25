@@ -10,17 +10,20 @@ namespace hl::scripting {
 
 namespace {
 thread_local ScriptContextPool* g_tlsActivePool = nullptr;
-}
+thread_local void* g_tlsActiveUserRuntime = nullptr;
+} // namespace
 
 struct ScriptContextPool::FrameGuard {
     ScriptContextPool* pool = nullptr;
     ScriptContextPool* prevPool = nullptr;
+    void* prevUserRuntime = nullptr;
     bool ownsBudget = false;
     std::uint64_t savedModuleId = 0;
 
     FrameGuard(ScriptContextPool* p, std::uint64_t moduleId, bool isLoading) noexcept
-        : pool(p), prevPool(g_tlsActivePool) {
+        : pool(p), prevPool(g_tlsActivePool), prevUserRuntime(g_tlsActiveUserRuntime) {
         g_tlsActivePool = p;
+        g_tlsActiveUserRuntime = p->m_userRuntime;
         if (pool->m_activeBudget == nullptr) {
             ownsBudget = true;
             ActiveBudgetState& b = pool->m_ownedBudget;
@@ -50,6 +53,7 @@ struct ScriptContextPool::FrameGuard {
             pool->m_activeBudget = nullptr;
         }
         g_tlsActivePool = prevPool;
+        g_tlsActiveUserRuntime = prevUserRuntime;
     }
 };
 
@@ -602,6 +606,10 @@ void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext* ctx, bool
         m_internalOwnsBudget = true;
     }
     ctx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL);
+}
+
+void* ScriptContextPool::GetActiveUserRuntime() noexcept {
+    return g_tlsActiveUserRuntime;
 }
 
 void ScriptContextPool::JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept {

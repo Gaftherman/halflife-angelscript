@@ -102,26 +102,65 @@ private:
 
 } // namespace
 
+static bool IsAotIncludeUnderRoot(const std::filesystem::path& candidate, const std::filesystem::path& root) {
+    std::error_code ec;
+    const auto canonRoot = std::filesystem::weakly_canonical(root, ec);
+    if (ec) {
+        return false;
+    }
+    const auto canonCand = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        return false;
+    }
+    auto rIt = canonRoot.begin();
+    auto cIt = canonCand.begin();
+    for (; rIt != canonRoot.end(); ++rIt, ++cIt) {
+        if (cIt == canonCand.end() || *cIt != *rIt) {
+            return false;
+        }
+    }
+    return cIt != canonCand.end();
+}
+
 static int AotIncludeCallback(const char* include, const char* from, CScriptBuilder* builder, void* userParam) {
-    if (include != nullptr) {
-        std::string inc(include);
-        if (inc == "hl_generated_base.as" || inc == "hl_generated_extern.as") {
-            return asSUCCESS;
+    if (include == nullptr || builder == nullptr) {
+        return asINVALID_ARG;
+    }
+    const std::string inc(include);
+    if (inc.empty() || inc.find('\0') != std::string::npos || inc.find(':') != std::string::npos) {
+        return asERROR;
+    }
+    if (inc == "hl_generated_base.as" || inc == "hl_generated_extern.as") {
+        return asSUCCESS;
+    }
+    const std::filesystem::path rel(inc);
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) {
+        return asERROR;
+    }
+    for (const auto& part : rel) {
+        if (part == "..") {
+            return asERROR;
         }
     }
     const auto* genDir = static_cast<const std::string*>(userParam);
-    std::filesystem::path resolved = include != nullptr ? std::filesystem::path(include) : std::filesystem::path{};
-    if (!resolved.is_absolute() && from != nullptr) {
-        const auto rel = std::filesystem::path(from).parent_path() / resolved;
-        if (std::filesystem::exists(rel)) {
-            resolved = rel;
+    std::error_code ec;
+    std::filesystem::path resolved;
+    if (from != nullptr && *from != '\0') {
+        const auto fromDir = std::filesystem::path(from).parent_path();
+        const auto cand = fromDir / rel;
+        if (IsAotIncludeUnderRoot(cand, fromDir) && std::filesystem::is_regular_file(cand, ec)) {
+            resolved = cand;
         }
     }
-    if (!std::filesystem::exists(resolved) && genDir != nullptr && !genDir->empty()) {
-        const auto g = std::filesystem::path(*genDir) / (include != nullptr ? include : "");
-        if (std::filesystem::exists(g)) {
-            resolved = g;
+    if (resolved.empty() && genDir != nullptr && !genDir->empty()) {
+        const std::filesystem::path gRoot(*genDir);
+        const auto cand = gRoot / rel;
+        if (IsAotIncludeUnderRoot(cand, gRoot) && std::filesystem::is_regular_file(cand, ec)) {
+            resolved = cand;
         }
+    }
+    if (resolved.empty()) {
+        return asERROR;
     }
     return builder->AddSectionFromFile(resolved.string().c_str());
 }

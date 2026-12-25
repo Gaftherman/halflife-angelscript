@@ -19,6 +19,8 @@
 #include "monsters.h"
 #include "squadmonster.h"
 #include "soundent.h"
+#include "player.h"
+#include "gamerules.h"
 #include "stage5_fields_gen.h"
 #include "as_hooks_gen.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
@@ -1363,6 +1365,8 @@ public:
             return gSkillData.hgruntShotgunPellets;
         if (name == "hgruntGrenadeSpeed")
             return gSkillData.hgruntGrenadeSpeed;
+        if (name == "plrDmgCrowbar")
+            return gSkillData.plrDmgCrowbar;
         return g_engfuncs.pfnCVarGetFloat != nullptr ? g_engfuncs.pfnCVarGetFloat(const_cast<char*>(name.c_str()))
                                                      : 0.0f;
     }
@@ -1632,7 +1636,16 @@ public:
         if (m == nullptr) {
             return SCHED_FAIL;
         }
-        return m->CBaseMonster::GetSchedule() != nullptr ? SCHED_IDLE_STAND : SCHED_FAIL;
+        Schedule_t* sched = m->CBaseMonster::GetSchedule();
+        if (sched == nullptr) {
+            return SCHED_FAIL;
+        }
+        for (int id = SCHED_NONE + 1; id < LAST_COMMON_SCHEDULE; ++id) {
+            if (m->CBaseMonster::GetScheduleOfType(id) == sched) {
+                return id;
+            }
+        }
+        return SCHED_IDLE_STAND;
     }
     int CallBaseGetScheduleOfType(int idx, int st) override {
         (void)idx;
@@ -1725,7 +1738,755 @@ public:
         }
     }
 
+    int EntityTakeDamage(int idx, int infIdx, int atkIdx, float dmg, int bits) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent == nullptr) {
+            return 0;
+        }
+        edict_t* infE = ResolveLiveEdict(infIdx);
+        edict_t* atkE = ResolveLiveEdict(atkIdx);
+        return ent->TakeDamage(infE != nullptr ? &infE->v : nullptr, atkE != nullptr ? &atkE->v : nullptr, dmg, bits);
+    }
+    void EntityTraceAttack(int idx, int atkIdx, float dmg, const hl::scripting::Vec3Value& dir,
+                           const hl::scripting::TraceResultValue& trIn, int bits) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent == nullptr) {
+            return;
+        }
+        edict_t* atkE = ResolveLiveEdict(atkIdx);
+        TraceResult tr = ToValveTrace(trIn);
+        ent->TraceAttack(atkE != nullptr ? &atkE->v : nullptr, dmg, Vector(dir.x, dir.y, dir.z), &tr, bits);
+    }
+    std::uint32_t PrecacheEvent(int type, const std::string& path) override {
+        return g_engfuncs.pfnPrecacheEvent != nullptr
+                   ? static_cast<std::uint32_t>(g_engfuncs.pfnPrecacheEvent(type, path.c_str()))
+                   : 0u;
+    }
+    void PlaybackEvent(int flags, int invokerIdx, std::uint32_t eventIdx, float delay,
+                       const hl::scripting::Vec3Value& origin, const hl::scripting::Vec3Value& angles, float fp1,
+                       float fp2, int ip1, int ip2, int bp1, int bp2) override {
+        if (g_engfuncs.pfnPlaybackEvent == nullptr) {
+            return;
+        }
+        edict_t* inv = ResolveLiveEdict(invokerIdx);
+        float org[3] = {origin.x, origin.y, origin.z};
+        float ang[3] = {angles.x, angles.y, angles.z};
+        g_engfuncs.pfnPlaybackEvent(flags, inv, static_cast<unsigned short>(eventIdx), delay, org, ang, fp1, fp2, ip1,
+                                    ip2, bp1, bp2);
+    }
+    void DecalGunshot(const hl::scripting::TraceResultValue& trIn, int bulletType) override {
+        TraceResult tr = ToValveTrace(trIn);
+        ::DecalGunshot(&tr, bulletType);
+    }
+    float TextureTypePlaySound(const hl::scripting::TraceResultValue& trIn, const hl::scripting::Vec3Value& src,
+                               const hl::scripting::Vec3Value& end, int bulletType) override {
+        TraceResult tr = ToValveTrace(trIn);
+        return TEXTURETYPE_PlaySound(&tr, Vector(src.x, src.y, src.z), Vector(end.x, end.y, end.z), bulletType);
+    }
+    float GetWeaponTimeBase() const noexcept override {
+        return UTIL_WeaponTimeBase();
+    }
+    bool IsMultiplayer() const noexcept override {
+        return g_pGameRules != nullptr && g_pGameRules->IsMultiplayer() != 0;
+    }
+    bool IsEntityBSPModel(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        return ent != nullptr && ent->IsBSPModel() != 0;
+    }
+    bool CallBaseKeyValue(int idx, const std::string& k, const std::string& v) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent == nullptr) {
+            return false;
+        }
+        KeyValueData kvd{};
+        kvd.szKeyName = const_cast<char*>(k.c_str());
+        kvd.szValue = const_cast<char*>(v.c_str());
+        if (CSquadMonster* s = dynamic_cast<CSquadMonster*>(ent)) {
+            s->CSquadMonster::KeyValue(&kvd);
+        } else if (CBaseMonster* m = dynamic_cast<CBaseMonster*>(ent)) {
+            m->CBaseMonster::KeyValue(&kvd);
+        } else {
+            ent->CBaseEntity::KeyValue(&kvd);
+        }
+        return kvd.fHandled != 0;
+    }
+
+    void WeaponFallInit(int idx) override {
+        if (CBasePlayerItem* item = ResolveWeaponItem(idx)) {
+            item->FallInit();
+        }
+    }
+    int WeaponGetPlayer(int idx) const noexcept override {
+        CBasePlayerItem* item = ResolveWeaponItem(idx);
+        if (item == nullptr || item->m_pPlayer == nullptr || item->m_pPlayer->pev == nullptr ||
+            g_engfuncs.pfnIndexOfEdict == nullptr) {
+            return -1;
+        }
+        edict_t* e = ENT(item->m_pPlayer->pev);
+        return (e != nullptr && !e->free) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+    }
+    bool WeaponDefaultDeploy(int idx, const std::string& vm, const std::string& wm, int anim, const std::string& ext,
+                             int skiplocal, int body) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        if (w == nullptr) {
+            return false;
+        }
+        return w->DefaultDeploy(const_cast<char*>(vm.c_str()), const_cast<char*>(wm.c_str()), anim,
+                                const_cast<char*>(ext.c_str()), skiplocal, body) != 0;
+    }
+    bool WeaponDefaultReload(int idx, int clipSize, int anim, float delay, int body) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        return w != nullptr && w->DefaultReload(clipSize, anim, delay, body) != 0;
+    }
+    void WeaponSendAnim(int idx, int anim, int skiplocal, int body) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->SendWeaponAnim(anim, skiplocal, body);
+        }
+    }
+    float WeaponGetNextAttackDelay(int idx, float delay) noexcept override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        return w != nullptr ? w->GetNextAttackDelay(delay) : delay;
+    }
+    bool WeaponCallBaseDeploy(int idx) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        return w != nullptr && w->CBasePlayerWeapon::Deploy() != 0;
+    }
+    void WeaponCallBaseHolster(int idx, int skiplocal) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->CBasePlayerWeapon::Holster(skiplocal);
+        }
+    }
+    bool WeaponCallBaseCanDeploy(int idx) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        return w != nullptr && w->CBasePlayerWeapon::CanDeploy() != 0;
+    }
+    bool WeaponCallBaseCanHolster(int idx) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        return w != nullptr && w->CBasePlayerWeapon::CanHolster() != 0;
+    }
+    void WeaponCallBasePrimaryAttack(int idx) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->CBasePlayerWeapon::PrimaryAttack();
+        }
+    }
+    void WeaponCallBaseSecondaryAttack(int idx) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->CBasePlayerWeapon::SecondaryAttack();
+        }
+    }
+    void WeaponCallBaseReload(int idx) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->CBasePlayerWeapon::Reload();
+        }
+    }
+    void WeaponCallBaseWeaponIdle(int idx) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->CBasePlayerWeapon::WeaponIdle();
+        }
+    }
+    void WeaponCallBaseItemPostFrame(int idx) override {
+        if (CBasePlayerWeapon* w = ResolveWeapon(idx)) {
+            w->CBasePlayerWeapon::ItemPostFrame();
+        }
+    }
+    bool WeaponCallBaseAddToPlayer(int idx, int playerIdx) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        CBasePlayer* p = ResolvePlayer(playerIdx);
+        return (w != nullptr && p != nullptr) && w->CBasePlayerWeapon::AddToPlayer(p) != 0;
+    }
+    bool WeaponCallBaseUseDecrement(int idx) override {
+        CBasePlayerWeapon* w = ResolveWeapon(idx);
+        return w != nullptr && w->CBasePlayerWeapon::UseDecrement() != 0;
+    }
+
+    void PlayerSetAnimation(int idx, int anim) override {
+        if (CBasePlayer* p = ResolvePlayer(idx)) {
+            p->SetAnimation(static_cast<PLAYER_ANIM>(anim));
+        }
+    }
+    hl::scripting::Vec3Value PlayerGetGunPosition(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        if (p == nullptr) {
+            return {};
+        }
+        const Vector g = p->GetGunPosition();
+        return {g.x, g.y, g.z};
+    }
+    void PlayerSetNextAttack(int idx, float delay) override {
+        if (CBasePlayer* p = ResolvePlayer(idx)) {
+            p->m_flNextAttack = delay;
+        }
+    }
+    void PlayerSetWeaponVolume(int idx, int volume) override {
+        if (CBasePlayer* p = ResolvePlayer(idx)) {
+            p->m_iWeaponVolume = volume;
+        }
+    }
+    void PlayerAddPunchAngle(int idx, const hl::scripting::Vec3Value& delta) override {
+        if (CBasePlayer* p = ResolvePlayer(idx); p != nullptr && p->pev != nullptr) {
+            p->pev->punchangle.x += delta.x;
+            p->pev->punchangle.y += delta.y;
+            p->pev->punchangle.z += delta.z;
+        }
+    }
+
+    const FastEntVarsOps* GetFastEntVarsOps() const noexcept override {
+        static const FastEntVarsOps kOps = {
+            &FastGetEntVarsFloat,
+            &FastSetEntVarsFloat,
+            &FastGetEntVarsInt,
+            &FastSetEntVarsInt,
+            &FastGetEntVarsVec,
+            &FastSetEntVarsVec,
+            nullptr,
+        };
+        return &kOps;
+    }
+
 private:
+    static TraceResult ToValveTrace(const hl::scripting::TraceResultValue& trIn) noexcept {
+        TraceResult tr{};
+        tr.fAllSolid = trIn.fAllSolid ? 1 : 0;
+        tr.fStartSolid = trIn.fStartSolid ? 1 : 0;
+        tr.fInOpen = trIn.fInOpen ? 1 : 0;
+        tr.fInWater = trIn.fInWater ? 1 : 0;
+        tr.flFraction = trIn.flFraction;
+        tr.vecEndPos = Vector(trIn.vecEndPos.x, trIn.vecEndPos.y, trIn.vecEndPos.z);
+        tr.vecPlaneNormal = Vector(trIn.vecPlaneNormal.x, trIn.vecPlaneNormal.y, trIn.vecPlaneNormal.z);
+        tr.pHit = ResolveLiveEdict(trIn.hitEdictIndex);
+        tr.iHitgroup = trIn.iHitgroup;
+        return tr;
+    }
+    static edict_t* ResolveLiveEdictFast(int idx, int serial) noexcept {
+        if (idx < 0 || gpGlobals == nullptr || idx >= gpGlobals->maxEntities ||
+            g_engfuncs.pfnPEntityOfEntIndex == nullptr) {
+            return nullptr;
+        }
+        edict_t* e = g_engfuncs.pfnPEntityOfEntIndex(idx);
+        return (e != nullptr && !e->free && e->serialnumber == serial) ? e : nullptr;
+    }
+    static float FastGetEntVarsFloat(void*, int idx, int serial, hl::scripting::EntVarsFieldId field) noexcept {
+        using F = hl::scripting::EntVarsFieldId;
+        edict_t* e = ResolveLiveEdictFast(idx, serial);
+        if (e == nullptr)
+            return 0.0f;
+        const entvars_t& v = e->v;
+        switch (field) {
+        case F::Health:
+            return v.health;
+        case F::MaxHealth:
+            return v.max_health;
+        case F::ArmorValue:
+            return v.armorvalue;
+        case F::ArmorType:
+            return v.armortype;
+        case F::TakeDamage:
+            return v.takedamage;
+        case F::Frags:
+            return v.frags;
+        case F::Dmg:
+            return v.dmg;
+        case F::DmgTake:
+            return v.dmg_take;
+        case F::DmgSave:
+            return v.dmg_save;
+        case F::DmgTime:
+            return v.dmgtime;
+        case F::Speed:
+            return v.speed;
+        case F::MaxSpeed:
+            return v.maxspeed;
+        case F::YawSpeed:
+            return v.yaw_speed;
+        case F::Gravity:
+            return v.gravity;
+        case F::Friction:
+            return v.friction;
+        case F::NextThink:
+            return v.nextthink;
+        case F::LTime:
+            return v.ltime;
+        case F::Frame:
+            return v.frame;
+        case F::FrameRate:
+            return v.framerate;
+        case F::AnimTime:
+            return v.animtime;
+        case F::Scale:
+            return v.scale;
+        case F::RenderAmt:
+            return v.renderamt;
+        case F::AirFinished:
+            return v.air_finished;
+        case F::PainFinished:
+            return v.pain_finished;
+        case F::RadsuitFinished:
+            return v.radsuit_finished;
+        case F::Fov:
+            return v.fov;
+        case F::FallVelocity:
+            return v.flFallVelocity;
+        case F::FUser1:
+            return v.fuser1;
+        case F::FUser2:
+            return v.fuser2;
+        case F::FUser3:
+            return v.fuser3;
+        case F::FUser4:
+            return v.fuser4;
+        default:
+            return 0.0f;
+        }
+    }
+    static void FastSetEntVarsFloat(void*, int idx, int serial, hl::scripting::EntVarsFieldId field,
+                                    float value) noexcept {
+        using F = hl::scripting::EntVarsFieldId;
+        edict_t* e = ResolveLiveEdictFast(idx, serial);
+        if (e == nullptr)
+            return;
+        entvars_t& v = e->v;
+        switch (field) {
+        case F::Health:
+            v.health = value;
+            break;
+        case F::MaxHealth:
+            v.max_health = value;
+            break;
+        case F::ArmorValue:
+            v.armorvalue = value;
+            break;
+        case F::ArmorType:
+            v.armortype = value;
+            break;
+        case F::TakeDamage:
+            v.takedamage = value;
+            break;
+        case F::Frags:
+            v.frags = value;
+            break;
+        case F::Dmg:
+            v.dmg = value;
+            break;
+        case F::DmgTake:
+            v.dmg_take = value;
+            break;
+        case F::DmgSave:
+            v.dmg_save = value;
+            break;
+        case F::DmgTime:
+            v.dmgtime = value;
+            break;
+        case F::Speed:
+            v.speed = value;
+            break;
+        case F::MaxSpeed:
+            v.maxspeed = value;
+            break;
+        case F::YawSpeed:
+            v.yaw_speed = value;
+            break;
+        case F::Gravity:
+            v.gravity = value;
+            break;
+        case F::Friction:
+            v.friction = value;
+            break;
+        case F::NextThink:
+            v.nextthink = value;
+            break;
+        case F::LTime:
+            v.ltime = value;
+            break;
+        case F::Frame:
+            v.frame = value;
+            break;
+        case F::FrameRate:
+            v.framerate = value;
+            break;
+        case F::AnimTime:
+            v.animtime = value;
+            break;
+        case F::Scale:
+            v.scale = value;
+            break;
+        case F::RenderAmt:
+            v.renderamt = value;
+            break;
+        case F::AirFinished:
+            v.air_finished = value;
+            break;
+        case F::PainFinished:
+            v.pain_finished = value;
+            break;
+        case F::RadsuitFinished:
+            v.radsuit_finished = value;
+            break;
+        case F::Fov:
+            v.fov = value;
+            break;
+        case F::FallVelocity:
+            v.flFallVelocity = value;
+            break;
+        case F::FUser1:
+            v.fuser1 = value;
+            break;
+        case F::FUser2:
+            v.fuser2 = value;
+            break;
+        case F::FUser3:
+            v.fuser3 = value;
+            break;
+        case F::FUser4:
+            v.fuser4 = value;
+            break;
+        default:
+            break;
+        }
+    }
+    static int FastGetEntVarsInt(void*, int idx, int serial, hl::scripting::EntVarsFieldId field) noexcept {
+        using F = hl::scripting::EntVarsFieldId;
+        edict_t* e = ResolveLiveEdictFast(idx, serial);
+        if (e == nullptr)
+            return 0;
+        const entvars_t& v = e->v;
+        switch (field) {
+        case F::DeadFlag:
+            return v.deadflag;
+        case F::Effects:
+            return v.effects;
+        case F::Skin:
+            return v.skin;
+        case F::Body:
+            return v.body;
+        case F::Sequence:
+            return v.sequence;
+        case F::GaitSequence:
+            return v.gaitsequence;
+        case F::Solid:
+            return v.solid;
+        case F::MoveType:
+            return v.movetype;
+        case F::Flags:
+            return v.flags;
+        case F::SpawnFlags:
+            return v.spawnflags;
+        case F::WaterLevel:
+            return v.waterlevel;
+        case F::WaterType:
+            return v.watertype;
+        case F::RenderMode:
+            return v.rendermode;
+        case F::RenderFx:
+            return v.renderfx;
+        case F::ModelIndex:
+            return v.modelindex;
+        case F::ViewModel:
+            return v.viewmodel;
+        case F::WeaponModel:
+            return v.weaponmodel;
+        case F::Weapons:
+            return v.weapons;
+        case F::Button:
+            return v.button;
+        case F::OldButtons:
+            return v.oldbuttons;
+        case F::Impulse:
+            return v.impulse;
+        case F::ColorMap:
+            return v.colormap;
+        case F::Team:
+            return v.team;
+        case F::LightLevel:
+            return v.light_level;
+        case F::FixAngle:
+            return v.fixangle;
+        case F::PlayerClass:
+            return v.playerclass;
+        case F::WeaponAnim:
+            return v.weaponanim;
+        case F::PushMsec:
+            return v.pushmsec;
+        case F::BInDuck:
+            return v.bInDuck;
+        case F::GroupInfo:
+            return v.groupinfo;
+        case F::IUser1:
+            return v.iuser1;
+        case F::IUser2:
+            return v.iuser2;
+        case F::IUser3:
+            return v.iuser3;
+        case F::IUser4:
+            return v.iuser4;
+        default:
+            return 0;
+        }
+    }
+    static void FastSetEntVarsInt(void*, int idx, int serial, hl::scripting::EntVarsFieldId field, int value) noexcept {
+        using F = hl::scripting::EntVarsFieldId;
+        edict_t* e = ResolveLiveEdictFast(idx, serial);
+        if (e == nullptr)
+            return;
+        entvars_t& v = e->v;
+        switch (field) {
+        case F::DeadFlag:
+            v.deadflag = value;
+            break;
+        case F::Effects:
+            v.effects = value;
+            break;
+        case F::Skin:
+            v.skin = value;
+            break;
+        case F::Body:
+            v.body = value;
+            break;
+        case F::Sequence:
+            v.sequence = value;
+            break;
+        case F::GaitSequence:
+            v.gaitsequence = value;
+            break;
+        case F::Solid:
+            v.solid = value;
+            break;
+        case F::MoveType:
+            v.movetype = value;
+            break;
+        case F::Flags:
+            v.flags = value;
+            break;
+        case F::SpawnFlags:
+            v.spawnflags = value;
+            break;
+        case F::WaterLevel:
+            v.waterlevel = value;
+            break;
+        case F::WaterType:
+            v.watertype = value;
+            break;
+        case F::RenderMode:
+            v.rendermode = value;
+            break;
+        case F::RenderFx:
+            v.renderfx = value;
+            break;
+        case F::ModelIndex:
+            v.modelindex = value;
+            break;
+        case F::ViewModel:
+            v.viewmodel = value;
+            break;
+        case F::WeaponModel:
+            v.weaponmodel = value;
+            break;
+        case F::Weapons:
+            v.weapons = value;
+            break;
+        case F::Button:
+            v.button = value;
+            break;
+        case F::OldButtons:
+            v.oldbuttons = value;
+            break;
+        case F::Impulse:
+            v.impulse = value;
+            break;
+        case F::ColorMap:
+            v.colormap = value;
+            break;
+        case F::Team:
+            v.team = value;
+            break;
+        case F::LightLevel:
+            v.light_level = value;
+            break;
+        case F::FixAngle:
+            v.fixangle = value;
+            break;
+        case F::PlayerClass:
+            v.playerclass = value;
+            break;
+        case F::WeaponAnim:
+            v.weaponanim = value;
+            break;
+        case F::PushMsec:
+            v.pushmsec = value;
+            break;
+        case F::BInDuck:
+            v.bInDuck = value;
+            break;
+        case F::GroupInfo:
+            v.groupinfo = value;
+            break;
+        case F::IUser1:
+            v.iuser1 = value;
+            break;
+        case F::IUser2:
+            v.iuser2 = value;
+            break;
+        case F::IUser3:
+            v.iuser3 = value;
+            break;
+        case F::IUser4:
+            v.iuser4 = value;
+            break;
+        default:
+            break;
+        }
+    }
+    static hl::scripting::Vec3Value FastGetEntVarsVec(void*, int idx, int serial,
+                                                      hl::scripting::EntVarsFieldId field) noexcept {
+        using F = hl::scripting::EntVarsFieldId;
+        hl::scripting::Vec3Value out{};
+        edict_t* e = ResolveLiveEdictFast(idx, serial);
+        if (e == nullptr)
+            return out;
+        const entvars_t& v = e->v;
+        const vec3_t* src = nullptr;
+        switch (field) {
+        case F::Origin:
+            src = &v.origin;
+            break;
+        case F::OldOrigin:
+            src = &v.oldorigin;
+            break;
+        case F::Velocity:
+            src = &v.velocity;
+            break;
+        case F::BaseVelocity:
+            src = &v.basevelocity;
+            break;
+        case F::MoveDir:
+            src = &v.movedir;
+            break;
+        case F::Angles:
+            src = &v.angles;
+            break;
+        case F::AVelocity:
+            src = &v.avelocity;
+            break;
+        case F::PunchAngle:
+            src = &v.punchangle;
+            break;
+        case F::VAngle:
+            src = &v.v_angle;
+            break;
+        case F::AbsMin:
+            src = &v.absmin;
+            break;
+        case F::AbsMax:
+            src = &v.absmax;
+            break;
+        case F::Mins:
+            src = &v.mins;
+            break;
+        case F::Maxs:
+            src = &v.maxs;
+            break;
+        case F::Size:
+            src = &v.size;
+            break;
+        case F::ViewOfs:
+            src = &v.view_ofs;
+            break;
+        case F::RenderColor:
+            src = &v.rendercolor;
+            break;
+        case F::VUser1:
+            src = &v.vuser1;
+            break;
+        case F::VUser2:
+            src = &v.vuser2;
+            break;
+        case F::VUser3:
+            src = &v.vuser3;
+            break;
+        case F::VUser4:
+            src = &v.vuser4;
+            break;
+        default:
+            return out;
+        }
+        return {src->x, src->y, src->z};
+    }
+    static void FastSetEntVarsVec(void*, int idx, int serial, hl::scripting::EntVarsFieldId field,
+                                  const hl::scripting::Vec3Value& value) noexcept {
+        using F = hl::scripting::EntVarsFieldId;
+        edict_t* e = ResolveLiveEdictFast(idx, serial);
+        if (e == nullptr)
+            return;
+        entvars_t& v = e->v;
+        vec3_t* dst = nullptr;
+        switch (field) {
+        case F::Origin:
+            dst = &v.origin;
+            break;
+        case F::OldOrigin:
+            dst = &v.oldorigin;
+            break;
+        case F::Velocity:
+            dst = &v.velocity;
+            break;
+        case F::BaseVelocity:
+            dst = &v.basevelocity;
+            break;
+        case F::MoveDir:
+            dst = &v.movedir;
+            break;
+        case F::Angles:
+            dst = &v.angles;
+            break;
+        case F::AVelocity:
+            dst = &v.avelocity;
+            break;
+        case F::PunchAngle:
+            dst = &v.punchangle;
+            break;
+        case F::VAngle:
+            dst = &v.v_angle;
+            break;
+        case F::AbsMin:
+            dst = &v.absmin;
+            break;
+        case F::AbsMax:
+            dst = &v.absmax;
+            break;
+        case F::Mins:
+            dst = &v.mins;
+            break;
+        case F::Maxs:
+            dst = &v.maxs;
+            break;
+        case F::Size:
+            dst = &v.size;
+            break;
+        case F::ViewOfs:
+            dst = &v.view_ofs;
+            break;
+        case F::RenderColor:
+            dst = &v.rendercolor;
+            break;
+        case F::VUser1:
+            dst = &v.vuser1;
+            break;
+        case F::VUser2:
+            dst = &v.vuser2;
+            break;
+        case F::VUser3:
+            dst = &v.vuser3;
+            break;
+        case F::VUser4:
+            dst = &v.vuser4;
+            break;
+        default:
+            return;
+        }
+        dst->x = value.x;
+        dst->y = value.y;
+        dst->z = value.z;
+    }
+
     static edict_t* ResolveLiveEdict(int idx) noexcept {
         if (idx < 0 || gpGlobals == nullptr || idx >= gpGlobals->maxEntities ||
             g_engfuncs.pfnPEntityOfEntIndex == nullptr) {
@@ -1746,6 +2507,15 @@ private:
     }
     static CSquadMonster* ResolveSquad(int idx) noexcept {
         return dynamic_cast<CSquadMonster*>(ResolveBaseEntity(idx));
+    }
+    static CBasePlayerItem* ResolveWeaponItem(int idx) noexcept {
+        return dynamic_cast<CBasePlayerItem*>(ResolveBaseEntity(idx));
+    }
+    static CBasePlayerWeapon* ResolveWeapon(int idx) noexcept {
+        return dynamic_cast<CBasePlayerWeapon*>(ResolveBaseEntity(idx));
+    }
+    static CBasePlayer* ResolvePlayer(int idx) noexcept {
+        return dynamic_cast<CBasePlayer*>(ResolveBaseEntity(idx));
     }
 #endif
 };
@@ -2079,13 +2849,13 @@ class CScriptedMonster : public CSquadMonster {
 public:
     char m_mapClassname[64] = {};
     hl::scripting::EntityHandle m_scriptHandle;
-    std::uint32_t m_activeVirtualMask = 0;
+    std::uint64_t m_activeVirtualMask = 0;
 
     struct ScopedVirtualBit {
-        std::uint32_t* mask;
-        std::uint32_t bit;
-        ScopedVirtualBit(std::uint32_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
-            : mask(m), bit(1u << static_cast<std::uint32_t>(slot)) {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
             *mask |= bit;
         }
         ~ScopedVirtualBit() noexcept {
@@ -2105,7 +2875,7 @@ public:
     const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
                                                                  asIScriptFunction*& outFn) noexcept {
         outFn = nullptr;
-        const std::uint32_t bit = 1u << static_cast<std::uint32_t>(slot);
+        const std::uint64_t bit = 1ULL << static_cast<std::uint64_t>(slot);
         if ((m_activeVirtualMask & bit) != 0u || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
             return nullptr;
         }
@@ -2226,16 +2996,18 @@ public:
         }
         std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
         std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::KeyValue,
-                [&k, &v](asIScriptContext& ctx) {
-                    ctx.SetArgObject(0, &k);
-                    ctx.SetArgObject(1, &v);
-                },
-                [](asIScriptContext&) {})) {
-            CSquadMonster::KeyValue(pkvd);
-        } else {
+        bool handled = false;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::KeyValue,
+            [&k, &v](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, &k);
+                ctx.SetArgObject(1, &v);
+            },
+            [&handled](asIScriptContext& ctx) { handled = ctx.GetReturnByte() != 0; });
+        if (ok && handled) {
             pkvd->fHandled = TRUE;
+        } else {
+            CSquadMonster::KeyValue(pkvd);
         }
     }
     void SetYawSpeed() override {
@@ -2513,6 +3285,265 @@ public:
     }
 };
 
+class CScriptedWeapon : public CBasePlayerWeapon {
+public:
+    char m_mapClassname[64] = {};
+    char m_itemName[64] = {};
+    char m_itemAmmo1[64] = {};
+    char m_itemAmmo2[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            edict_t* entEdict = ENT(pev);
+            if (entEdict != nullptr) {
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
+            }
+        }
+    }
+
+    const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
+                                                                 asIScriptFunction*& outFn) noexcept {
+        outFn = nullptr;
+        const std::uint64_t bit = 1ULL << static_cast<std::uint64_t>(slot);
+        if ((m_activeVirtualMask & bit) != 0u || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
+            return nullptr;
+        }
+        const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
+        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
+            return nullptr;
+        }
+        asIScriptFunction* fn = entry->vtable.Get(slot);
+        if (fn == nullptr) {
+            return nullptr;
+        }
+        outFn = fn;
+        return entry;
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = ResolveCallable(slot, fn);
+        if (entry == nullptr || fn == nullptr) {
+            return false;
+        }
+        EnsureValidHandle();
+        asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr) {
+            return false;
+        }
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::Spawn();
+        }
+    }
+    void Precache() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::Precache();
+        }
+    }
+    void KeyValue(KeyValueData* pkvd) override {
+        if (pkvd == nullptr) {
+            return;
+        }
+        std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
+        std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
+        bool handled = false;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::KeyValue,
+            [&k, &v](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, &k);
+                ctx.SetArgObject(1, &v);
+            },
+            [&handled](asIScriptContext& ctx) { handled = ctx.GetReturnByte() != 0; });
+        if (ok && handled) {
+            pkvd->fHandled = TRUE;
+        } else {
+            CBasePlayerWeapon::KeyValue(pkvd);
+        }
+    }
+    int GetItemInfo(ItemInfo* p) override {
+        if (p == nullptr) {
+            return 0;
+        }
+        hl::scripting::ScriptItemInfo info;
+        bool filled = false;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::GetItemInfo,
+            [&info](asIScriptContext& ctx) { ctx.SetArgObject(0, &info); },
+            [&filled](asIScriptContext& ctx) { filled = ctx.GetReturnByte() != 0; });
+        if (!ok || !filled) {
+            return CBasePlayerWeapon::GetItemInfo(p);
+        }
+        std::snprintf(m_itemName, sizeof(m_itemName), "%s", info.pszName.c_str());
+        std::snprintf(m_itemAmmo1, sizeof(m_itemAmmo1), "%s", info.pszAmmo1.c_str());
+        std::snprintf(m_itemAmmo2, sizeof(m_itemAmmo2), "%s", info.pszAmmo2.c_str());
+        p->pszName = m_itemName[0] != '\0' ? m_itemName : nullptr;
+        p->pszAmmo1 = m_itemAmmo1[0] != '\0' ? m_itemAmmo1 : nullptr;
+        p->iMaxAmmo1 = info.iMaxAmmo1;
+        p->pszAmmo2 = m_itemAmmo2[0] != '\0' ? m_itemAmmo2 : nullptr;
+        p->iMaxAmmo2 = info.iMaxAmmo2;
+        p->iMaxClip = info.iMaxClip;
+        p->iSlot = info.iSlot;
+        p->iPosition = info.iPosition;
+        p->iId = info.iId;
+        p->iWeight = info.iWeight;
+        p->iFlags = info.iFlags;
+        return 1;
+    }
+    void ClearPendingFallThink() noexcept {
+        if (m_pPlayer != nullptr && m_pfnThink == static_cast<void (CBaseEntity::*)()>(&CBasePlayerItem::FallThink)) {
+            SetThink(nullptr);
+        }
+    }
+    BOOL Deploy() override {
+        ClearPendingFallThink();
+        bool ret = false;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Deploy, [](asIScriptContext&) {},
+                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
+            return CBasePlayerWeapon::Deploy();
+        }
+        return ret ? TRUE : FALSE;
+    }
+    void Holster(int skiplocal = 0) override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Holster,
+                [skiplocal](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(skiplocal)); },
+                [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::Holster(skiplocal);
+        }
+    }
+    BOOL CanDeploy() override {
+        bool ret = false;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::CanDeploy, [](asIScriptContext&) {},
+                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
+            return CBasePlayerWeapon::CanDeploy();
+        }
+        return ret ? TRUE : FALSE;
+    }
+    BOOL CanHolster() override {
+        bool ret = false;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::CanHolster, [](asIScriptContext&) {},
+                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
+            return CBasePlayerWeapon::CanHolster();
+        }
+        return ret ? TRUE : FALSE;
+    }
+    void PrimaryAttack() override {
+        ClearPendingFallThink();
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::PrimaryAttack, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::PrimaryAttack();
+        }
+    }
+    void SecondaryAttack() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::SecondaryAttack, [](asIScriptContext&) {},
+                [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::SecondaryAttack();
+        }
+    }
+    void Reload() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Reload, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::Reload();
+        }
+    }
+    void WeaponIdle() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::WeaponIdle, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::WeaponIdle();
+        }
+    }
+    void ItemPostFrame() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::ItemPostFrame, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::ItemPostFrame();
+        }
+    }
+    int AddToPlayer(CBasePlayer* pPlayer) override {
+        if (pPlayer == nullptr || pPlayer->pev == nullptr) {
+            return CBasePlayerWeapon::AddToPlayer(pPlayer);
+        }
+        edict_t* pe = ENT(pPlayer->pev);
+        hl::scripting::EntityHandle ph = (pe != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
+                                             ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(pe))
+                                             : hl::scripting::EntityHandle::Invalid();
+        bool ret = false;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::AddToPlayer,
+                [&ph](asIScriptContext& ctx) { ctx.SetArgObject(0, &ph); },
+                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
+            return CBasePlayerWeapon::AddToPlayer(pPlayer);
+        }
+        return ret ? TRUE : FALSE;
+    }
+    BOOL UseDecrement() override {
+        bool ret = false;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::UseDecrement, [](asIScriptContext&) {},
+                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
+            return CBasePlayerWeapon::UseDecrement();
+        }
+        return ret ? TRUE : FALSE;
+    }
+    void Think() override {
+        if (m_pfnThink != nullptr) {
+            CBasePlayerWeapon::Think();
+            return;
+        }
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+            CBasePlayerWeapon::Think();
+        }
+    }
+};
+
+static bool DerivesFromScriptType(const asITypeInfo* type, const char* targetBaseName) noexcept {
+    for (const asITypeInfo* cur = type; cur != nullptr; cur = cur->GetBaseType()) {
+        const char* name = cur->GetName();
+        if (name != nullptr && std::strcmp(name, targetBaseName) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s* pev, void* userData) {
     auto* rt = static_cast<hl::scripting::ScriptRuntime*>(userData);
     if (rt == nullptr || mapClassname == nullptr || pev == nullptr || !rt->IsInitialized() ||
@@ -2522,12 +3553,28 @@ static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s*
     if (std::strlen(mapClassname) >= sizeof(CScriptedMonster::m_mapClassname)) {
         return 0;
     }
-    if (rt->GetEntityReplacements().Find(mapClassname) == nullptr) {
+    const auto* entry = rt->GetEntityReplacements().Find(mapClassname);
+    if (entry == nullptr) {
         return 0;
     }
     edict_t* entEdict = ENT(pev);
     if (entEdict == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr || GET_PRIVATE(entEdict) != nullptr) {
         return 0;
+    }
+    const hl::scripting::EntityHandle handle = rt->MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
+    if (DerivesFromScriptType(entry->scriptType, "CBasePlayerWeapon")) {
+        CScriptedWeapon* wep = new (pev) CScriptedWeapon;
+        if (wep == nullptr) {
+            return 0;
+        }
+        wep->pev = pev;
+        std::snprintf(wep->m_mapClassname, sizeof(wep->m_mapClassname), "%s", mapClassname);
+        wep->m_scriptHandle = handle;
+        asIScriptObject* obj = rt->CreateReplacedEntityInstance(wep->m_mapClassname, wep->m_scriptHandle);
+        if (obj != nullptr) {
+            obj->Release();
+        }
+        return 1;
     }
     CScriptedMonster* ent = new (pev) CScriptedMonster;
     if (ent == nullptr) {
@@ -2535,7 +3582,7 @@ static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s*
     }
     ent->pev = pev;
     std::snprintf(ent->m_mapClassname, sizeof(ent->m_mapClassname), "%s", mapClassname);
-    ent->m_scriptHandle = rt->MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
+    ent->m_scriptHandle = handle;
     asIScriptObject* obj = rt->CreateReplacedEntityInstance(ent->m_mapClassname, ent->m_scriptHandle);
     if (obj != nullptr) {
         obj->Release();

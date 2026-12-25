@@ -93,6 +93,9 @@ private:
 namespace {
 
 ClientScriptRuntime* ActiveClientRuntime() noexcept {
+    if (void* tls = ScriptContextPool::GetActiveUserRuntime()) {
+        return static_cast<ClientScriptRuntime*>(tls);
+    }
     asIScriptContext* ctx = asGetActiveContext();
     if (ctx == nullptr || ctx->GetEngine() == nullptr) {
         return nullptr;
@@ -600,6 +603,7 @@ bool ClientScriptRuntime::EnsureInitialized(std::string& outError) {
     BudgetConfig budget;
     budget.budgetMs = m_host->GetBudgetMs();
     budget.budgetSteps = m_host->GetBudgetSteps();
+    m_pool.AttachUserRuntime(this);
     if (!m_pool.Attach(m_engine.Ref(), *m_hostAdapter, budget, outError)) {
         m_pool.DetachCallbacks();
         m_pool.DrainAndRelease();

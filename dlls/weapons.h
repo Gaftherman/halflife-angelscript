@@ -503,7 +503,7 @@ private:
 };
 
 
-class CCrowbar : public CBasePlayerWeapon
+class AS_ENTITY(weapon_crowbar, expose_all, hook_virtuals, replaceable) CCrowbar : public CBasePlayerWeapon
 {
 public:
 	void Spawn( void );

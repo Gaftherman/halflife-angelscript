@@ -123,6 +123,10 @@ public:
     void DiscardModuleBounded(const std::string& moduleName);
 
     static std::string FormatExceptionDiagnostic(asIScriptContext& ctx);
+    void AttachUserRuntime(void* runtime) noexcept {
+        m_userRuntime = runtime;
+    }
+    static void* GetActiveUserRuntime() noexcept;
     static void JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept;
 
 private:
@@ -150,6 +154,7 @@ private:
     ActiveBudgetState* m_activeBudget = nullptr;
     ActiveBudgetState m_ownedBudget;
     std::size_t m_loadingOverrideDepth = 0;
+    void* m_userRuntime = nullptr;
     bool m_internalOwnsBudget = false;
     bool m_rejectContextRequests = false;
     bool m_callbacksInstalled = false;

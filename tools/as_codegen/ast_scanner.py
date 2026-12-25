@@ -103,6 +103,7 @@ class ClassInfo:
     fields: List[FieldInfo] = field(default_factory=list)
     hook_methods: List[MethodInfo] = field(default_factory=list)
     factory_match: Optional[Tuple[int, int, str]] = None
+    factory_source: Optional[str] = None
 
 
 @dataclass
@@ -579,6 +580,8 @@ def scan_compile_commands(
                             info.factory_match = find_factory_macro(
                                 tu_raw_bytes, factory_macro, class_annot.entity_name, cname
                             )
+                            if info.factory_match is not None:
+                                info.factory_source = rel_tu
                         classes[cname] = info
                         if in_tu:
                             tu_classes[cname] = info
@@ -638,6 +641,19 @@ def scan_compile_commands(
                 walk(ch)
 
         walk(tu.cursor)
+
+        for cname, cinfo in list(classes.items()):
+            if (
+                cinfo.annotation.replaceable
+                and cinfo.annotation.entity_name
+                and cinfo.factory_match is None
+                and cname not in tu_classes
+            ):
+                fm = find_factory_macro(tu_raw_bytes, factory_macro, cinfo.annotation.entity_name, cname)
+                if fm is not None:
+                    cinfo.factory_match = fm
+                    cinfo.factory_source = rel_tu
+                    tu_classes[cname] = cinfo
 
         for cname, cinfo in sorted(tu_classes.items()):
             if cinfo.annotation.kind != "as_entity":

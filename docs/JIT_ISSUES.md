@@ -2,7 +2,7 @@
 
 This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`).
 
-All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4c7c8348b87a3492049c0f6bd66`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
+All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `a6037248b0cfb8dc7ca496634e0e477720d1f6ca630d956f1836ce8d57fa1e95`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
 
 ## Summary of Patched Upstream Issues
 
@@ -14,6 +14,7 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 | JIT-004 | `8505a4b` | Portability / ABI | `config.hpp`, `bytecode2c.cpp`, `runtime.{hpp,cpp}` (`LINUX_GCC_X86`, MSVC guards) | Fixed in patch |
 | JIT-005 | `f7b1a92` | Blocker (AOT `/TC`) | `include/angelsea/detail/bytecode2c.hpp` (`emitted_forward_decls`) | Fixed in patch |
 | JIT-006 | `2a846c8` | Safety / Budgeting | `runtime.{hpp,cpp}`, `runtimeheader.hpp`, `mirjit.cpp`, `bytecode2c.cpp` (`asea_set_poll_steps_callback`, non-leaf entry call polling) | Fixed in patch |
+| JIT-007 | `b424a9e` | Safety / Performance | `runtime.cpp`, `bytecode2c.cpp` (atomic poll steps callback, `asBC_ALLOC` entry polling, Win32 `cdecl` `sret`) | Fixed in patch |
 
 ## JIT-001: Invalid Enum Values in `JitConfig` Defaults Under UBSan
 
@@ -73,6 +74,14 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
   3. Routes peephole-fused `virtins::FusedCompareJump` branches through `emit_cond_branch` so tight `for`/`while` loops cannot bypass backedge suspend polling.
   4. Transitions `ctx.m_status = asEXECUTION_SUSPENDED` in `asea_poll_suspend` and `asea_poll_suspend_steps` whenever `m_doSuspend` is set (matching `asCContext::Abort()` leaving `m_status == asEXECUTION_ACTIVE`), preventing the VM from re-entering `jitFunction` at `asBC_JitEntry` on suspend/abort.
 - **Guard note:** Standalone contexts without an active `ScriptContextPool` (`g_tlsActivePool == nullptr`) return safely without aborting.
+
+## JIT-007: Atomic Poll Steps Callback, `asBC_ALLOC` Entry Polling, and Win32 `cdecl` `sret`
+
+- **Fix (`b424a9e`):**
+  1. Replaces the raw `g_poll_steps_cb` function pointer in `src/angelsea/detail/runtime.cpp` with `std::atomic<asea_poll_steps_cb>` (release/acquire ordering) so `ScriptJitManager::DetachBeforeEngineShutdown()` safely clears the callback.
+  2. Includes `op == asBC_ALLOC` in `has_script_call` inside `src/angelsea/detail/bytecode2c.cpp` so functions allocating script objects via constructors also emit non-leaf entry polling (`Timeout` preemption on object-allocating recursion).
+  3. Enables `ret_ptr` as arg 0 for `AbiMask::WINDOWS_MSVC_X86` when `is_complex_passed_by_value(fn.returnType)` and calling convention is `ICC_CDECL`, `ICC_CDECL_OBJFIRST`, or `ICC_CDECL_OBJLAST` (leaving `thiscall`, `stdcall`, and `LINUX_GCC_X86` unchanged). This raises `monster_human_grunt.aot.{dll,so}` direct AOT coverage from `343` to `508` functions (`0` fallbacks) and unlocks `weapon_crowbar.aot.{dll,so}` (`485` functions verified offline / `483` loaded in live HLDS `c1a3a`).
+- **Stack elision (`ScriptJitManager`):** Stage 7 enables `cfg.experimental_stack_elision = true` in `SafeFast` (Mode 1) and `MaxPerf` (Mode 2), verified across Win32, Linux x86, and Linux x64 strict sanitizers (`0` findings).
 
 ## Mode 1 (`SafeFast`) vs Mode 2 (`MaxPerf`) Caveats and Open Issues
 

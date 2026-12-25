@@ -323,7 +323,6 @@ void EnsureGruntSchedules() {
 
 [Hook("MapPrecache")]
 void OnGruntMapPrecache() {
-    g_gruntSchedulesReady = false;
     EnsureGruntSchedules();
 }
 
@@ -392,10 +391,12 @@ class ScriptedHGrunt : CSquadMonster {
         iShotgunShell = Engine::PrecacheModel("models/shotgunshell.mdl");
     }
 
-    void KeyValue(const string &in key, const string &in value) {
+    bool KeyValue(const string &in key, const string &in value) {
         if (key == "weapons") {
             weapons = parseInt(value);
+            return true;
         }
+        return false;
     }
 
     void Spawn() {
@@ -454,7 +455,11 @@ class ScriptedHGrunt : CSquadMonster {
     }
 
     int IRelationship(const EHANDLE &in target) {
-        return IRelationshipBase(target);
+        string cls = Server::GetEntityClassname(target);
+        if (cls == "monster_alien_grunt" || cls == "monster_gargantua") {
+            return R_NM;
+        }
+        return CBaseMonster::IRelationship(target);
     }
 
     void SetYawSpeed() {
@@ -475,7 +480,7 @@ class ScriptedHGrunt : CSquadMonster {
     }
 
     void SetActivity(int newActivity) {
-        SetActivityBase(newActivity);
+        CBaseMonster::SetActivity(newActivity);
     }
 
     void PrescheduleThink() {
@@ -484,7 +489,7 @@ class ScriptedHGrunt : CSquadMonster {
                 flLastEnemySightTime = gpGlobals.time;
             }
         }
-        PrescheduleThinkBase();
+        CBaseMonster::PrescheduleThink();
     }
 
     bool FCanCheckAttacks() {
@@ -555,7 +560,6 @@ class ScriptedHGrunt : CSquadMonster {
         Engine::EjectBrass(src, brassVel, pev.angles.y, iBrassShell, TE_BOUNCE_SHELL);
         pev.effects = pev.effects | EF_MUZZLEFLASH;
         cAmmoLoaded--;
-        Engine::EmitSound(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun1.wav", 1.0f, ATTN_NORM, 0, 94 + Engine::RandomLong(0, 15));
     }
 
     void Shotgun() {
@@ -578,6 +582,7 @@ class ScriptedHGrunt : CSquadMonster {
     }
 
     void Kick() {
+        Engine::MakeVectors(pev.angles);
         TraceResult tr;
         Engine::TraceHull(pev.origin, pev.origin + gpGlobals.v_forward * 70.0f, DONT_IGNORE_MONSTERS, HULL_HEAD, this.edict, tr);
         if (tr.flFraction < 1.0f && Server::IsHandleValid(tr.pHit)) {
@@ -586,8 +591,14 @@ class ScriptedHGrunt : CSquadMonster {
                 dmg = 10.0f;
             }
             Engine::EmitSound(this.edict, CHAN_WEAPON, "zombie/claw_miss2.wav", 1.0f, ATTN_NORM, 0, 100);
-            float curHp = Server::GetEntityHealth(tr.pHit);
-            Server::SetEntityHealth(tr.pHit, curHp - dmg);
+            entvars_t@ hurtPev = Server::GetEntVars(tr.pHit);
+            if (hurtPev !is null) {
+                Vector punch = hurtPev.punchangle;
+                punch.x = 15.0f;
+                hurtPev.punchangle = punch;
+                hurtPev.velocity = hurtPev.velocity + gpGlobals.v_forward * 100.0f + gpGlobals.v_up * 50.0f;
+            }
+            Engine::TakeDamage(tr.pHit, this.pev, this.pev, dmg, DMG_CLUB);
         }
     }
 
@@ -604,6 +615,11 @@ class ScriptedHGrunt : CSquadMonster {
         case HGRUNT_AE_BURST1:
             if ((weapons & HGRUNT_9MMAR) != 0) {
                 Shoot();
+                if (Engine::RandomLong(0, 1) != 0) {
+                    Engine::EmitSound(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun1.wav", 1.0f, ATTN_NORM, 0, 100);
+                } else {
+                    Engine::EmitSound(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun2.wav", 1.0f, ATTN_NORM, 0, 100);
+                }
             } else {
                 Shotgun();
             }
@@ -650,7 +666,7 @@ class ScriptedHGrunt : CSquadMonster {
             break;
         }
         default:
-            HandleAnimEventBase(evt);
+            CBaseMonster::HandleAnimEvent(evt);
             break;
         }
     }
@@ -665,7 +681,7 @@ class ScriptedHGrunt : CSquadMonster {
         if (ptr.iHitgroup == HITGROUP_HEAD && (bitsDamageType & HGRUNT_DMG_HEADSHOT) != 0 && flDamage >= HGRUNT_MINIMUM_HEADSHOT_DAMAGE) {
             flDamage = flDamage * 3.0f;
         }
-        TraceAttackBase(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
+        CBaseMonster::TraceAttack(pevAttacker, flDamage, vecDir, ptr, bitsDamageType);
     }
 
     int TakeDamage(entvars_t@ pevInflictor, entvars_t@ pevAttacker, float flDamage, int bitsDamageType) {
@@ -714,7 +730,7 @@ class ScriptedHGrunt : CSquadMonster {
             }
             SetBodygroup(GUN_GROUP, GUN_NONE);
         }
-        GibMonsterBase();
+        CBaseMonster::GibMonster();
     }
 
     void StartTask(const Task &in task) {
@@ -735,7 +751,7 @@ class ScriptedHGrunt : CSquadMonster {
             MakeIdealYaw(pev.origin + vecTossVelocity * 64.0f);
             break;
         default:
-            StartTaskBase(task);
+            CBaseMonster::StartTask(task);
             break;
         }
     }
@@ -749,7 +765,7 @@ class ScriptedHGrunt : CSquadMonster {
             }
             return;
         }
-        RunTaskBase(task);
+        CBaseMonster::RunTask(task);
     }
 
     int GetSchedule() {

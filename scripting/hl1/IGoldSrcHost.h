@@ -50,7 +50,9 @@ enum class BaseClassId : int {
     CBasePlayerWeapon = 6,
     CZombie = 7,
     CSquadMonster = 8,
-    CHGrunt = 9
+    CHGrunt = 9,
+    CBasePlayer = 10,
+    CCrowbar = 11
 };
 
 enum class EntVarsFieldId : int {
@@ -531,6 +533,90 @@ public:
         return -1;
     }
     virtual void SquadCopyEnemy(int) noexcept {}
+
+    virtual int EntityTakeDamage(int, int, int, float, int) {
+        return 0;
+    }
+    virtual void EntityTraceAttack(int, int, float, const Vec3Value&, const TraceResultValue&, int) {}
+    virtual std::uint32_t PrecacheEvent(int, const std::string&) {
+        return 0;
+    }
+    virtual void PlaybackEvent(int, int, std::uint32_t, float, const Vec3Value&, const Vec3Value&, float, float, int,
+                               int, int, int) {}
+    virtual void DecalGunshot(const TraceResultValue&, int) {}
+    virtual float TextureTypePlaySound(const TraceResultValue&, const Vec3Value&, const Vec3Value&, int) {
+        return 0.0f;
+    }
+    virtual float GetWeaponTimeBase() const noexcept {
+        return GetTime();
+    }
+    virtual bool IsMultiplayer() const noexcept {
+        return false;
+    }
+    virtual bool IsEntityBSPModel(int) const noexcept {
+        return false;
+    }
+    virtual bool CallBaseKeyValue(int, const std::string&, const std::string&) {
+        return false;
+    }
+
+    virtual void WeaponFallInit(int) {}
+    virtual int WeaponGetPlayer(int) const noexcept {
+        return -1;
+    }
+    virtual bool WeaponDefaultDeploy(int, const std::string&, const std::string&, int, const std::string&, int, int) {
+        return false;
+    }
+    virtual bool WeaponDefaultReload(int, int, int, float, int) {
+        return false;
+    }
+    virtual void WeaponSendAnim(int, int, int, int) {}
+    virtual float WeaponGetNextAttackDelay(int, float delay) noexcept {
+        return delay;
+    }
+    virtual bool WeaponCallBaseDeploy(int) {
+        return false;
+    }
+    virtual void WeaponCallBaseHolster(int, int) {}
+    virtual bool WeaponCallBaseCanDeploy(int) {
+        return true;
+    }
+    virtual bool WeaponCallBaseCanHolster(int) {
+        return true;
+    }
+    virtual void WeaponCallBasePrimaryAttack(int) {}
+    virtual void WeaponCallBaseSecondaryAttack(int) {}
+    virtual void WeaponCallBaseReload(int) {}
+    virtual void WeaponCallBaseWeaponIdle(int) {}
+    virtual void WeaponCallBaseItemPostFrame(int) {}
+    virtual bool WeaponCallBaseAddToPlayer(int, int) {
+        return false;
+    }
+    virtual bool WeaponCallBaseUseDecrement(int) {
+        return false;
+    }
+
+    virtual void PlayerSetAnimation(int, int) {}
+    virtual Vec3Value PlayerGetGunPosition(int index) const noexcept {
+        return EntityEyePosition(index);
+    }
+    virtual void PlayerSetNextAttack(int, float) {}
+    virtual void PlayerSetWeaponVolume(int, int) {}
+    virtual void PlayerAddPunchAngle(int, const Vec3Value&) {}
+
+    struct FastEntVarsOps {
+        float (*getFloat)(void* ctx, int index, int serial, EntVarsFieldId field) noexcept = nullptr;
+        void (*setFloat)(void* ctx, int index, int serial, EntVarsFieldId field, float value) noexcept = nullptr;
+        int (*getInt)(void* ctx, int index, int serial, EntVarsFieldId field) noexcept = nullptr;
+        void (*setInt)(void* ctx, int index, int serial, EntVarsFieldId field, int value) noexcept = nullptr;
+        Vec3Value (*getVec)(void* ctx, int index, int serial, EntVarsFieldId field) noexcept = nullptr;
+        void (*setVec)(void* ctx, int index, int serial, EntVarsFieldId field,
+                       const Vec3Value& value) noexcept = nullptr;
+        void* ctx = nullptr;
+    };
+    virtual const FastEntVarsOps* GetFastEntVarsOps() const noexcept {
+        return nullptr;
+    }
 };
 
 } // namespace hl::scripting

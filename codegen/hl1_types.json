@@ -47,6 +47,8 @@
       { "name": "EyePosition", "return_type": "Vector", "params": [], "const": true, "body": "return __hl_native::Entity_EyePosition(this.edict);" },
       { "name": "FVisible", "return_type": "bool", "params": ["const Vector &in vecOrigin"], "const": true, "body": "return __hl_native::Entity_FVisibleVec(this.edict, vecOrigin);" },
       { "name": "FInViewCone", "return_type": "bool", "params": ["const Vector &in vecOrigin"], "const": true, "body": "return __hl_native::Entity_FInViewConeVec(this.edict, vecOrigin);" },
+      { "name": "IsBSPModel", "return_type": "bool", "params": [], "const": true, "body": "return Engine::IsEntityBSPModel(this.edict);" },
+      { "name": "KeyValue", "return_type": "bool", "params": ["const string &in szKeyName", "const string &in szValue"], "const": false, "body": "return __hl_native::CallBase_KeyValue(this.edict, szKeyName, szValue);" },
       { "name": "Remove", "return_type": "void", "params": [], "const": false, "body": "Server::RemoveEntity(this.edict);" }
     ],
     "CBaseAnimating": [
@@ -84,22 +86,22 @@
       { "name": "GetEnemy", "return_type": "EHANDLE", "params": [], "const": true, "body": "return __hl_native::Monster_GetEnemy(this.edict);" },
       { "name": "GetEnemyLKP", "return_type": "Vector", "params": [], "const": true, "body": "return __hl_native::Monster_GetEnemyLKP(this.edict);" },
       { "name": "SetEnemyLKP", "return_type": "void", "params": ["const Vector &in vecPos"], "const": false, "body": "__hl_native::Monster_SetEnemyLKP(this.edict, vecPos);" },
-      { "name": "IRelationshipBase", "return_type": "int", "params": ["const EHANDLE &in target"], "const": false, "body": "return __hl_native::CallBase_IRelationship(this.edict, target);" },
-      { "name": "TraceAttackBase", "return_type": "void", "params": ["entvars_t@ pevAttacker", "float flDamage", "const Vector &in vecDir", "TraceResult &in ptr", "int bitsDamageType"], "const": false, "body": "__hl_native::CallBase_TraceAttack(this.edict, pevAttacker, flDamage, vecDir, ptr, bitsDamageType);" },
-      { "name": "StartTaskBase", "return_type": "void", "params": ["const Task &in task"], "const": false, "body": "__hl_native::CallBase_StartTask(this.edict, task);" },
-      { "name": "RunTaskBase", "return_type": "void", "params": ["const Task &in task"], "const": false, "body": "__hl_native::CallBase_RunTask(this.edict, task);" },
-      { "name": "HandleAnimEventBase", "return_type": "void", "params": ["const MonsterEvent &in evt"], "const": false, "body": "__hl_native::CallBase_HandleAnimEvent(this.edict, evt);" },
-      { "name": "SetActivityBase", "return_type": "void", "params": ["int newActivity"], "const": false, "body": "__hl_native::CallBase_SetActivity(this.edict, newActivity);" },
-      { "name": "GetScheduleBase", "return_type": "int", "params": [], "const": false, "body": "return __hl_native::CallBase_GetSchedule(this.edict);" },
-      { "name": "GetScheduleOfTypeBase", "return_type": "int", "params": ["int schedType"], "const": false, "body": "return __hl_native::CallBase_GetScheduleOfType(this.edict, schedType);" },
-      { "name": "PrescheduleThinkBase", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_PrescheduleThink(this.edict);" },
-      { "name": "GibMonsterBase", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_GibMonster(this.edict);" },
-      { "name": "FCanCheckAttacksBase", "return_type": "bool", "params": [], "const": false, "body": "return __hl_native::CallBase_FCanCheckAttacks(this.edict);" },
-      { "name": "CheckMeleeAttack1Base", "return_type": "bool", "params": ["float flDot", "float flDist"], "const": false, "body": "return __hl_native::CallBase_CheckMeleeAttack1(this.edict, flDot, flDist);" },
-      { "name": "CheckRangeAttack1Base", "return_type": "bool", "params": ["float flDot", "float flDist"], "const": false, "body": "return __hl_native::CallBase_CheckRangeAttack1(this.edict, flDot, flDist);" },
-      { "name": "CheckRangeAttack2Base", "return_type": "bool", "params": ["float flDot", "float flDist"], "const": false, "body": "return __hl_native::CallBase_CheckRangeAttack2(this.edict, flDot, flDist);" },
-      { "name": "ISoundMaskBase", "return_type": "int", "params": [], "const": false, "body": "return __hl_native::CallBase_ISoundMask(this.edict);" },
-      { "name": "SetYawSpeedBase", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_SetYawSpeed(this.edict);" }
+      { "name": "IRelationship", "return_type": "int", "params": ["const EHANDLE &in target"], "const": false, "body": "return __hl_native::CallBase_IRelationship(this.edict, target);" },
+      { "name": "TraceAttack", "return_type": "void", "params": ["entvars_t@ pevAttacker", "float flDamage", "const Vector &in vecDir", "TraceResult &in ptr", "int bitsDamageType"], "const": false, "body": "__hl_native::CallBase_TraceAttack(this.edict, pevAttacker, flDamage, vecDir, ptr, bitsDamageType);" },
+      { "name": "StartTask", "return_type": "void", "params": ["const Task &in task"], "const": false, "body": "__hl_native::CallBase_StartTask(this.edict, task);" },
+      { "name": "RunTask", "return_type": "void", "params": ["const Task &in task"], "const": false, "body": "__hl_native::CallBase_RunTask(this.edict, task);" },
+      { "name": "HandleAnimEvent", "return_type": "void", "params": ["const MonsterEvent &in evt"], "const": false, "body": "__hl_native::CallBase_HandleAnimEvent(this.edict, evt);" },
+      { "name": "SetActivity", "return_type": "void", "params": ["int newActivity"], "const": false, "body": "__hl_native::CallBase_SetActivity(this.edict, newActivity);" },
+      { "name": "GetSchedule", "return_type": "int", "params": [], "const": false, "body": "return __hl_native::CallBase_GetSchedule(this.edict);" },
+      { "name": "GetScheduleOfType", "return_type": "int", "params": ["int schedType"], "const": false, "body": "return __hl_native::CallBase_GetScheduleOfType(this.edict, schedType);" },
+      { "name": "PrescheduleThink", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_PrescheduleThink(this.edict);" },
+      { "name": "GibMonster", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_GibMonster(this.edict);" },
+      { "name": "FCanCheckAttacks", "return_type": "bool", "params": [], "const": false, "body": "return __hl_native::CallBase_FCanCheckAttacks(this.edict);" },
+      { "name": "CheckMeleeAttack1", "return_type": "bool", "params": ["float flDot", "float flDist"], "const": false, "body": "return __hl_native::CallBase_CheckMeleeAttack1(this.edict, flDot, flDist);" },
+      { "name": "CheckRangeAttack1", "return_type": "bool", "params": ["float flDot", "float flDist"], "const": false, "body": "return __hl_native::CallBase_CheckRangeAttack1(this.edict, flDot, flDist);" },
+      { "name": "CheckRangeAttack2", "return_type": "bool", "params": ["float flDot", "float flDist"], "const": false, "body": "return __hl_native::CallBase_CheckRangeAttack2(this.edict, flDot, flDist);" },
+      { "name": "ISoundMask", "return_type": "int", "params": [], "const": false, "body": "return __hl_native::CallBase_ISoundMask(this.edict);" },
+      { "name": "SetYawSpeed", "return_type": "void", "params": [], "const": false, "body": "__hl_native::CallBase_SetYawSpeed(this.edict);" }
     ],
     "CSquadMonster": [
       { "name": "InSquad", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::Squad_InSquad(this.edict);" },
@@ -113,16 +115,37 @@
       { "name": "SquadMember", "return_type": "EHANDLE", "params": ["int iMember"], "const": true, "body": "return __hl_native::Squad_Member(this.edict, iMember);" },
       { "name": "SquadCopyEnemy", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Squad_CopyEnemy(this.edict);" }
     ],
+    "CBasePlayer": [
+      { "name": "SetAnimation", "return_type": "void", "params": ["int playerAnim"], "const": false, "body": "__hl_native::Player_SetAnimation(this.edict, playerAnim);" },
+      { "name": "GetGunPosition", "return_type": "Vector", "params": [], "const": true, "body": "return __hl_native::Player_GetGunPosition(this.edict);" },
+      { "name": "SetNextAttack", "return_type": "void", "params": ["float delay"], "const": false, "body": "__hl_native::Player_SetNextAttack(this.edict, delay);" },
+      { "name": "SetWeaponVolume", "return_type": "void", "params": ["int volume"], "const": false, "body": "__hl_native::Player_SetWeaponVolume(this.edict, volume);" },
+      { "name": "AddPunchAngle", "return_type": "void", "params": ["const Vector &in delta"], "const": false, "body": "__hl_native::Player_AddPunchAngle(this.edict, delta);" }
+    ],
     "CBasePlayerItem": [
-      { "name": "iItemSlot", "return_type": "int", "params": [], "const": true, "body": "return __hl_native::CallWeapon_ItemSlot(this.edict);" }
+      { "name": "iItemSlot", "return_type": "int", "params": [], "const": true, "body": "return __hl_native::CallWeapon_ItemSlot(this.edict);" },
+      { "name": "FallInit", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Weapon_FallInit(this.edict);" },
+      { "name": "GetPlayer", "return_type": "EHANDLE", "params": [], "const": true, "body": "return __hl_native::Weapon_GetPlayer(this.edict);" },
+      { "name": "GetItemInfo", "return_type": "bool", "params": ["ItemInfo &out info"], "const": false, "body": "return false;" },
+      { "name": "AddToPlayer", "return_type": "bool", "params": ["const EHANDLE &in player"], "const": false, "body": "return __hl_native::Weapon_CallBase_AddToPlayer(this.edict, player);" }
     ],
     "CBasePlayerWeapon": [
       { "name": "PrimaryAmmoIndex", "return_type": "int", "params": [], "const": true, "body": "return __hl_native::CallWeapon_PrimaryAmmoIndex(this.edict);" },
       { "name": "CanDeploy", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::CallWeapon_CanDeploy(this.edict);" },
+      { "name": "CanHolster", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::Weapon_CallBase_CanHolster(this.edict);" },
       { "name": "IsUseable", "return_type": "bool", "params": [], "const": true, "body": "return __hl_native::CallWeapon_IsUseable(this.edict);" },
-      { "name": "PrimaryAttack", "return_type": "void", "params": [], "const": false, "body": "" },
-      { "name": "SecondaryAttack", "return_type": "void", "params": [], "const": false, "body": "" },
-      { "name": "Reload", "return_type": "void", "params": [], "const": false, "body": "" }
+      { "name": "Deploy", "return_type": "bool", "params": [], "const": false, "body": "return __hl_native::Weapon_CallBase_Deploy(this.edict);" },
+      { "name": "Holster", "return_type": "void", "params": ["int skiplocal = 0"], "const": false, "body": "__hl_native::Weapon_CallBase_Holster(this.edict, skiplocal);" },
+      { "name": "DefaultDeploy", "return_type": "bool", "params": ["const string &in viewModel", "const string &in weaponModel", "int anim", "const string &in animExt", "int skiplocal = 0", "int body = 0"], "const": false, "body": "return __hl_native::Weapon_DefaultDeploy(this.edict, viewModel, weaponModel, anim, animExt, skiplocal, body);" },
+      { "name": "DefaultReload", "return_type": "bool", "params": ["int clipSize", "int anim", "float delay", "int body = 0"], "const": false, "body": "return __hl_native::Weapon_DefaultReload(this.edict, clipSize, anim, delay, body);" },
+      { "name": "SendWeaponAnim", "return_type": "void", "params": ["int anim", "int skiplocal = 1", "int body = 0"], "const": false, "body": "__hl_native::Weapon_SendWeaponAnim(this.edict, anim, skiplocal, body);" },
+      { "name": "GetNextAttackDelay", "return_type": "float", "params": ["float delay"], "const": false, "body": "return __hl_native::Weapon_GetNextAttackDelay(this.edict, delay);" },
+      { "name": "PrimaryAttack", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Weapon_CallBase_PrimaryAttack(this.edict);" },
+      { "name": "SecondaryAttack", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Weapon_CallBase_SecondaryAttack(this.edict);" },
+      { "name": "Reload", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Weapon_CallBase_Reload(this.edict);" },
+      { "name": "WeaponIdle", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Weapon_CallBase_WeaponIdle(this.edict);" },
+      { "name": "ItemPostFrame", "return_type": "void", "params": [], "const": false, "body": "__hl_native::Weapon_CallBase_ItemPostFrame(this.edict);" },
+      { "name": "UseDecrement", "return_type": "bool", "params": [], "const": false, "body": "return __hl_native::Weapon_CallBase_UseDecrement(this.edict);" }
     ]
   },
   "class_id_order": [
@@ -135,7 +158,9 @@
     "CBasePlayerWeapon",
     "CZombie",
     "CSquadMonster",
-    "CHGrunt"
+    "CHGrunt",
+    "CBasePlayer",
+    "CCrowbar"
   ],
   "abstract_classes": ["CBaseEntity"],
   "dispatch_overrides": {
@@ -152,6 +177,7 @@
     "weapons.h",
     "monsters.h",
     "schedule.h",
-    "squadmonster.h"
+    "squadmonster.h",
+    "player.h"
   ]
 }

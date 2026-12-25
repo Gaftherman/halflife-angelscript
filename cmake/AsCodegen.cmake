@@ -5,6 +5,7 @@ option(HL_BUILD_CODEGEN_TESTS "Build codegen, dispatch, and generic reflection C
 set(HL_REFLECTED_SOURCES
   "dlls/zombie.cpp"
   "dlls/hgrunt.cpp"
+  "dlls/crowbar.cpp"
   CACHE STRING "Semicolon-separated translation units scanned for AS_CLASS/AS_ENTITY annotations"
 )
 
@@ -136,6 +137,7 @@ set(_hl_codegen_deps
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/basemonster.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/squadmonster.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/weapons.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/player.h"
 )
 foreach(_rel_tu IN LISTS HL_REFLECTED_SOURCES)
   list(APPEND _hl_codegen_deps "${CMAKE_CURRENT_SOURCE_DIR}/${_rel_tu}")
@@ -207,6 +209,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       "stage5_metadata_api_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage5MetadataApiTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${HL_STAGE3_METADATA}"
       "stage6_generic_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage6GenericTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${HL_STAGE3_METADATA}"
       "stage6b_hgrunt_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage6BHGruntTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
+      "stage7_weapon_perf_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage7CppVsAsBench.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
     )
       list(GET _test_spec 0 _tname)
       list(GET _test_spec 1 _tsrc)
@@ -217,7 +220,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       target_compile_features(${_tname} PRIVATE cxx_std_20)
       target_link_libraries(${_tname} PRIVATE hl_script_runtime)
       target_include_directories(${_tname} PRIVATE "${HL_STAGE3_GEN_DIR}/cpp")
-      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests")
+      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests" OR _tname STREQUAL "stage7_weapon_perf_tests")
         target_sources(${_tname} PRIVATE "${HL_AS_HOOKS_CPP}")
       endif()
       set_target_properties(${_tname} PROPERTIES

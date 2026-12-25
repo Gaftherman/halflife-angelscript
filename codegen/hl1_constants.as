@@ -217,3 +217,15 @@ const int DEAD_DYING = 1;
 const int DEAD_DEAD = 2;
 const int DEAD_RESPAWNABLE = 3;
 const int DEAD_DISCARDBODY = 4;
+
+const int WEAPON_CROWBAR = 1;
+const int WEAPON_NOCLIP = -1;
+const int CROWBAR_WEIGHT = 0;
+const int FEV_NOTHOST = (1 << 0);
+
+const int PLAYER_IDLE = 0;
+const int PLAYER_WALK = 1;
+const int PLAYER_JUMP = 2;
+const int PLAYER_SUPERJUMP = 3;
+const int PLAYER_DIE = 4;
+const int PLAYER_ATTACK1 = 5;

@@ -68,6 +68,24 @@ int ScriptScheduleRegistry::RegisterSchedule(std::uint64_t moduleId, bool isLoad
         return -1;
     }
 
+    for (const auto& [existingId, existing] : m_active) {
+        (void)existingId;
+        if (existing && existing->moduleId == moduleId && existing->name == name) {
+            outError = "Duplicate schedule name in module: " + name;
+            return -1;
+        }
+    }
+    if (isLoading) {
+        if (PendingSchedules* st = FindStaging(moduleId)) {
+            for (const auto& existing : st->entries) {
+                if (existing && existing->name == name) {
+                    outError = "Duplicate staged schedule name in module: " + name;
+                    return -1;
+                }
+            }
+        }
+    }
+
     auto entry = std::make_unique<ScriptScheduleEntry>();
     entry->id = m_nextId++;
     entry->moduleId = moduleId;

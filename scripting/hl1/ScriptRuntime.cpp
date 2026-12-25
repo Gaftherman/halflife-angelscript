@@ -14,6 +14,7 @@ ScriptRuntime::~ScriptRuntime() noexcept {
 
 bool ScriptRuntime::AttachHost(IGoldSrcHost& host) {
     m_host = &host;
+    m_fastEntVarsOps = host.GetFastEntVarsOps();
     m_globalVars.Attach(this);
     return true;
 }
@@ -48,6 +49,7 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     BudgetConfig budget;
     budget.budgetMs = m_host->GetBudgetMs();
     budget.budgetSteps = m_host->GetBudgetSteps();
+    m_pool.AttachUserRuntime(this);
     if (!m_pool.Attach(m_engine.Ref(), *m_host, budget, outError)) {
         m_host->LogError("[hl_as] ScriptContextPool attach failed: " + outError);
         m_pool.DetachCallbacks();

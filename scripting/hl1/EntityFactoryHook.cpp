@@ -12,7 +12,7 @@ struct SlotDecl {
 constexpr SlotDecl kVirtualSlotDecls[] = {
     {EntityVirtualSlot::Spawn, "void Spawn()"},
     {EntityVirtualSlot::Precache, "void Precache()"},
-    {EntityVirtualSlot::KeyValue, "void KeyValue(const string &in, const string &in)"},
+    {EntityVirtualSlot::KeyValue, "bool KeyValue(const string &in, const string &in)"},
     {EntityVirtualSlot::SetYawSpeed, "void SetYawSpeed()"},
     {EntityVirtualSlot::Classify, "int Classify()"},
     {EntityVirtualSlot::ISoundMask, "int ISoundMask()"},
@@ -36,6 +36,19 @@ constexpr SlotDecl kVirtualSlotDecls[] = {
     {EntityVirtualSlot::GetScheduleOfType, "int GetScheduleOfType(int)"},
     {EntityVirtualSlot::TraceAttack, "void TraceAttack(entvars_t@, float, const Vector &in, TraceResult &in, int)"},
     {EntityVirtualSlot::TakeDamage, "int TakeDamage(entvars_t@, entvars_t@, float, int)"},
+    {EntityVirtualSlot::GetItemInfo, "bool GetItemInfo(ItemInfo &out)"},
+    {EntityVirtualSlot::Deploy, "bool Deploy()"},
+    {EntityVirtualSlot::Holster, "void Holster(int)"},
+    {EntityVirtualSlot::CanDeploy, "bool CanDeploy()"},
+    {EntityVirtualSlot::CanHolster, "bool CanHolster()"},
+    {EntityVirtualSlot::PrimaryAttack, "void PrimaryAttack()"},
+    {EntityVirtualSlot::SecondaryAttack, "void SecondaryAttack()"},
+    {EntityVirtualSlot::Reload, "void Reload()"},
+    {EntityVirtualSlot::WeaponIdle, "void WeaponIdle()"},
+    {EntityVirtualSlot::ItemPostFrame, "void ItemPostFrame()"},
+    {EntityVirtualSlot::AddToPlayer, "bool AddToPlayer(const EHANDLE &in)"},
+    {EntityVirtualSlot::UseDecrement, "bool UseDecrement()"},
+    {EntityVirtualSlot::Think, "void Think()"},
 };
 
 } // namespace

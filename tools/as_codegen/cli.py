@@ -147,6 +147,8 @@ def main() -> int:
     for cinfo in ordered:
         if cinfo.source_kind == "tu":
             tu_to_classes.setdefault(cinfo.source_file, []).append(cinfo)
+        if cinfo.factory_source and cinfo.factory_source != cinfo.source_file:
+            tu_to_classes.setdefault(cinfo.factory_source, []).append(cinfo)
 
     for rel_tu, cinfos in sorted(tu_to_classes.items()):
         src_path = override_sources[rel_tu] if rel_tu in override_sources else (source_root / rel_tu)

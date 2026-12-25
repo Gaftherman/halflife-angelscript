@@ -102,3 +102,18 @@ Independent `pass1` verifier (`E:/Proyecto Half-Life - Angelscript/halflife-ange
 - **Cross-ABI fix (`Task`, `TraceResult`, `SoundInfo`):** Switched `Engine::TraceLine`, `Engine::TraceHull`, `AI::GetBestSound`, and `__hl_native::Monster_GetCurrentTask` to `&out` parameters after Linux x64 SysV rejected mixed int+float POD return-by-value under native calling convention.
 - **Expected test matrices:** Win32 `server-stage4-win32` (`10/10` CTest), Linux x86 `server-stage4-linux-x86` (`10/10` CTest), Linux x64 `stage4-linux-x64-jit-sanitizers` (`13/13` CTest, `0` ASan/LSan/UBSan findings), Stage 0 `scout` (`hl.so` regression), `code_hygiene_check` (`62` first-party files), AOT `monster_human_grunt.aot.{dll,so}` (`loaded=343/1617`, `fallbacks=0`), and live HLDS `c1a3a` runs.
 - **Pre-commit results recorded so far:** Stage 0 `scout` PASS (`104/104`, `hl.so` `2891c2b39c62cffaa122b671dc903d31da75ed2c4416bd09c7f1629bfa5cb93b`); Win32 post-`&out` `10/10` PASS (`18.12s`) and `monster_human_grunt.aot.dll` (`loaded=343`, `fallbacks=0`, zero layout warnings); `code_hygiene_check` PASS (`62` files). Pending final isolated `pass1` verification and 5/5 push CI.
+
+## Stage 7 Verification Scope
+
+- **Stage 6B closed baseline:** Published at `3c6a8426c8d45d9c1356e91b40dd08baf09827ac` (5/5 CI green: `51675445135`, `51675445057`, `51675445043`, `51675445190`, `51675445153`).
+- **New test target (`stage7_weapon_perf_tests`):** Checks zero `*Base(` symbols remaining in `hl_generated_base.as`, `CBasePlayer`/`CBasePlayerItem`/`CBasePlayerWeapon`/`CCrowbar`/`bool KeyValue(` emission, `ScriptScheduleRegistry` duplicate-name rejection in same module, `FastEntVarsOps` live read/write and fail-closed rejection on map epoch / serial / slot generation mismatch, `monster_human_grunt.as` `bool KeyValue` handled vs unhandled (no double-delegation) plus `CBaseEntity::KeyValue` delegation via `KvProbe`, `IRelationship` `R_NM`, `weapon_crowbar.as` full lifecycle (`Spawn`, `GetItemInfo`, `Deploy`, `Holster`, miss `PrimaryAttack`/`Think` `SwingAgain`, wall-hit `PrimaryAttack`/`Think` `DecalGunshot`), and `JIT-007` `asBC_ALLOC` recursion timeout + `stackElision` parity + `remaining_refs=0` shutdown.
+- **Security check:** `hl_as_aot_compiler` rejects `#include "../secret.as"` via `AotIncludeCallback` path confinement (exit code `1`).
+- **Code hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` checks `80` first-party files (including `.as` scripts and `codegen/hl1_constants.as`).
+- **Determinism:** Byte-for-byte SHA-256 match between Win32 and Linux x86:
+  - `hl_generated_base.as`: `605776d847028bf9ff48483f56f4155ea9d6df6a40328a0e190e4a75f0e81e36`
+  - `hl_generated_extern.as`: `a22706d35837ffdd8a7222521e407675918a28face0acd8d6bc50869b11547a7`
+- **Matrix results (pre-commit):**
+  - Stage 0 SteamRT `scout`: `104/104` PASS (`hl.so` ELF32 i386, no `GetNewDLLFunctions`).
+  - Win32 `server-stage4-win32`: `11/11` CTest PASS; AOT `monster_human_grunt.aot.dll` (`508/2127`, `fallbacks=0`), `weapon_crowbar.aot.dll` (`485/1994`, `fallbacks=0`). Live `hlds.exe` `changelevel c1a3a` PASS (`PID 21188`, exit `0`, `aot_mods=2 aot_funcs=991 aot_fallbacks=0 frame_p50_us=1 frame_p95_us=2 inv_p50_us=5 exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0`).
+  - Linux x86 `server-stage4-linux-x86`: `11/11` CTest PASS; AOT `monster_human_grunt.aot.so` (`508/2127`, `fallbacks=0`), `weapon_crowbar.aot.so` (`485/1994`, `fallbacks=0`). Live Docker `hlds_linux` `changelevel c1a3a` PASS (`aot_mods=2 aot_funcs=991 aot_fallbacks=0 frame_p50_us=1 frame_p95_us=1 inv_p50_us=3 exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0`).
+  - Linux x64 `stage4-linux-x64-jit-sanitizers`: `14/14` CTest PASS, `0` ASan/LSan/UBSan findings.

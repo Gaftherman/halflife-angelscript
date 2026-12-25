@@ -55,7 +55,24 @@ void CopyConstructSoundInfo(const ScriptSoundInfo& other, void* mem) {
     new (mem) ScriptSoundInfo(other);
 }
 
+void ConstructItemInfo(void* mem) {
+    new (mem) ScriptItemInfo();
+}
+void CopyConstructItemInfo(const ScriptItemInfo& other, void* mem) {
+    new (mem) ScriptItemInfo(other);
+}
+void DestructItemInfo(ScriptItemInfo* mem) {
+    mem->~ScriptItemInfo();
+}
+ScriptItemInfo& AssignItemInfo(const ScriptItemInfo& other, ScriptItemInfo* self) {
+    *self = other;
+    return *self;
+}
+
 ScriptRuntime* GetActiveRuntime() noexcept {
+    if (void* tls = ScriptContextPool::GetActiveUserRuntime()) {
+        return static_cast<ScriptRuntime*>(tls);
+    }
     asIScriptContext* ctx = asGetActiveContext();
     if (ctx == nullptr) {
         return nullptr;
@@ -402,9 +419,11 @@ bool NativeEntityFInViewConeVec(const void* h, const Vec3Value& origin) {
 
 void NativeAnimSetBodygroup(const void* h, int group, int val) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().AnimSetBodygroup(idx, group, val);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseAnimating::SetBodygroup")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().AnimSetBodygroup(idx, group, val);
+    }
 }
 int NativeAnimGetBodygroup(const void* h, int group) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -424,13 +443,18 @@ int NativeAnimLookupActivity(const void* h, int act) {
 }
 void NativeAnimResetSequenceInfo(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().AnimResetSequenceInfo(idx);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseAnimating::ResetSequenceInfo")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().AnimResetSequenceInfo(idx);
+    }
 }
 float NativeAnimSetBoneController(const void* h, int ctrl, float val) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (rt == nullptr || RejectLoadMutation(*rt, "CBaseAnimating::SetBoneController")) {
+        return 0.0f;
+    }
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
     return idx >= 0 ? rt->GetHost().AnimSetBoneController(idx, ctrl, val) : 0.0f;
 }
 
@@ -457,15 +481,19 @@ bool NativeMonsterHasConditions(const void* h, int c) {
 }
 void NativeMonsterSetConditions(const void* h, int c) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterSetConditions(idx, c);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::SetConditions")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterSetConditions(idx, c);
+    }
 }
 void NativeMonsterClearConditions(const void* h, int c) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterClearConditions(idx, c);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::ClearConditions")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterClearConditions(idx, c);
+    }
 }
 bool NativeMonsterHasMemory(const void* h, int m) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -474,33 +502,43 @@ bool NativeMonsterHasMemory(const void* h, int m) {
 }
 void NativeMonsterRemember(const void* h, int m) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterRemember(idx, m);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::Remember")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterRemember(idx, m);
+    }
 }
 void NativeMonsterForget(const void* h, int m) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterForget(idx, m);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::Forget")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterForget(idx, m);
+    }
 }
 void NativeMonsterTaskComplete(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterTaskComplete(idx);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::TaskComplete")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterTaskComplete(idx);
+    }
 }
 void NativeMonsterTaskFail(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterTaskFail(idx);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::TaskFail")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterTaskFail(idx);
+    }
 }
 void NativeMonsterChangeSchedule(const void* h, int schedId) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterChangeSchedule(idx, schedId);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::ChangeSchedule")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterChangeSchedule(idx, schedId);
+    }
 }
 int NativeMonsterGetIdealState(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -509,9 +547,11 @@ int NativeMonsterGetIdealState(const void* h) {
 }
 void NativeMonsterSetIdealState(const void* h, int st) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterSetIdealState(idx, st);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::SetIdealState")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterSetIdealState(idx, st);
+    }
 }
 bool NativeMonsterMovementIsComplete(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -520,9 +560,11 @@ bool NativeMonsterMovementIsComplete(const void* h) {
 }
 void NativeMonsterRouteClear(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterRouteClear(idx);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::RouteClear")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterRouteClear(idx);
+    }
 }
 bool NativeMonsterFRouteClear(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -531,13 +573,18 @@ bool NativeMonsterFRouteClear(const void* h) {
 }
 void NativeMonsterMakeIdealYaw(const void* h, const Vec3Value& target) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterMakeIdealYaw(idx, target);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::MakeIdealYaw")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterMakeIdealYaw(idx, target);
+    }
 }
 float NativeMonsterChangeYaw(const void* h, int speed) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (rt == nullptr || RejectLoadMutation(*rt, "CBaseMonster::ChangeYaw")) {
+        return 0.0f;
+    }
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
     return idx >= 0 ? rt->GetHost().MonsterChangeYaw(idx, speed) : 0.0f;
 }
 bool NativeMonsterFacingIdeal(const void* h) {
@@ -547,9 +594,11 @@ bool NativeMonsterFacingIdeal(const void* h) {
 }
 void NativeMonsterSpawnBlood(const void* h, const Vec3Value& spot, int color, float dmg) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterSpawnBlood(idx, spot, color, dmg);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::SpawnBlood")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterSpawnBlood(idx, spot, color, dmg);
+    }
 }
 void NativeMonsterGetCurrentTask(const void* h, TaskValue& out) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -576,9 +625,11 @@ Vec3Value NativeMonsterGetEnemyLKP(const void* h) {
 }
 void NativeMonsterSetEnemyLKP(const void* h, const Vec3Value& pos) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().MonsterSetEnemyLKP(idx, pos);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBaseMonster::SetEnemyLKP")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().MonsterSetEnemyLKP(idx, pos);
+    }
 }
 
 int NativeCallBaseIRelationship(const void* h, const void* targetH) {
@@ -690,14 +741,19 @@ bool NativeSquadIsLeader(const void* h) {
 }
 bool NativeSquadOccupySlot(const void* h, int slot) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (rt == nullptr || RejectLoadMutation(*rt, "CSquadMonster::OccupySlot")) {
+        return false;
+    }
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
     return idx >= 0 && rt->GetHost().SquadOccupySlot(idx, slot);
 }
 void NativeSquadVacateSlot(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
-    if (idx >= 0)
-        rt->GetHost().SquadVacateSlot(idx);
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CSquadMonster::VacateSlot")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().SquadVacateSlot(idx);
+    }
 }
 bool NativeSquadNoFriendlyFire(const void* h) {
     ScriptRuntime* rt = GetActiveRuntime();
@@ -711,7 +767,10 @@ int NativeSquadCount(const void* h) {
 }
 int NativeSquadRecruit(const void* h, int radius, int maxMembers) {
     ScriptRuntime* rt = GetActiveRuntime();
-    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (rt == nullptr || RejectLoadMutation(*rt, "CSquadMonster::SquadRecruit")) {
+        return 0;
+    }
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
     return idx >= 0 ? rt->GetHost().SquadRecruit(idx, radius, maxMembers) : 0;
 }
 EntityHandle NativeSquadMyLeader(const void* h) {
@@ -730,11 +789,239 @@ EntityHandle NativeSquadMember(const void* h, int m) {
     const int l = rt->GetHost().SquadMember(idx, m);
     return l >= 0 ? rt->MakeEntityHandle(l) : EntityHandle::Invalid();
 }
-void NativeSquadCopyEnemy(const void* h) {
+int EngineTakeDamage(const void* targetH, ScriptEntVars* inf, ScriptEntVars* atk, float dmg, int bits) {
+    int rc = 0;
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "Engine::TakeDamage")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(targetH));
+        const int infIdx = inf != nullptr ? rt->ResolveEntityHandle(inf->GetHandle()) : -1;
+        const int atkIdx = atk != nullptr ? rt->ResolveEntityHandle(atk->GetHandle()) : -1;
+        if (idx >= 0) {
+            rc = rt->GetHost().EntityTakeDamage(idx, infIdx, atkIdx, dmg, bits);
+        }
+    }
+    if (inf != nullptr)
+        inf->Release();
+    if (atk != nullptr)
+        atk->Release();
+    return rc;
+}
+void EngineTraceAttack(const void* targetH, ScriptEntVars* atk, float dmg, const Vec3Value& dir,
+                       const ScriptTraceResult& tr, int bits) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "Engine::TraceAttack")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(targetH));
+        const int atkIdx = atk != nullptr ? rt->ResolveEntityHandle(atk->GetHandle()) : -1;
+        if (idx >= 0) {
+            rt->GetHost().EntityTraceAttack(idx, atkIdx, dmg, dir, FromScriptTrace(*rt, tr), bits);
+        }
+    }
+    if (atk != nullptr)
+        atk->Release();
+}
+asUINT EnginePrecacheEvent(int type, const std::string& path) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr ? rt->GetHost().PrecacheEvent(type, path) : 0u;
+}
+void EnginePlaybackEvent(int flags, const void* invokerH, asUINT eventIdx, float delay, const Vec3Value& origin,
+                         const Vec3Value& angles, float fp1, float fp2, int ip1, int ip2, int bp1, int bp2) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "Engine::PlaybackEvent")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(invokerH));
+        if (idx >= 0) {
+            rt->GetHost().PlaybackEvent(flags, idx, eventIdx, delay, origin, angles, fp1, fp2, ip1, ip2, bp1, bp2);
+        }
+    }
+}
+void EngineDecalGunshot(const ScriptTraceResult& tr, int bulletType) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "Engine::DecalGunshot")) {
+        rt->GetHost().DecalGunshot(FromScriptTrace(*rt, tr), bulletType);
+    }
+}
+float EngineTextureTypePlaySound(const ScriptTraceResult& tr, const Vec3Value& src, const Vec3Value& end,
+                                 int bulletType) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectLoadMutation(*rt, "Engine::TextureTypePlaySound"))
+        return 0.0f;
+    return rt->GetHost().TextureTypePlaySound(FromScriptTrace(*rt, tr), src, end, bulletType);
+}
+float EngineWeaponTimeBase() {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr ? rt->GetHost().GetWeaponTimeBase() : 0.0f;
+}
+bool EngineIsMultiplayer() {
+    ScriptRuntime* rt = GetActiveRuntime();
+    return rt != nullptr && rt->GetHost().IsMultiplayer();
+}
+bool EngineIsEntityBSPModel(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 && rt->GetHost().IsEntityBSPModel(idx);
+}
+int EngineGetEntityClassify(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 ? rt->GetHost().GetEntityClassify(idx) : 0;
+}
+bool EngineIsEntityAlive(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 && rt->GetHost().IsEntityAlive(idx);
+}
+bool NativeCallBaseKeyValue(const void* h, const std::string& k, const std::string& v) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectLoadMutation(*rt, "CBaseEntity::KeyValue"))
+        return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+    return idx >= 0 && rt->GetHost().CallBaseKeyValue(idx, k, v);
+}
+void NativeWeaponFallInit(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBasePlayerItem::FallInit")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().WeaponFallInit(idx);
+    }
+}
+EntityHandle NativeWeaponGetPlayer(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (idx < 0)
+        return EntityHandle::Invalid();
+    const int p = rt->GetHost().WeaponGetPlayer(idx);
+    return p >= 0 ? rt->MakeEntityHandle(p) : EntityHandle::Invalid();
+}
+bool NativeWeaponDefaultDeploy(const void* h, const std::string& vm, const std::string& wm, int anim,
+                               const std::string& ext, int skiplocal, int body) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectLoadMutation(*rt, "CBasePlayerWeapon::DefaultDeploy"))
+        return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+    return idx >= 0 && rt->GetHost().WeaponDefaultDeploy(idx, vm, wm, anim, ext, skiplocal, body);
+}
+bool NativeWeaponDefaultReload(const void* h, int clipSize, int anim, float delay, int body) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt == nullptr || RejectLoadMutation(*rt, "CBasePlayerWeapon::DefaultReload"))
+        return false;
+    const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+    return idx >= 0 && rt->GetHost().WeaponDefaultReload(idx, clipSize, anim, delay, body);
+}
+void NativeWeaponSendAnim(const void* h, int anim, int skiplocal, int body) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBasePlayerWeapon::SendWeaponAnim")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().WeaponSendAnim(idx, anim, skiplocal, body);
+    }
+}
+float NativeWeaponGetNextAttackDelay(const void* h, float delay) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 ? rt->GetHost().WeaponGetNextAttackDelay(idx, delay) : delay;
+}
+bool NativeWeaponCallBaseDeploy(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 && rt->GetHost().WeaponCallBaseDeploy(idx);
+}
+void NativeWeaponCallBaseHolster(const void* h, int skiplocal) {
     ScriptRuntime* rt = GetActiveRuntime();
     const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
     if (idx >= 0)
-        rt->GetHost().SquadCopyEnemy(idx);
+        rt->GetHost().WeaponCallBaseHolster(idx, skiplocal);
+}
+bool NativeWeaponCallBaseCanHolster(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx < 0 || rt->GetHost().WeaponCallBaseCanHolster(idx);
+}
+void NativeWeaponCallBasePrimaryAttack(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (idx >= 0)
+        rt->GetHost().WeaponCallBasePrimaryAttack(idx);
+}
+void NativeWeaponCallBaseSecondaryAttack(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (idx >= 0)
+        rt->GetHost().WeaponCallBaseSecondaryAttack(idx);
+}
+void NativeWeaponCallBaseReload(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (idx >= 0)
+        rt->GetHost().WeaponCallBaseReload(idx);
+}
+void NativeWeaponCallBaseWeaponIdle(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (idx >= 0)
+        rt->GetHost().WeaponCallBaseWeaponIdle(idx);
+}
+void NativeWeaponCallBaseItemPostFrame(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    if (idx >= 0)
+        rt->GetHost().WeaponCallBaseItemPostFrame(idx);
+}
+bool NativeWeaponCallBaseAddToPlayer(const void* h, const void* playerH) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    const int pidx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(playerH)) : -1;
+    return (idx >= 0 && pidx >= 0) && rt->GetHost().WeaponCallBaseAddToPlayer(idx, pidx);
+}
+bool NativeWeaponCallBaseUseDecrement(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 && rt->GetHost().WeaponCallBaseUseDecrement(idx);
+}
+void NativePlayerSetAnimation(const void* h, int anim) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBasePlayer::SetAnimation")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().PlayerSetAnimation(idx, anim);
+    }
+}
+Vec3Value NativePlayerGetGunPosition(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    const int idx = rt != nullptr ? rt->ResolveEntityHandle(UnpackHandle(h)) : -1;
+    return idx >= 0 ? rt->GetHost().PlayerGetGunPosition(idx) : Vec3Value{};
+}
+void NativePlayerSetNextAttack(const void* h, float delay) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBasePlayer::SetNextAttack")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().PlayerSetNextAttack(idx, delay);
+    }
+}
+void NativePlayerSetWeaponVolume(const void* h, int volume) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBasePlayer::SetWeaponVolume")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().PlayerSetWeaponVolume(idx, volume);
+    }
+}
+void NativePlayerAddPunchAngle(const void* h, const Vec3Value& delta) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CBasePlayer::AddPunchAngle")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().PlayerAddPunchAngle(idx, delta);
+    }
+}
+
+void NativeSquadCopyEnemy(const void* h) {
+    ScriptRuntime* rt = GetActiveRuntime();
+    if (rt != nullptr && !RejectLoadMutation(*rt, "CSquadMonster::SquadCopyEnemy")) {
+        const int idx = rt->ResolveEntityHandle(UnpackHandle(h));
+        if (idx >= 0)
+            rt->GetHost().SquadCopyEnemy(idx);
+    }
 }
 
 } // namespace
@@ -893,6 +1180,76 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
     if (rc < 0)
         return rc;
 
+    rc = CheckRc(
+        engine.RegisterObjectType("ItemInfo", sizeof(ScriptItemInfo), asOBJ_VALUE | asGetTypeTraits<ScriptItemInfo>()),
+        "ItemInfo", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("ItemInfo", asBEHAVE_CONSTRUCT, "void f()",
+                                                asFUNCTION(ConstructItemInfo), asCALL_CDECL_OBJLAST),
+                 "ItemInfo::ctor", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("ItemInfo", asBEHAVE_CONSTRUCT, "void f(const ItemInfo &in)",
+                                                asFUNCTION(CopyConstructItemInfo), asCALL_CDECL_OBJLAST),
+                 "ItemInfo::copy", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectBehaviour("ItemInfo", asBEHAVE_DESTRUCT, "void f()", asFUNCTION(DestructItemInfo),
+                                                asCALL_CDECL_OBJLAST),
+                 "ItemInfo::dtor", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectMethod("ItemInfo", "ItemInfo &opAssign(const ItemInfo &in)",
+                                             asFUNCTION(AssignItemInfo), asCALL_CDECL_OBJLAST),
+                 "ItemInfo::opAssign", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "string pszName", asOFFSET(ScriptItemInfo, pszName)),
+                 "ItemInfo::pszName", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "string pszAmmo1", asOFFSET(ScriptItemInfo, pszAmmo1)),
+                 "ItemInfo::pszAmmo1", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iMaxAmmo1", asOFFSET(ScriptItemInfo, iMaxAmmo1)),
+                 "ItemInfo::iMaxAmmo1", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "string pszAmmo2", asOFFSET(ScriptItemInfo, pszAmmo2)),
+                 "ItemInfo::pszAmmo2", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iMaxAmmo2", asOFFSET(ScriptItemInfo, iMaxAmmo2)),
+                 "ItemInfo::iMaxAmmo2", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iMaxClip", asOFFSET(ScriptItemInfo, iMaxClip)),
+                 "ItemInfo::iMaxClip", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iSlot", asOFFSET(ScriptItemInfo, iSlot)),
+                 "ItemInfo::iSlot", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iPosition", asOFFSET(ScriptItemInfo, iPosition)),
+                 "ItemInfo::iPosition", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iId", asOFFSET(ScriptItemInfo, iId)), "ItemInfo::iId",
+                 outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iWeight", asOFFSET(ScriptItemInfo, iWeight)),
+                 "ItemInfo::iWeight", outError);
+    if (rc < 0)
+        return rc;
+    rc = CheckRc(engine.RegisterObjectProperty("ItemInfo", "int iFlags", asOFFSET(ScriptItemInfo, iFlags)),
+                 "ItemInfo::iFlags", outError);
+    if (rc < 0)
+        return rc;
+
     auto reg = [&](const char* decl, asSFuncPtr fn, const char* name) -> bool {
         rc = CheckRc(engine.RegisterGlobalFunction(decl, fn, asCALL_CDECL), name, outError);
         return rc >= 0;
@@ -943,7 +1300,28 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
                  asFUNCTION(EngineShootTimedGrenade), "Engine::ShootTimedGrenade") ||
             !reg("EHANDLE ShootContactGrenade(const EHANDLE &in, const Vector &in, const Vector &in)",
                  asFUNCTION(EngineShootContactGrenade), "Engine::ShootContactGrenade") ||
-            !reg("float GetSkillFloat(const string &in)", asFUNCTION(EngineGetSkillFloat), "Engine::GetSkillFloat")) {
+            !reg("float GetSkillFloat(const string &in)", asFUNCTION(EngineGetSkillFloat), "Engine::GetSkillFloat") ||
+            !reg("int TakeDamage(const EHANDLE &in, entvars_t@, entvars_t@, float, int)", asFUNCTION(EngineTakeDamage),
+                 "Engine::TakeDamage") ||
+            !reg("void TraceAttack(const EHANDLE &in, entvars_t@, float, const Vector &in, const TraceResult &in, "
+                 "int)",
+                 asFUNCTION(EngineTraceAttack), "Engine::TraceAttack") ||
+            !reg("uint PrecacheEvent(int, const string &in)", asFUNCTION(EnginePrecacheEvent),
+                 "Engine::PrecacheEvent") ||
+            !reg("void PlaybackEvent(int, const EHANDLE &in, uint, float, const Vector &in, const Vector &in, float, "
+                 "float, int, int, int, int)",
+                 asFUNCTION(EnginePlaybackEvent), "Engine::PlaybackEvent") ||
+            !reg("void DecalGunshot(const TraceResult &in, int)", asFUNCTION(EngineDecalGunshot),
+                 "Engine::DecalGunshot") ||
+            !reg("float TextureTypePlaySound(const TraceResult &in, const Vector &in, const Vector &in, int)",
+                 asFUNCTION(EngineTextureTypePlaySound), "Engine::TextureTypePlaySound") ||
+            !reg("float WeaponTimeBase()", asFUNCTION(EngineWeaponTimeBase), "Engine::WeaponTimeBase") ||
+            !reg("bool IsMultiplayer()", asFUNCTION(EngineIsMultiplayer), "Engine::IsMultiplayer") ||
+            !reg("bool IsEntityBSPModel(const EHANDLE &in)", asFUNCTION(EngineIsEntityBSPModel),
+                 "Engine::IsEntityBSPModel") ||
+            !reg("int GetEntityClassify(const EHANDLE &in)", asFUNCTION(EngineGetEntityClassify),
+                 "Engine::GetEntityClassify") ||
+            !reg("bool IsEntityAlive(const EHANDLE &in)", asFUNCTION(EngineIsEntityAlive), "Engine::IsEntityAlive")) {
             return rc;
         }
     }
@@ -954,6 +1332,22 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
                  "AI::RegisterSchedule") ||
             !reg("void GetBestSound(const EHANDLE &in, SoundInfo &out)", asFUNCTION(AiGetBestSound),
                  "AI::GetBestSound")) {
+            return rc;
+        }
+    }
+
+    {
+        ScopedNamespace ns(engine, "Player");
+        if (!reg("void SetAnimation(const EHANDLE &in, int)", asFUNCTION(NativePlayerSetAnimation),
+                 "Player::SetAnimation") ||
+            !reg("Vector GetGunPosition(const EHANDLE &in)", asFUNCTION(NativePlayerGetGunPosition),
+                 "Player::GetGunPosition") ||
+            !reg("void SetNextAttack(const EHANDLE &in, float)", asFUNCTION(NativePlayerSetNextAttack),
+                 "Player::SetNextAttack") ||
+            !reg("void SetWeaponVolume(const EHANDLE &in, int)", asFUNCTION(NativePlayerSetWeaponVolume),
+                 "Player::SetWeaponVolume") ||
+            !reg("void AddPunchAngle(const EHANDLE &in, const Vector &in)", asFUNCTION(NativePlayerAddPunchAngle),
+                 "Player::AddPunchAngle")) {
             return rc;
         }
     }
@@ -1084,7 +1478,52 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
             !reg("EHANDLE Squad_Member(const EHANDLE &in, int)", asFUNCTION(NativeSquadMember),
                  "__hl_native::Squad_Member") ||
             !reg("void Squad_CopyEnemy(const EHANDLE &in)", asFUNCTION(NativeSquadCopyEnemy),
-                 "__hl_native::Squad_CopyEnemy")) {
+                 "__hl_native::Squad_CopyEnemy") ||
+            !reg("bool CallBase_KeyValue(const EHANDLE &in, const string &in, const string &in)",
+                 asFUNCTION(NativeCallBaseKeyValue), "__hl_native::CallBase_KeyValue") ||
+            !reg("void Weapon_FallInit(const EHANDLE &in)", asFUNCTION(NativeWeaponFallInit),
+                 "__hl_native::Weapon_FallInit") ||
+            !reg("EHANDLE Weapon_GetPlayer(const EHANDLE &in)", asFUNCTION(NativeWeaponGetPlayer),
+                 "__hl_native::Weapon_GetPlayer") ||
+            !reg("bool Weapon_DefaultDeploy(const EHANDLE &in, const string &in, const string &in, int, const string "
+                 "&in, int, int)",
+                 asFUNCTION(NativeWeaponDefaultDeploy), "__hl_native::Weapon_DefaultDeploy") ||
+            !reg("bool Weapon_DefaultReload(const EHANDLE &in, int, int, float, int)",
+                 asFUNCTION(NativeWeaponDefaultReload), "__hl_native::Weapon_DefaultReload") ||
+            !reg("void Weapon_SendWeaponAnim(const EHANDLE &in, int, int, int)", asFUNCTION(NativeWeaponSendAnim),
+                 "__hl_native::Weapon_SendWeaponAnim") ||
+            !reg("float Weapon_GetNextAttackDelay(const EHANDLE &in, float)",
+                 asFUNCTION(NativeWeaponGetNextAttackDelay), "__hl_native::Weapon_GetNextAttackDelay") ||
+            !reg("bool Weapon_CallBase_Deploy(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBaseDeploy),
+                 "__hl_native::Weapon_CallBase_Deploy") ||
+            !reg("void Weapon_CallBase_Holster(const EHANDLE &in, int)", asFUNCTION(NativeWeaponCallBaseHolster),
+                 "__hl_native::Weapon_CallBase_Holster") ||
+            !reg("bool Weapon_CallBase_CanHolster(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBaseCanHolster),
+                 "__hl_native::Weapon_CallBase_CanHolster") ||
+            !reg("void Weapon_CallBase_PrimaryAttack(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBasePrimaryAttack),
+                 "__hl_native::Weapon_CallBase_PrimaryAttack") ||
+            !reg("void Weapon_CallBase_SecondaryAttack(const EHANDLE &in)",
+                 asFUNCTION(NativeWeaponCallBaseSecondaryAttack), "__hl_native::Weapon_CallBase_SecondaryAttack") ||
+            !reg("void Weapon_CallBase_Reload(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBaseReload),
+                 "__hl_native::Weapon_CallBase_Reload") ||
+            !reg("void Weapon_CallBase_WeaponIdle(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBaseWeaponIdle),
+                 "__hl_native::Weapon_CallBase_WeaponIdle") ||
+            !reg("void Weapon_CallBase_ItemPostFrame(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBaseItemPostFrame),
+                 "__hl_native::Weapon_CallBase_ItemPostFrame") ||
+            !reg("bool Weapon_CallBase_AddToPlayer(const EHANDLE &in, const EHANDLE &in)",
+                 asFUNCTION(NativeWeaponCallBaseAddToPlayer), "__hl_native::Weapon_CallBase_AddToPlayer") ||
+            !reg("bool Weapon_CallBase_UseDecrement(const EHANDLE &in)", asFUNCTION(NativeWeaponCallBaseUseDecrement),
+                 "__hl_native::Weapon_CallBase_UseDecrement") ||
+            !reg("void Player_SetAnimation(const EHANDLE &in, int)", asFUNCTION(NativePlayerSetAnimation),
+                 "__hl_native::Player_SetAnimation") ||
+            !reg("Vector Player_GetGunPosition(const EHANDLE &in)", asFUNCTION(NativePlayerGetGunPosition),
+                 "__hl_native::Player_GetGunPosition") ||
+            !reg("void Player_SetNextAttack(const EHANDLE &in, float)", asFUNCTION(NativePlayerSetNextAttack),
+                 "__hl_native::Player_SetNextAttack") ||
+            !reg("void Player_SetWeaponVolume(const EHANDLE &in, int)", asFUNCTION(NativePlayerSetWeaponVolume),
+                 "__hl_native::Player_SetWeaponVolume") ||
+            !reg("void Player_AddPunchAngle(const EHANDLE &in, const Vector &in)",
+                 asFUNCTION(NativePlayerAddPunchAngle), "__hl_native::Player_AddPunchAngle")) {
             return rc;
         }
     }

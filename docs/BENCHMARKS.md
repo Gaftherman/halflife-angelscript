@@ -106,3 +106,37 @@ With `angelscript-jit-hl1.patch` SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4
 | **Win32 `hlds.exe`** Mode 0 (VM) | 1227 | 0 / — / 23 | — | — / 5 / — | `remaining_refs=0` |
 | **Win32 `hlds.exe`** Mode 1 (AOT) | 1015 | 0 / 1 / 3 | 27 | 16 / 4 / 85 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
 | **Linux x86 `hlds_linux`** Mode 1 (AOT) | 394 | 0 / 1 / 5 | 27 | 9 / 1 / 40 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
+
+## Stage 7 Update: `JIT-007`, TLS Fast-Path, `FastEntVarsOps`, and Dual-Plugin `c1a3a`
+
+With `angelscript-jit-hl1.patch` SHA-256 `a6037248b0cfb8dc7ca496634e0e477720d1f6ca630d956f1836ce8d57fa1e95` (`JIT-007` commit `b424a9e`, `experimental_stack_elision = true`), TLS active runtime fast-path (`ScriptContextPool`), and `FastEntVarsOps`:
+
+### Entity-Tick Benchmark: Native C++ vs AngelScript (1000 Entities x 50 Iterations)
+
+Workload (`stage7_weapon_perf_tests --bench`): reads `pev.origin`, `pev.angles`, `pev.health` via `FastEntVarsOps`, computes `Vector` delta and `Length()`, runs a range check + `Engine::TraceLine`, and updates `pev.angles`.
+
+| Platform | C++ Native (ns/tick) | VM Mode 0 (ns/tick) | Mode 1 `SafeFast` (ns/tick) | Mode 2 `MaxPerf` (ns/tick) | M1 vs VM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Win32 AOT** (`aot_funcs=475`) | 6.56 | 573.24 (87.4x) | **79.49** (12.1x) | **78.26** (11.9x) | **7.21x** |
+| **Linux x86 AOT** (`aot_funcs=475`) | 0.63 | 666.07 (1054.7x) | **68.46** (108.4x) | **68.50** (108.5x) | **9.73x** |
+| **Linux x64 MIR** (ASan/UBSan) | 46.11 | 4024.47 (87.3x) | **467.78** (10.1x) | **287.41** (6.23x) | **8.60x** |
+
+Note: Linux x64 numbers were collected on the strict ASan/LSan/UBSan `RelWithDebInfo` build (`0` findings); Win32 and Linux x86 used Release `/O2`/`-O2` with real compiled AOT binaries (`bench_tick_m{1,2}.aot.{dll,so}`).
+
+### Stage 4 Steady-State AOT Benchmarks Under `JIT-007` + TLS Fast-Path (50x Repeat, p50 us)
+
+| Platform & Workload | Mode 0 (VM) | Mode 1 Stage 6B | Mode 1 Stage 7 | Mode 2 Stage 7 | M1 vs S6B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Win32 AOT** `bench_compute` | 671 | 15 | **21** | **14** | 0.71x |
+| **Win32 AOT** `bench_arrays` | 2538 | 122 | **139** | **106** | 0.88x |
+| **Win32 AOT** `bench_native` | 148 | 497 | **16** | **12** | **31.1x faster** |
+| **Linux x86 AOT** `bench_compute` | 739 | 14 | **16** | **14** | 0.88x |
+| **Linux x86 AOT** `bench_arrays` | 2710 | 67 | **79** | **61** | 0.85x |
+| **Linux x86 AOT** `bench_native` | 160 | 48 | **28** | **27** | **1.71x faster** |
+
+### Live HLDS `changelevel c1a3a` Dual-Plugin `as_profile` (`monster_human_grunt` + `weapon_crowbar`, `aot_mods=2 aot_funcs=991 aot_fallbacks=0`)
+
+| Host & Mode | `frame_n` | `frame_avg_us` / `p50` / `p95` / `max` | `inv_n` | `inv_avg_us` / `p50` / `max` | Shutdown |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **Win32 `hlds.exe`** Mode 1 (AOT) | 592 | 2 / 1 / 2 / 300 | 30 | 22 / 5 / 408 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
+| **Linux x86 `hlds_linux`** Mode 1 (AOT) | 385 | 0 / 1 / 1 / 24 | 30 | 24 / 3 / 470 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |

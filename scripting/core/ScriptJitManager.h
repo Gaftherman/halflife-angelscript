@@ -21,6 +21,7 @@ struct JitOptions {
     bool directNativeCall = true;
     bool fastScriptReturn = true;
     bool arrayAccessFastPath = false;
+    bool stackElision = false;
     bool ignoreSuspend = false;
     bool backedgeSuspendPoll = false;
     bool eager = false;

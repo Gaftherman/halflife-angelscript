@@ -40,6 +40,19 @@ enum class EntityVirtualSlot : std::uint32_t {
     GetScheduleOfType,
     TraceAttack,
     TakeDamage,
+    GetItemInfo,
+    Deploy,
+    Holster,
+    CanDeploy,
+    CanHolster,
+    PrimaryAttack,
+    SecondaryAttack,
+    Reload,
+    WeaponIdle,
+    ItemPostFrame,
+    AddToPlayer,
+    UseDecrement,
+    Think,
     Count
 };
 
