@@ -13,6 +13,7 @@
 #include "scripting/hl1/ScriptBindings.h"
 #include "scripting/hl1/ScriptDispatchRegistry.h"
 #include "scripting/hl1/ScriptEntityRegistry.h"
+#include "scripting/hl1/ScriptGameRulesRegistry.h"
 #include "scripting/hl1/ScriptMetadataBinder.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 
@@ -95,7 +96,8 @@ bool IsWithinRoot(const std::filesystem::path& root, const std::filesystem::path
 bool ScriptModuleManager::Attach(asIScriptEngine& engine, IGoldSrcHost& host, ScriptContextPool& pool,
                                  ScriptHookRegistry& registry, ScriptDispatchRegistry* dispatchRegistry,
                                  ScriptEntityRegistry* entityRegistry, ScriptJitManager* jitManager,
-                                 EntityFactoryHook* entityReplacements, ScriptScheduleRegistry* schedules) {
+                                 EntityFactoryHook* entityReplacements, ScriptScheduleRegistry* schedules,
+                                 ScriptGameRulesRegistry* gameRules) {
     m_engine = &engine;
     m_host = &host;
     m_pool = &pool;
@@ -105,6 +107,7 @@ bool ScriptModuleManager::Attach(asIScriptEngine& engine, IGoldSrcHost& host, Sc
     m_jit = jitManager;
     m_entityReplacements = entityReplacements;
     m_schedules = schedules;
+    m_gameRules = gameRules;
     return true;
 }
 
@@ -319,6 +322,9 @@ bool ScriptModuleManager::RequestUnloadById(std::uint64_t moduleId) {
     if (m_schedules != nullptr) {
         m_schedules->RemoveModule(moduleId);
     }
+    if (m_gameRules != nullptr) {
+        m_gameRules->RemoveModule(moduleId);
+    }
 
     if (rec->activeInvocations > 0 || (m_pool != nullptr && m_pool->GetDepth() > 0) ||
         (m_dispatch != nullptr && m_dispatch->GetDispatchDepth() > 0)) {
@@ -529,6 +535,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
     if (m_schedules != nullptr) {
         m_schedules->BeginStaging(moduleId, replaceModuleId);
     }
+    if (m_gameRules != nullptr) {
+        m_gameRules->BeginStaging(moduleId, replaceModuleId);
+    }
 
     auto failAndRollback = [&](const std::string& reason) {
         outError = reason;
@@ -544,6 +553,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
         }
         if (m_schedules != nullptr) {
             m_schedules->AbortStaging(moduleId);
+        }
+        if (m_gameRules != nullptr) {
+            m_gameRules->AbortStaging(moduleId);
         }
         if (ModuleRecord* r = FindById(moduleId)) {
             r->state = ModuleState::Unloading;
@@ -608,7 +620,7 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
 
     std::string metaErr;
     if (!ScriptMetadataBinder::BindModule(moduleId, logicalName, *m_engine, *mod, builder, *m_registry, m_dispatch,
-                                          m_entities, metaErr, m_entityReplacements)) {
+                                          m_entities, metaErr, m_entityReplacements, m_gameRules)) {
         return failAndRollback(metaErr);
     }
 
@@ -644,6 +656,15 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
         }
     }
 
+    if (replaceModuleId != 0) {
+        if (m_entities != nullptr) {
+            m_entities->CaptureModuleStateForReload(*m_engine, replaceModuleId, moduleId);
+        }
+        if (m_gameRules != nullptr && m_entities != nullptr) {
+            m_gameRules->CaptureStateForReload(*m_engine, *m_entities, replaceModuleId, moduleId);
+        }
+    }
+
     m_registry->CommitStaging(moduleId, replaceModuleId);
     if (m_dispatch != nullptr) {
         m_dispatch->CommitStaging(moduleId, replaceModuleId);
@@ -656,6 +677,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
     }
     if (m_schedules != nullptr) {
         m_schedules->CommitStaging(moduleId, replaceModuleId);
+    }
+    if (m_gameRules != nullptr) {
+        m_gameRules->CommitStaging(moduleId, replaceModuleId);
     }
     if (ModuleRecord* r = FindById(moduleId)) {
         r->state = ModuleState::Active;
@@ -690,6 +714,9 @@ void ScriptModuleManager::FinalizeUnload(std::uint64_t moduleId) {
     }
     if (m_schedules != nullptr) {
         m_schedules->RemoveModule(moduleId);
+    }
+    if (m_gameRules != nullptr) {
+        m_gameRules->RemoveModule(moduleId);
     }
     rec->asModule = nullptr;
     if (m_pool != nullptr) {

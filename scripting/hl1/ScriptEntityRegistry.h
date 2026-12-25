@@ -108,10 +108,48 @@ public:
                             std::vector<SaveFieldSpec> fields, std::string& outError);
     EntityFieldSnapshot CaptureSaveFields(asIScriptEngine& engine, asIScriptObject& obj) const;
     std::size_t RestoreSaveFields(asIScriptEngine& engine, asIScriptObject& obj, const EntityFieldSnapshot& snap) const;
+    std::size_t CaptureModuleStateForReload(asIScriptEngine& engine, std::uint64_t moduleId,
+                                            std::uint64_t targetModuleId);
+    void GetReloadStats(std::size_t& outEntities, std::size_t& outFields) const noexcept;
+    std::size_t GetPendingReloadCount() const noexcept;
 
     static bool InjectEdictHandle(asIScriptEngine& engine, asIScriptObject* obj, EntityHandle handle) noexcept;
 
 private:
+    struct EntityHandleKey {
+        int edictIndex = -1;
+        int serialNumber = 0;
+        std::uint64_t mapEpoch = 0;
+        std::uint32_t slotGeneration = 0;
+
+        bool operator==(const EntityHandleKey& rhs) const noexcept {
+            return edictIndex == rhs.edictIndex && serialNumber == rhs.serialNumber && mapEpoch == rhs.mapEpoch &&
+                   slotGeneration == rhs.slotGeneration;
+        }
+    };
+
+    struct EntityHandleKeyHash {
+        std::size_t operator()(const EntityHandleKey& k) const noexcept {
+            std::size_t h = static_cast<std::size_t>(k.edictIndex) * 2654435761u;
+            h ^= static_cast<std::size_t>(k.serialNumber) * 40503u + (h << 6) + (h >> 2);
+            h ^= static_cast<std::size_t>(k.mapEpoch) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            h ^= static_cast<std::size_t>(k.slotGeneration) + 0x9e3779b9u + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+
+    struct PendingReloadSnapshot {
+        std::uint64_t targetModuleId = 0;
+        std::string typeName;
+        EntityFieldSnapshot fields;
+    };
+
+    static EntityHandleKey KeyOf(const EntityHandle& handle) noexcept {
+        return EntityHandleKey{handle.edictIndex, handle.serialNumber, handle.GetMapEpoch(), handle.slotGeneration};
+    }
+
+    void ApplyPendingReloadState(ScriptRuntime& runtime, std::uint64_t modId, const EntityHandle& handle,
+                                 asIScriptObject* created);
     PendingEntityClasses* FindStaging(std::uint64_t moduleId) noexcept;
     EntityClassEntry* FindActiveClass(const std::string& classname) noexcept;
     const EntityClassEntry* FindActiveClass(const std::string& classname) const noexcept;
@@ -135,6 +173,9 @@ private:
     std::vector<ScriptEntityInstance> m_instances;
     std::vector<std::size_t> m_edictToInstance;
     std::vector<ProxySlot> m_proxyCache;
+    std::unordered_map<EntityHandleKey, PendingReloadSnapshot, EntityHandleKeyHash> m_pendingReloadState;
+    std::size_t m_reloadRestoredEntities = 0;
+    std::size_t m_reloadRestoredFields = 0;
     std::uint64_t m_nextInstanceId = 1;
 };
 

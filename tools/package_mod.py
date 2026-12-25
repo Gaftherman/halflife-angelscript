@@ -267,6 +267,11 @@ def main() -> int:
     parser.add_argument("--server-bin", type=Path, help="Server binary (hl.dll or hl.so)")
     parser.add_argument("--client-bin", type=Path, help="Client binary (client.dll or client.so)")
     parser.add_argument("--generated-scripts", type=Path, help="Directory containing hl_generated_base.as and hl_generated_extern.as")
+    parser.add_argument("--build-aot", action="store_true", help="Compile and bundle server/client AOT modules via build_mod_aot.py")
+    parser.add_argument("--build-dir", type=Path, help="CMake build directory containing hl_as_aot_compiler (required with --build-aot)")
+    parser.add_argument("--aot-mode", type=int, choices=(1, 2), default=1, help="AOT optimization mode (default 1)")
+    parser.add_argument("--aot-extra-server", action="append", default=[], help="Extra server script relative path for --build-aot")
+    parser.add_argument("--aot-extra-client", action="append", default=[], help="Extra client script relative path for --build-aot")
     parser.add_argument("--out", type=Path, help="Output archive (.zip or .tar.gz)")
     parser.add_argument("--install", type=Path, help="Install directory")
     parser.add_argument("--backup", type=Path, help="Backup directory for install/rollback")
@@ -292,7 +297,20 @@ def main() -> int:
     if not args.source:
         parser.error("--source is required")
 
+    if args.build_aot:
+        if not args.build_dir:
+            parser.error("--build-aot requires --build-dir")
+        if args.build_dir.is_symlink() or not args.build_dir.is_dir():
+            raise ValueError(f"Invalid --build-dir for --build-aot: {args.build_dir}")
+
     mod_meta = validate_mod_dir(args.source)
+    if args.build_aot:
+        server_scripts_root = args.source / "scripts"
+        for rel in args.aot_extra_server:
+            resolve_confined(server_scripts_root, rel)
+        client_scripts_root = args.source / "scripts" / "client"
+        for rel in args.aot_extra_client:
+            resolve_confined(client_scripts_root, rel)
     blocked_exts = blocked_extensions_for(mod_meta)
     extras: list[tuple[Path, str]] = []
     if args.server_bin:
@@ -305,26 +323,84 @@ def main() -> int:
             if not src.is_file():
                 raise ValueError(f"Missing generated script: {src}")
             extras.append((src, f"scripts/{fname}"))
-    items = collect_files(args.source, extras, blocked_exts)
-    install_manifest = build_manifest(mod_meta, items)
 
-    if args.out:
-        if args.out.name.endswith(".tar.gz"):
-            write_tar_gz(args.out, items, install_manifest)
-        else:
-            write_zip(args.out, items, install_manifest)
-        print(f"[OK] wrote archive {args.out} ({len(items)} files)")
+    import subprocess
 
-    if args.install:
-        install_dir(args.install, items, install_manifest, args.backup)
-        print(f"[OK] installed to {args.install} ({len(items)} files)")
-        if args.verify_install:
-            verify_install(args.install)
-            print(f"[OK] verified install at {args.install}")
+    def _run_and_collect_aot(tmp_root: Path) -> None:
+        builder_script = Path(__file__).resolve().parent / "build_mod_aot.py"
+        if not builder_script.is_file():
+            raise ValueError(f"Missing build_mod_aot.py: {builder_script}")
+        srv_out = tmp_root / "server_aot"
+        srv_cmd = [
+            sys.executable,
+            str(builder_script),
+            "--game-dir", str(args.source),
+            "--build-dir", str(args.build_dir),
+            "--out-dir", str(srv_out),
+            "--mode", str(args.aot_mode),
+        ]
+        for rel in args.aot_extra_server:
+            srv_cmd.extend(["--extra", rel])
+        res = subprocess.run(srv_cmd, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"build_mod_aot.py (server) failed with exit {res.returncode}")
+        for f in sorted(srv_out.iterdir()):
+            if f.is_symlink():
+                raise ValueError(f"Symlink not allowed in server AOT output: {f}")
+            if f.is_file() and (f.name.endswith(".aot.dll") or f.name.endswith(".aot.so") or f.name.endswith(".externs")):
+                extras.append((f, f"scripts/aot/{f.name}"))
 
-    if not args.out and not args.install:
-        print(f"[OK] validated mod {args.source} ({len(items)} files)")
-    return 0
+        client_cfg = mod_meta.get("runtime", {}).get("client", {}).get("plugins_manifest", "scripts/client/plugins.json")
+        client_manifest_path = resolve_confined(args.source, client_cfg)
+        if client_manifest_path.is_file():
+            cli_out = tmp_root / "client_aot"
+            cli_cmd = [
+                sys.executable,
+                str(builder_script),
+                "--client",
+                "--game-dir", str(args.source),
+                "--build-dir", str(args.build_dir),
+                "--out-dir", str(cli_out),
+                "--mode", str(args.aot_mode),
+            ]
+            for rel in args.aot_extra_client:
+                cli_cmd.extend(["--extra", rel])
+            res_cli = subprocess.run(cli_cmd, check=False)
+            if res_cli.returncode != 0:
+                raise RuntimeError(f"build_mod_aot.py (client) failed with exit {res_cli.returncode}")
+            for f in sorted(cli_out.iterdir()):
+                if f.is_symlink():
+                    raise ValueError(f"Symlink not allowed in client AOT output: {f}")
+                if f.is_file() and (f.name.endswith(".aot.dll") or f.name.endswith(".aot.so") or f.name.endswith(".externs")):
+                    extras.append((f, f"scripts/client/aot/{f.name}"))
+
+    def _finish() -> int:
+        items = collect_files(args.source, extras, blocked_exts)
+        install_manifest = build_manifest(mod_meta, items)
+
+        if args.out:
+            if args.out.name.endswith(".tar.gz"):
+                write_tar_gz(args.out, items, install_manifest)
+            else:
+                write_zip(args.out, items, install_manifest)
+            print(f"[OK] wrote archive {args.out} ({len(items)} files)")
+
+        if args.install:
+            install_dir(args.install, items, install_manifest, args.backup)
+            print(f"[OK] installed to {args.install} ({len(items)} files)")
+            if args.verify_install:
+                verify_install(args.install)
+                print(f"[OK] verified install at {args.install}")
+
+        if not args.out and not args.install:
+            print(f"[OK] validated mod {args.source} ({len(items)} files)")
+        return 0
+
+    if args.build_aot:
+        with tempfile.TemporaryDirectory(prefix="hl_pkg_aot_") as td:
+            _run_and_collect_aot(Path(td))
+            return _finish()
+    return _finish()
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 #include "weapons.h"
 #include "script_bridge.h"
 
+#include <bitset>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,9 @@
 #include <string>
 #include <unordered_map>
 
+#include "gamerules.h"
+#include "items.h"
+#include "player.h"
 #include "scripting/core/HookTable.h"
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/hl1/ScriptRuntime.h"
@@ -21,10 +25,7 @@
 #include "squadmonster.h"
 #include "talkmonster.h"
 #include "flyingmonster.h"
-#include "items.h"
 #include "soundent.h"
-#include "player.h"
-#include "gamerules.h"
 #include "stage5_fields_gen.h"
 #include "as_hooks_gen.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
@@ -2248,8 +2249,13 @@ void Cmd_AsProfile() {
         if (sub != nullptr && std::strcmp(sub, "entities") == 0) {
             const std::size_t n = g_runtime.GetEntityRegistry().GetInstanceCount();
             const std::size_t r = g_runtime.GetEntityReplacements().GetCount();
+            std::size_t reloadEntities = 0;
+            std::size_t reloadFields = 0;
+            g_runtime.GetEntityRegistry().GetReloadStats(reloadEntities, reloadFields);
             std::ostringstream oss;
             oss << "[hl_as] profile entities active_instances=" << n << " replaced_classes=" << r
+                << " gamerules=" << (g_runtime.GetGameRulesRegistry().HasActive() ? 1 : 0)
+                << " reload_migrated=" << reloadEntities
                 << " aot_mods=" << g_runtime.GetJitManager().GetStats().aotModulesLoaded
                 << " aot_funcs=" << g_runtime.GetJitManager().GetStats().aotFunctionsLoaded
                 << " aot_fallbacks=" << g_runtime.GetJitManager().GetStats().aotFallbacks;
@@ -2855,7 +2861,726 @@ void HL_Script_OnFreeEntPrivateData(edict_t* pEnt) {
     g_runtime.OnEntityFreed(g_engfuncs.pfnIndexOfEdict(pEnt));
 }
 
+extern DLL_GLOBAL CGameRules* g_pGameRules;
+
+namespace {
+
+class CScriptedGameRulesProxy final : public CGameRules {
+public:
+    explicit CScriptedGameRulesProxy(CGameRules* inner) noexcept : m_inner(inner) {}
+
+    ~CScriptedGameRulesProxy() {
+        delete m_inner;
+        m_inner = nullptr;
+    }
+
+    CScriptedGameRulesProxy(const CScriptedGameRulesProxy&) = delete;
+    CScriptedGameRulesProxy& operator=(const CScriptedGameRulesProxy&) = delete;
+
+    bool TryDestroyNow() noexcept {
+        if (m_callDepth > 0) {
+            m_destroyPending = true;
+            return false;
+        }
+        delete this;
+        return true;
+    }
+
+    bool IsIdleAndPendingDestroy() const noexcept {
+        return m_destroyPending && m_callDepth == 0;
+    }
+
+    void RefreshSkillData() override {
+        m_inner->RefreshSkillData();
+    }
+
+    void Think() override {
+        if (!InvokeVoid(hl::scripting::GameRulesSlot::Think)) {
+            m_inner->Think();
+        }
+    }
+
+    BOOL IsAllowedToSpawn(CBaseEntity* pEntity) override {
+        bool out = false;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::IsAllowedToSpawn,
+                [pEntity](asIScriptContext& ctx) {
+                    asIScriptObject* obj = WrapEntityObj(pEntity, false);
+                    ctx.SetArgObject(0, obj);
+                    if (obj != nullptr) {
+                        obj->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return m_inner->IsAllowedToSpawn(pEntity);
+    }
+
+    BOOL FAllowFlashlight() override {
+        bool out = false;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FAllowFlashlight, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return m_inner->FAllowFlashlight();
+    }
+
+    BOOL FShouldSwitchWeapon(CBasePlayer* pPlayer, CBasePlayerItem* pWeapon) override {
+        return m_inner->FShouldSwitchWeapon(pPlayer, pWeapon);
+    }
+
+    BOOL GetNextBestWeapon(CBasePlayer* pPlayer, CBasePlayerItem* pCurrentWeapon) override {
+        return m_inner->GetNextBestWeapon(pPlayer, pCurrentWeapon);
+    }
+
+    BOOL IsMultiplayer() override {
+        return m_inner->IsMultiplayer();
+    }
+
+    BOOL IsDeathmatch() override {
+        return m_inner->IsDeathmatch();
+    }
+
+    BOOL IsTeamplay() override {
+        return m_inner->IsTeamplay();
+    }
+
+    BOOL IsCoOp() override {
+        return m_inner->IsCoOp();
+    }
+
+    const char* GetGameDescription() override {
+        std::string desc;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::GetGameDescription, [](asIScriptContext&) {},
+                [&desc](asIScriptContext& ctx) {
+                    if (const auto* s = static_cast<const std::string*>(ctx.GetReturnObject())) {
+                        desc = *s;
+                    }
+                }) &&
+            !desc.empty()) {
+            if (desc.size() > 128) {
+                desc.resize(128);
+            }
+            m_gameDescCache = std::move(desc);
+            return m_gameDescCache.c_str();
+        }
+        return m_inner->GetGameDescription();
+    }
+
+    BOOL ClientConnected(edict_t* pEntity, const char* pszName, const char* pszAddress,
+                         char szRejectReason[128]) override {
+        return m_inner->ClientConnected(pEntity, pszName, pszAddress, szRejectReason);
+    }
+
+    void InitHUD(CBasePlayer* pl) override {
+        m_inner->InitHUD(pl);
+    }
+
+    void ClientDisconnected(edict_t* pClient) override {
+        m_inner->ClientDisconnected(pClient);
+    }
+
+    void UpdateGameMode(CBasePlayer* pPlayer) override {
+        m_inner->UpdateGameMode(pPlayer);
+    }
+
+    float FlPlayerFallDamage(CBasePlayer* pPlayer) override {
+        float out = 0.0f;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FlPlayerFallDamage,
+                [pPlayer](asIScriptContext& ctx) {
+                    asIScriptObject* obj = WrapEntityObj(static_cast<CBaseEntity*>(pPlayer), true);
+                    ctx.SetArgObject(0, obj);
+                    if (obj != nullptr) {
+                        obj->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnFloat(); })) {
+            return out;
+        }
+        return m_inner->FlPlayerFallDamage(pPlayer);
+    }
+
+    BOOL FPlayerCanTakeDamage(CBasePlayer* pPlayer, CBaseEntity* pAttacker) override {
+        bool out = true;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FPlayerCanTakeDamage,
+                [pPlayer, pAttacker](asIScriptContext& ctx) {
+                    asIScriptObject* po = WrapEntityObj(static_cast<CBaseEntity*>(pPlayer), true);
+                    asIScriptObject* ao = WrapEntityObj(pAttacker, false);
+                    ctx.SetArgObject(0, po);
+                    ctx.SetArgObject(1, ao);
+                    if (po != nullptr) {
+                        po->Release();
+                    }
+                    if (ao != nullptr) {
+                        ao->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return m_inner->FPlayerCanTakeDamage(pPlayer, pAttacker);
+    }
+
+    BOOL ShouldAutoAim(CBasePlayer* pPlayer, edict_t* target) override {
+        return m_inner->ShouldAutoAim(pPlayer, target);
+    }
+
+    void PlayerSpawn(CBasePlayer* pPlayer) override {
+        if (!InvokeSlot(
+                hl::scripting::GameRulesSlot::PlayerSpawn,
+                [pPlayer](asIScriptContext& ctx) {
+                    asIScriptObject* po = WrapEntityObj(static_cast<CBaseEntity*>(pPlayer), true);
+                    ctx.SetArgObject(0, po);
+                    if (po != nullptr) {
+                        po->Release();
+                    }
+                },
+                [](asIScriptContext&) {})) {
+            m_inner->PlayerSpawn(pPlayer);
+        }
+    }
+
+    void PlayerThink(CBasePlayer* pPlayer) override {
+        if (!InvokeSlot(
+                hl::scripting::GameRulesSlot::PlayerThink,
+                [pPlayer](asIScriptContext& ctx) {
+                    asIScriptObject* po = WrapEntityObj(static_cast<CBaseEntity*>(pPlayer), true);
+                    ctx.SetArgObject(0, po);
+                    if (po != nullptr) {
+                        po->Release();
+                    }
+                },
+                [](asIScriptContext&) {})) {
+            m_inner->PlayerThink(pPlayer);
+        }
+    }
+
+    BOOL FPlayerCanRespawn(CBasePlayer* pPlayer) override {
+        bool out = true;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FPlayerCanRespawn,
+                [pPlayer](asIScriptContext& ctx) {
+                    asIScriptObject* po = WrapEntityObj(static_cast<CBaseEntity*>(pPlayer), true);
+                    ctx.SetArgObject(0, po);
+                    if (po != nullptr) {
+                        po->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return m_inner->FPlayerCanRespawn(pPlayer);
+    }
+
+    float FlPlayerSpawnTime(CBasePlayer* pPlayer) override {
+        float out = 0.0f;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FlPlayerSpawnTime,
+                [pPlayer](asIScriptContext& ctx) {
+                    asIScriptObject* po = WrapEntityObj(static_cast<CBaseEntity*>(pPlayer), true);
+                    ctx.SetArgObject(0, po);
+                    if (po != nullptr) {
+                        po->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnFloat(); })) {
+            return out;
+        }
+        return m_inner->FlPlayerSpawnTime(pPlayer);
+    }
+
+    edict_t* GetPlayerSpawnSpot(CBasePlayer* pPlayer) override {
+        return m_inner->GetPlayerSpawnSpot(pPlayer);
+    }
+
+    BOOL AllowAutoTargetCrosshair() override {
+        return m_inner->AllowAutoTargetCrosshair();
+    }
+
+    BOOL ClientCommand(CBasePlayer* pPlayer, const char* pcmd) override {
+        return m_inner->ClientCommand(pPlayer, pcmd);
+    }
+
+    void ClientUserInfoChanged(CBasePlayer* pPlayer, char* infobuffer) override {
+        m_inner->ClientUserInfoChanged(pPlayer, infobuffer);
+    }
+
+    int IPointsForKill(CBasePlayer* pAttacker, CBasePlayer* pKilled) override {
+        int out = 0;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::IPointsForKill,
+                [pAttacker, pKilled](asIScriptContext& ctx) {
+                    asIScriptObject* ao = WrapEntityObj(static_cast<CBaseEntity*>(pAttacker), true);
+                    asIScriptObject* ko = WrapEntityObj(static_cast<CBaseEntity*>(pKilled), true);
+                    ctx.SetArgObject(0, ao);
+                    ctx.SetArgObject(1, ko);
+                    if (ao != nullptr) {
+                        ao->Release();
+                    }
+                    if (ko != nullptr) {
+                        ko->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return m_inner->IPointsForKill(pAttacker, pKilled);
+    }
+
+    void PlayerKilled(CBasePlayer* pVictim, entvars_t* pKiller, entvars_t* pInflictor) override {
+        if (!InvokeSlot(
+                hl::scripting::GameRulesSlot::PlayerKilled,
+                [pVictim, pKiller, pInflictor](asIScriptContext& ctx) {
+                    asIScriptObject* vo = WrapEntityObj(static_cast<CBaseEntity*>(pVictim), true);
+                    hl::scripting::ScriptEntVars* kEv = AcquireEntVarsObj(pKiller);
+                    hl::scripting::ScriptEntVars* iEv = AcquireEntVarsObj(pInflictor);
+                    ctx.SetArgObject(0, vo);
+                    ctx.SetArgObject(1, kEv);
+                    ctx.SetArgObject(2, iEv);
+                    if (vo != nullptr) {
+                        vo->Release();
+                    }
+                    if (kEv != nullptr) {
+                        kEv->Release();
+                    }
+                    if (iEv != nullptr) {
+                        iEv->Release();
+                    }
+                },
+                [](asIScriptContext&) {})) {
+            m_inner->PlayerKilled(pVictim, pKiller, pInflictor);
+        }
+    }
+
+    void DeathNotice(CBasePlayer* pVictim, entvars_t* pKiller, entvars_t* pInflictor) override {
+        m_inner->DeathNotice(pVictim, pKiller, pInflictor);
+    }
+
+    BOOL CanHavePlayerItem(CBasePlayer* pPlayer, CBasePlayerItem* pWeapon) override {
+        return m_inner->CanHavePlayerItem(pPlayer, pWeapon);
+    }
+
+    void PlayerGotWeapon(CBasePlayer* pPlayer, CBasePlayerItem* pWeapon) override {
+        m_inner->PlayerGotWeapon(pPlayer, pWeapon);
+    }
+
+    int WeaponShouldRespawn(CBasePlayerItem* pWeapon) override {
+        int out = 0;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::WeaponShouldRespawn,
+                [pWeapon](asIScriptContext& ctx) {
+                    asIScriptObject* wo = WrapEntityObj(static_cast<CBaseEntity*>(pWeapon), false);
+                    ctx.SetArgObject(0, wo);
+                    if (wo != nullptr) {
+                        wo->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return m_inner->WeaponShouldRespawn(pWeapon);
+    }
+
+    float FlWeaponRespawnTime(CBasePlayerItem* pWeapon) override {
+        float out = 0.0f;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FlWeaponRespawnTime,
+                [pWeapon](asIScriptContext& ctx) {
+                    asIScriptObject* wo = WrapEntityObj(static_cast<CBaseEntity*>(pWeapon), false);
+                    ctx.SetArgObject(0, wo);
+                    if (wo != nullptr) {
+                        wo->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnFloat(); })) {
+            return out;
+        }
+        return m_inner->FlWeaponRespawnTime(pWeapon);
+    }
+
+    float FlWeaponTryRespawn(CBasePlayerItem* pWeapon) override {
+        return m_inner->FlWeaponTryRespawn(pWeapon);
+    }
+
+    Vector VecWeaponRespawnSpot(CBasePlayerItem* pWeapon) override {
+        return m_inner->VecWeaponRespawnSpot(pWeapon);
+    }
+
+    BOOL CanHaveItem(CBasePlayer* pPlayer, CItem* pItem) override {
+        return m_inner->CanHaveItem(pPlayer, pItem);
+    }
+
+    void PlayerGotItem(CBasePlayer* pPlayer, CItem* pItem) override {
+        m_inner->PlayerGotItem(pPlayer, pItem);
+    }
+
+    int ItemShouldRespawn(CItem* pItem) override {
+        int out = 0;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::ItemShouldRespawn,
+                [pItem](asIScriptContext& ctx) {
+                    asIScriptObject* io = WrapEntityObj(static_cast<CBaseEntity*>(pItem), false);
+                    ctx.SetArgObject(0, io);
+                    if (io != nullptr) {
+                        io->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return m_inner->ItemShouldRespawn(pItem);
+    }
+
+    float FlItemRespawnTime(CItem* pItem) override {
+        float out = 0.0f;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FlItemRespawnTime,
+                [pItem](asIScriptContext& ctx) {
+                    asIScriptObject* io = WrapEntityObj(static_cast<CBaseEntity*>(pItem), false);
+                    ctx.SetArgObject(0, io);
+                    if (io != nullptr) {
+                        io->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnFloat(); })) {
+            return out;
+        }
+        return m_inner->FlItemRespawnTime(pItem);
+    }
+
+    Vector VecItemRespawnSpot(CItem* pItem) override {
+        return m_inner->VecItemRespawnSpot(pItem);
+    }
+
+    BOOL CanHaveAmmo(CBasePlayer* pPlayer, const char* pszAmmoName, int iMaxCarry) override {
+        return m_inner->CanHaveAmmo(pPlayer, pszAmmoName, iMaxCarry);
+    }
+
+    void PlayerGotAmmo(CBasePlayer* pPlayer, char* szName, int iCount) override {
+        m_inner->PlayerGotAmmo(pPlayer, szName, iCount);
+    }
+
+    int AmmoShouldRespawn(CBasePlayerAmmo* pAmmo) override {
+        int out = 0;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::AmmoShouldRespawn,
+                [pAmmo](asIScriptContext& ctx) {
+                    asIScriptObject* ao = WrapEntityObj(static_cast<CBaseEntity*>(pAmmo), false);
+                    ctx.SetArgObject(0, ao);
+                    if (ao != nullptr) {
+                        ao->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return m_inner->AmmoShouldRespawn(pAmmo);
+    }
+
+    float FlAmmoRespawnTime(CBasePlayerAmmo* pAmmo) override {
+        float out = 0.0f;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FlAmmoRespawnTime,
+                [pAmmo](asIScriptContext& ctx) {
+                    asIScriptObject* ao = WrapEntityObj(static_cast<CBaseEntity*>(pAmmo), false);
+                    ctx.SetArgObject(0, ao);
+                    if (ao != nullptr) {
+                        ao->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnFloat(); })) {
+            return out;
+        }
+        return m_inner->FlAmmoRespawnTime(pAmmo);
+    }
+
+    Vector VecAmmoRespawnSpot(CBasePlayerAmmo* pAmmo) override {
+        return m_inner->VecAmmoRespawnSpot(pAmmo);
+    }
+
+    float FlHealthChargerRechargeTime() override {
+        return m_inner->FlHealthChargerRechargeTime();
+    }
+
+    float FlHEVChargerRechargeTime() override {
+        return m_inner->FlHEVChargerRechargeTime();
+    }
+
+    int DeadPlayerWeapons(CBasePlayer* pPlayer) override {
+        return m_inner->DeadPlayerWeapons(pPlayer);
+    }
+
+    int DeadPlayerAmmo(CBasePlayer* pPlayer) override {
+        return m_inner->DeadPlayerAmmo(pPlayer);
+    }
+
+    const char* GetTeamID(CBaseEntity* pEntity) override {
+        return m_inner->GetTeamID(pEntity);
+    }
+
+    int PlayerRelationship(CBaseEntity* pPlayer, CBaseEntity* pTarget) override {
+        int out = 0;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::PlayerRelationship,
+                [pPlayer, pTarget](asIScriptContext& ctx) {
+                    asIScriptObject* po = WrapEntityObj(pPlayer, false);
+                    asIScriptObject* to = WrapEntityObj(pTarget, false);
+                    ctx.SetArgObject(0, po);
+                    ctx.SetArgObject(1, to);
+                    if (po != nullptr) {
+                        po->Release();
+                    }
+                    if (to != nullptr) {
+                        to->Release();
+                    }
+                },
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return out;
+        }
+        return m_inner->PlayerRelationship(pPlayer, pTarget);
+    }
+
+    int GetTeamIndex(const char* pTeamName) override {
+        return m_inner->GetTeamIndex(pTeamName);
+    }
+
+    const char* GetIndexedTeamName(int teamIndex) override {
+        return m_inner->GetIndexedTeamName(teamIndex);
+    }
+
+    BOOL IsValidTeam(const char* pTeamName) override {
+        return m_inner->IsValidTeam(pTeamName);
+    }
+
+    void ChangePlayerTeam(CBasePlayer* pPlayer, const char* pTeamName, BOOL bKill, BOOL bGib) override {
+        m_inner->ChangePlayerTeam(pPlayer, pTeamName, bKill, bGib);
+    }
+
+    const char* SetDefaultPlayerTeam(CBasePlayer* pPlayer) override {
+        return m_inner->SetDefaultPlayerTeam(pPlayer);
+    }
+
+    BOOL PlayTextureSounds() override {
+        return m_inner->PlayTextureSounds();
+    }
+
+    BOOL PlayFootstepSounds(CBasePlayer* pl, float fvol) override {
+        return m_inner->PlayFootstepSounds(pl, fvol);
+    }
+
+    BOOL FAllowMonsters() override {
+        bool out = true;
+        if (InvokeSlot(
+                hl::scripting::GameRulesSlot::FAllowMonsters, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = ctx.GetReturnByte() != 0; })) {
+            return out ? TRUE : FALSE;
+        }
+        return m_inner->FAllowMonsters();
+    }
+
+    void EndMultiplayerGame() override {
+        m_inner->EndMultiplayerGame();
+    }
+
+private:
+    struct ScopedSlotBit {
+        std::bitset<static_cast<std::size_t>(hl::scripting::GameRulesSlot::Count)>* mask;
+        std::size_t idx;
+        ScopedSlotBit(std::bitset<static_cast<std::size_t>(hl::scripting::GameRulesSlot::Count)>* m,
+                      hl::scripting::GameRulesSlot slot) noexcept
+            : mask(m), idx(static_cast<std::size_t>(slot)) {
+            mask->set(idx);
+        }
+        ~ScopedSlotBit() noexcept {
+            mask->reset(idx);
+        }
+    };
+
+    static asIScriptObject* WrapEntityObj(CBaseEntity* ent, bool wantPlayer) {
+        if (ent == nullptr || ent->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr) {
+            return nullptr;
+        }
+        edict_t* e = ENT(ent->pev);
+        if (e == nullptr) {
+            return nullptr;
+        }
+        return g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), wantPlayer);
+    }
+
+    static hl::scripting::ScriptEntVars* AcquireEntVarsObj(entvars_t* raw) {
+        edict_t* e = raw != nullptr ? ENT(raw) : nullptr;
+        const int idx = (e != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+        return g_runtime.GetDispatchRegistry().AcquireEntVars(
+            &g_runtime, idx >= 0 ? g_runtime.MakeEntityHandle(idx) : hl::scripting::EntityHandle::Invalid());
+    }
+
+    struct ScopedCallGuard {
+        CScriptedGameRulesProxy* self;
+        explicit ScopedCallGuard(CScriptedGameRulesProxy* s) noexcept : self(s) {
+            ++self->m_callDepth;
+        }
+        ~ScopedCallGuard() noexcept {
+            --self->m_callDepth;
+        }
+    };
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::GameRulesSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        const std::size_t idx = static_cast<std::size_t>(slot);
+        if (m_destroyPending || m_activeSlots.test(idx) || !g_runtime.IsInitialized()) {
+            return false;
+        }
+        auto& reg = g_runtime.GetGameRulesRegistry();
+        if (!reg.HasActive()) {
+            return false;
+        }
+        asIScriptFunction* fn = reg.GetSlot(slot);
+        const std::uint64_t modId = reg.GetActiveModuleId();
+        if (fn == nullptr || modId == 0 || !g_runtime.GetModuleManager().IsModuleCallable(modId)) {
+            return false;
+        }
+        fn->AddRef();
+        asIScriptObject* obj = reg.EnsureInstance(g_runtime);
+        if (obj == nullptr || reg.GetActiveModuleId() != modId || reg.GetSlot(slot) != fn ||
+            !g_runtime.GetModuleManager().IsModuleCallable(modId)) {
+            if (obj != nullptr) {
+                obj->Release();
+            }
+            fn->Release();
+            return false;
+        }
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedCallGuard callGuard(this);
+            ScopedSlotBit guard(&m_activeSlots, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        fn->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    bool InvokeVoid(hl::scripting::GameRulesSlot slot) {
+        const std::size_t idx = static_cast<std::size_t>(slot);
+        if (m_destroyPending || m_activeSlots.test(idx) || !g_runtime.IsInitialized()) {
+            return false;
+        }
+        auto& reg = g_runtime.GetGameRulesRegistry();
+        if (!reg.HasActive()) {
+            return false;
+        }
+        asIScriptFunction* fn = reg.GetSlot(slot);
+        const std::uint64_t modId = reg.GetActiveModuleId();
+        if (fn == nullptr || modId == 0 || !g_runtime.GetModuleManager().IsModuleCallable(modId)) {
+            return false;
+        }
+        fn->AddRef();
+        asIScriptObject* obj = reg.EnsureInstance(g_runtime);
+        if (obj == nullptr || reg.GetActiveModuleId() != modId || reg.GetSlot(slot) != fn ||
+            !g_runtime.GetModuleManager().IsModuleCallable(modId)) {
+            if (obj != nullptr) {
+                obj->Release();
+            }
+            fn->Release();
+            return false;
+        }
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionStatus status;
+        {
+            ScopedCallGuard callGuard(this);
+            ScopedSlotBit guard(&m_activeSlots, slot);
+            status = g_runtime.GetContextPool().ExecuteVoidNoArgFast(*fn, obj, modId);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        fn->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    CGameRules* m_inner = nullptr;
+    std::bitset<static_cast<std::size_t>(hl::scripting::GameRulesSlot::Count)> m_activeSlots;
+    std::string m_gameDescCache;
+    int m_callDepth = 0;
+    bool m_destroyPending = false;
+};
+
+CScriptedGameRulesProxy* g_activeGameRulesProxy = nullptr;
+std::vector<CScriptedGameRulesProxy*> g_deferredGameRulesProxies;
+
+void FlushDeferredGameRulesDestroy() noexcept {
+    if (g_deferredGameRulesProxies.empty()) {
+        return;
+    }
+    auto it = g_deferredGameRulesProxies.begin();
+    while (it != g_deferredGameRulesProxies.end()) {
+        CScriptedGameRulesProxy* p = *it;
+        if (p == nullptr || p->IsIdleAndPendingDestroy()) {
+            delete p;
+            it = g_deferredGameRulesProxies.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void RetireGameRulesProxy(CScriptedGameRulesProxy* proxy) noexcept {
+    if (proxy != nullptr && !proxy->TryDestroyNow()) {
+        g_deferredGameRulesProxies.push_back(proxy);
+    }
+}
+
+} // namespace
+
+CGameRules* HL_Script_WrapGameRules(CGameRules* inner) {
+    FlushDeferredGameRulesDestroy();
+    if (inner == nullptr || !g_host.IsRuntimeEnabled()) {
+        return inner;
+    }
+    if (g_activeGameRulesProxy != nullptr) {
+        CScriptedGameRulesProxy* old = g_activeGameRulesProxy;
+        g_activeGameRulesProxy = nullptr;
+        RetireGameRulesProxy(old);
+    }
+    g_activeGameRulesProxy = new CScriptedGameRulesProxy(inner);
+    return g_activeGameRulesProxy;
+}
+
+void HL_Script_DestroyGameRules(CGameRules** ppGameRules) {
+    FlushDeferredGameRulesDestroy();
+    if (ppGameRules == nullptr || *ppGameRules == nullptr) {
+        return;
+    }
+    if (*ppGameRules == g_activeGameRulesProxy) {
+        CScriptedGameRulesProxy* old = g_activeGameRulesProxy;
+        g_activeGameRulesProxy = nullptr;
+        *ppGameRules = nullptr;
+        RetireGameRulesProxy(old);
+    }
+}
+
 void HL_Script_OnGameShutdown() {
+    if (g_activeGameRulesProxy != nullptr && g_pGameRules == g_activeGameRulesProxy) {
+        CScriptedGameRulesProxy* old = g_activeGameRulesProxy;
+        g_activeGameRulesProxy = nullptr;
+        g_pGameRules = nullptr;
+        RetireGameRulesProxy(old);
+    }
+    FlushDeferredGameRulesDestroy();
     hl::scripting::HookTable::SetEntitySpawnCallback(nullptr, nullptr);
     hl::scripting::HookTable::ResetAll();
     const int remainingRefs = g_runtime.Shutdown();

@@ -2463,7 +2463,8 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
         }
         if (pm.overrideTarget.has_value() || pm.entityClassname.has_value() || !pm.replaceEntityClassnames.empty() ||
             pm.factoryFunc.has_value() || pm.keyValue.has_value() || pm.range.has_value() || pm.save || pm.saveField ||
-            pm.priority.has_value() || pm.serverOnly || pm.clientAllowed || pm.replaceHudElement.has_value()) {
+            pm.gameRules || pm.priority.has_value() || pm.serverOnly || pm.clientAllowed ||
+            pm.replaceHudElement.has_value()) {
             return abortLoad(std::string("Unsupported client function metadata on '") + fn->GetName() + "'");
         }
         if (pm.hookName.has_value()) {
@@ -2581,35 +2582,66 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
         if (ti == nullptr)
             continue;
         const auto rawType = builder.GetMetadataForType(ti->GetTypeId());
-        if (rawType.empty())
-            continue;
-        ParsedMetadata tm;
-        if (!ScriptMetadataParser::ParseList(rawType, tm, outError)) {
-            return abortLoad(std::string("Client type metadata error on '") + ti->GetName() + "': " + outError);
-        }
-        if (tm.hookMessage.has_value() || tm.hookEvent.has_value() || tm.overrideTarget.has_value() ||
-            tm.entityClassname.has_value() || !tm.replaceEntityClassnames.empty()) {
-            return abortLoad(std::string("Unsupported client class metadata on '") + ti->GetName() + "'");
-        }
-        if (tm.replaceHudElement.has_value()) {
-            HudElementId hid = HudElementId::Health;
-            if (!ParseHudElementId(*tm.replaceHudElement, hid)) {
-                return abortLoad("Unknown HUD element in [ReplaceHud]: " + *tm.replaceHudElement);
+        if (!rawType.empty()) {
+            ParsedMetadata tm;
+            if (!ScriptMetadataParser::ParseList(rawType, tm, outError)) {
+                return abortLoad(std::string("Client type metadata error on '") + ti->GetName() + "': " + outError);
             }
-            if (IsHudElementReplaced(hid)) {
-                return abortLoad("Duplicate [ReplaceHud(\"" + *tm.replaceHudElement + "\")]");
+            if (tm.hookMessage.has_value() || tm.hookEvent.has_value() || tm.overrideTarget.has_value() ||
+                tm.entityClassname.has_value() || !tm.replaceEntityClassnames.empty() || tm.gameRules) {
+                return abortLoad(std::string("Unsupported client class metadata on '") + ti->GetName() + "'");
             }
-            for (const auto& ph : pendingHud) {
-                if (ph.id == hid) {
-                    return abortLoad("Duplicate [ReplaceHud(\"" + *tm.replaceHudElement + "\")] in module");
+            if (tm.replaceHudElement.has_value()) {
+                HudElementId hid = HudElementId::Health;
+                if (!ParseHudElementId(*tm.replaceHudElement, hid)) {
+                    return abortLoad("Unknown HUD element in [ReplaceHud]: " + *tm.replaceHudElement);
                 }
+                if (IsHudElementReplaced(hid)) {
+                    return abortLoad("Duplicate [ReplaceHud(\"" + *tm.replaceHudElement + "\")]");
+                }
+                for (const auto& ph : pendingHud) {
+                    if (ph.id == hid) {
+                        return abortLoad("Duplicate [ReplaceHud(\"" + *tm.replaceHudElement + "\")] in module");
+                    }
+                }
+                asIScriptFunction* factory = FindZeroArgFactory(ti);
+                if (factory == nullptr) {
+                    return abortLoad(std::string("[ReplaceHud] class '") + ti->GetName() +
+                                     "' requires a zero-argument constructor");
+                }
+                pendingHud.push_back({hid, *tm.replaceHudElement, ti, factory});
             }
-            asIScriptFunction* factory = FindZeroArgFactory(ti);
-            if (factory == nullptr) {
-                return abortLoad(std::string("[ReplaceHud] class '") + ti->GetName() +
-                                 "' requires a zero-argument constructor");
+        }
+        const asUINT pCount = ti->GetPropertyCount();
+        for (asUINT p = 0; p < pCount; ++p) {
+            const auto rawProp = builder.GetMetadataForTypeProperty(ti->GetTypeId(), static_cast<int>(p));
+            if (rawProp.empty())
+                continue;
+            ParsedMetadata pm;
+            if (!ScriptMetadataParser::ParseList(rawProp, pm, outError)) {
+                return abortLoad(std::string("Client property metadata error on '") + ti->GetName() + "': " + outError);
             }
-            pendingHud.push_back({hid, *tm.replaceHudElement, ti, factory});
+            if (pm.gameRules) {
+                return abortLoad(std::string("Unsupported client property metadata on '") + ti->GetName() + "'");
+            }
+        }
+        const asUINT mCount = ti->GetMethodCount();
+        for (asUINT m = 0; m < mCount; ++m) {
+            asIScriptFunction* meth = ti->GetMethodByIndex(m, false);
+            if (meth == nullptr)
+                continue;
+            const auto rawMeth = builder.GetMetadataForTypeMethod(ti->GetTypeId(), meth);
+            if (rawMeth.empty())
+                continue;
+            ParsedMetadata mm;
+            if (!ScriptMetadataParser::ParseList(rawMeth, mm, outError)) {
+                return abortLoad(std::string("Client method metadata error on '") + ti->GetName() +
+                                 "::" + meth->GetName() + "': " + outError);
+            }
+            if (mm.gameRules) {
+                return abortLoad(std::string("Unsupported client method metadata on '") + ti->GetName() +
+                                 "::" + meth->GetName() + "'");
+            }
         }
     }
 

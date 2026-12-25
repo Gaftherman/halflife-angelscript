@@ -89,6 +89,44 @@ def main() -> int:
         with zipfile.ZipFile(zip1, "r") as zf:
             assert all(info.create_system == 3 for info in zf.infolist()), "zip create_system must be normalized to 3"
 
+        import os
+        bad_aot = run([
+            "--source", str(MOD_DIR),
+            "--build-aot",
+            "--build-dir", str(tmp),
+            "--aot-extra-server", "../escape.as",
+        ])
+        assert bad_aot.returncode != 0, "packager must reject --aot-extra-server traversal"
+
+        aot_build_dir = os.environ.get("HL_PACKAGE_TEST_BUILD_DIR", "")
+        if aot_build_dir:
+            aot_zip = tmp / "with_aot.zip"
+            aot_install = tmp / "aot_game" / "half-life-angelscript"
+            aot_backup = tmp / "aot_backup"
+            aot_install.mkdir(parents=True)
+            (aot_install / "old.txt").write_text("prev", encoding="utf-8")
+            ra = run([
+                "--source", str(MOD_DIR),
+                "--build-aot",
+                "--build-dir", aot_build_dir,
+                "--out", str(aot_zip),
+                "--install", str(aot_install),
+                "--backup", str(aot_backup),
+                "--verify-install",
+            ])
+            assert ra.returncode == 0, f"--build-aot failed: {ra.stdout}\n{ra.stderr}"
+            import json
+            with zipfile.ZipFile(aot_zip, "r") as zf:
+                names = zf.namelist()
+                assert any(n.startswith("scripts/aot/") and (n.endswith(".aot.dll") or n.endswith(".aot.so")) for n in names), f"missing server AOT in {names}"
+                assert any(n.startswith("scripts/client/aot/") and (n.endswith(".aot.dll") or n.endswith(".aot.so")) for n in names), f"missing client AOT in {names}"
+                manifest = json.loads(zf.read("install-manifest.json").decode("utf-8"))
+                mpaths = [e["path"] for e in manifest.get("files", [])]
+                assert any(p.startswith("scripts/aot/") for p in mpaths), "install-manifest.json missing server AOT"
+                assert any(p.startswith("scripts/client/aot/") for p in mpaths), "install-manifest.json missing client AOT"
+            rr = run(["--rollback", str(aot_install), "--backup", str(aot_backup)])
+            assert rr.returncode == 0 and (aot_install / "old.txt").read_text(encoding="utf-8") == "prev"
+
     print("[PASS] stage4_template_tests")
     return 0
 

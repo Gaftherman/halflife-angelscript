@@ -14,6 +14,7 @@
 #include "scripting/hl1/ScriptDispatchRegistry.h"
 #include "scripting/hl1/ScriptEntVars.h"
 #include "scripting/hl1/ScriptEntityRegistry.h"
+#include "scripting/hl1/ScriptGameRulesRegistry.h"
 #include "scripting/hl1/ScriptHookRegistry.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 
@@ -116,6 +117,7 @@ public:
     ScriptEntityRegistry& GetEntityRegistry() noexcept;
     EntityFactoryHook& GetEntityReplacements() noexcept;
     ScriptScheduleRegistry& GetScheduleRegistry() noexcept;
+    ScriptGameRulesRegistry& GetGameRulesRegistry() noexcept;
     ScriptJitManager& GetJitManager() noexcept;
     const ScriptContextPool& GetContextPool() const noexcept;
     const ScriptHookRegistry& GetHookRegistry() const noexcept;
@@ -124,6 +126,7 @@ public:
     const ScriptEntityRegistry& GetEntityRegistry() const noexcept;
     const EntityFactoryHook& GetEntityReplacements() const noexcept;
     const ScriptScheduleRegistry& GetScheduleRegistry() const noexcept;
+    const ScriptGameRulesRegistry& GetGameRulesRegistry() const noexcept;
     const ScriptJitManager& GetJitManager() const noexcept;
 
 private:
@@ -148,6 +151,7 @@ private:
     ScriptEntityRegistry m_entities;
     EntityFactoryHook m_entityReplacements;
     ScriptScheduleRegistry m_schedules;
+    ScriptGameRulesRegistry m_gameRules;
     ScriptGlobalVars m_globalVars;
     ScriptJitManager m_jit;
     ScriptModuleManager m_modules;

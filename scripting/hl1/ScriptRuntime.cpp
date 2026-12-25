@@ -69,7 +69,7 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     }
 
     m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit, &m_entityReplacements,
-                     &m_schedules);
+                     &m_schedules, &m_gameRules);
     if (!m_modules.LoadBaseModule(outError)) {
         m_host->LogError("[hl_as] Failed to load __hl_base: " + outError);
         m_pool.DetachCallbacks();
@@ -96,6 +96,7 @@ int ScriptRuntime::Shutdown() noexcept {
     }
 
     try {
+        m_gameRules.ClearAll();
         m_entityReplacements.ClearAll();
         m_schedules.ClearAll();
         m_entities.ClearAll();
@@ -540,18 +541,22 @@ std::string ScriptRuntime::FormatStatus() const {
     }
     const std::uint64_t avgFrameUs = ps.frameCount > 0 ? (ps.totalFrameDispatchUs / ps.frameCount) : 0;
 
+    std::size_t reloadEntities = 0;
+    std::size_t reloadFields = 0;
+    m_entities.GetReloadStats(reloadEntities, reloadFields);
     oss << "[hl_as] status mode=runtime"
         << " enabled=" << enabled << " vm=" << (m_initialized ? "ready" : "none") << " map=" << mapName
         << " map_mod=" << (mapMod.empty() ? "none" : mapMod) << " map_epoch=" << m_mapEpoch
         << " map_open=" << (m_mapSessionOpen ? 1 : 0) << " map_active=" << (m_mapActivated ? 1 : 0)
         << " plugins=" << m_modules.GetPluginCount() << " modules=" << modCount << " hooks=" << rc.hooks
-        << " commands=" << rc.commands << " ctx_active=" << ps.activeContexts << " ctx_pooled=" << ps.pooledContexts
-        << " ctx_peak=" << ps.peakActiveContexts << " ctx_created=" << ps.totalCreated
-        << " ctx_destroyed=" << ps.totalDestroyed << " exceptions=" << ps.exceptionCount
-        << " timeouts=" << ps.timeoutCount << " gc_cur=" << gcCur << " gc_last=" << m_lastGcObjects
-        << " frame_last_us=" << ps.lastFrameDispatchUs << " frame_avg_us=" << avgFrameUs
-        << " frame_max_us=" << ps.maxFrameDispatchUs << " inv_max_us=" << ps.maxInvocationUs
-        << " remaining_refs=" << m_lastRemainingRefs;
+        << " commands=" << rc.commands << " gamerules=" << (m_gameRules.HasActive() ? 1 : 0)
+        << " reload_migrated=" << reloadEntities << " ctx_active=" << ps.activeContexts
+        << " ctx_pooled=" << ps.pooledContexts << " ctx_peak=" << ps.peakActiveContexts
+        << " ctx_created=" << ps.totalCreated << " ctx_destroyed=" << ps.totalDestroyed
+        << " exceptions=" << ps.exceptionCount << " timeouts=" << ps.timeoutCount << " gc_cur=" << gcCur
+        << " gc_last=" << m_lastGcObjects << " frame_last_us=" << ps.lastFrameDispatchUs
+        << " frame_avg_us=" << avgFrameUs << " frame_max_us=" << ps.maxFrameDispatchUs
+        << " inv_max_us=" << ps.maxInvocationUs << " remaining_refs=" << m_lastRemainingRefs;
     return oss.str();
 }
 
@@ -603,6 +608,9 @@ EntityFactoryHook& ScriptRuntime::GetEntityReplacements() noexcept {
 ScriptScheduleRegistry& ScriptRuntime::GetScheduleRegistry() noexcept {
     return m_schedules;
 }
+ScriptGameRulesRegistry& ScriptRuntime::GetGameRulesRegistry() noexcept {
+    return m_gameRules;
+}
 ScriptJitManager& ScriptRuntime::GetJitManager() noexcept {
     return m_jit;
 }
@@ -627,6 +635,9 @@ const EntityFactoryHook& ScriptRuntime::GetEntityReplacements() const noexcept {
 
 const ScriptScheduleRegistry& ScriptRuntime::GetScheduleRegistry() const noexcept {
     return m_schedules;
+}
+const ScriptGameRulesRegistry& ScriptRuntime::GetGameRulesRegistry() const noexcept {
+    return m_gameRules;
 }
 const ScriptJitManager& ScriptRuntime::GetJitManager() const noexcept {
     return m_jit;

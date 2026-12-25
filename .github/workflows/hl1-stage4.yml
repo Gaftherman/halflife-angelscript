@@ -149,6 +149,9 @@ jobs:
           python tools/build_mod_aot.py --client --game-dir "mod/half-life-angelscript" --build-dir $buildDir --out-dir (Join-Path $outDir "client-aot") --mode 1 --extra "hud_health_1to1.as" --extra "ev_glock_1to1.as" 2>&1 | Tee-Object -FilePath (Join-Path $outDir "client-aot.log")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          python tools/build_mod_aot.py --game-dir "mod/half-life-angelscript" --build-dir $buildDir --out-dir (Join-Path $outDir "server-aot") --mode 1 --extra "entities/monster_human_grunt.as" --extra "weapons/weapon_crowbar.as" --extra "weapons/weapon_glock.as" --extra "items/item_healthkit.as" --extra "entities/func_door_showcase.as" --extra "entities/monster_barney_showcase.as" --extra "entities/monster_ichthyosaur_showcase.as" --extra "entities/rpg_rocket_showcase.as" --extra "rules/gamerules_showcase.as" 2>&1 | Tee-Object -FilePath (Join-Path $outDir "server-aot.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $lines = @()
           foreach ($n in @("hl.dll", "client.dll")) {
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $outDir $n)).Hash.ToLowerInvariant()
@@ -249,6 +252,7 @@ jobs:
               sed "s/200/201/g" tests/scripting/stage4_bench/bench_compute.as > /tmp/tampered.as
               /tmp/build-s4-x86/tools/hl_as_aot_compiler --script /tmp/tampered.as --verify-load /out/aot/bench_compute --mode 1 --expect-reject 2>&1 | tee /out/aot-tamper.log
               python3 tools/build_mod_aot.py --client --game-dir mod/half-life-angelscript --build-dir /tmp/build-s4-x86 --out-dir /out/client-aot --mode 1 --extra hud_health_1to1.as --extra ev_glock_1to1.as 2>&1 | tee /out/client-aot.log
+              python3 tools/build_mod_aot.py --game-dir mod/half-life-angelscript --build-dir /tmp/build-s4-x86 --out-dir /out/server-aot --mode 1 --extra entities/monster_human_grunt.as --extra weapons/weapon_crowbar.as --extra weapons/weapon_glock.as --extra items/item_healthkit.as --extra entities/func_door_showcase.as --extra entities/monster_barney_showcase.as --extra entities/monster_ichthyosaur_showcase.as --extra entities/rpg_rocket_showcase.as --extra rules/gamerules_showcase.as 2>&1 | tee /out/server-aot.log
               (cd /out && sha256sum hl.so client.so > hashes.sha256)
             '
 
@@ -319,8 +323,9 @@ jobs:
               cp /tmp/build-s4-jit-san/tests/scripting/stage4_jit_tests /out/
               cp /tmp/build-s4-jit-san/tests/scripting/client_runtime_tests /out/
               cp /tmp/build-s4-jit-san/tests/scripting/stage11_client_tests /out/
+              cp /tmp/build-s4-jit-san/tests/scripting/stage12_showcase_tests /out/
               cp /tmp/build-s4-jit-san/tools/hl_as_aot_compiler /out/
-              (cd /out && sha256sum stage4_jit_tests client_runtime_tests stage11_client_tests hl_as_aot_compiler > hashes.sha256)
+              (cd /out && sha256sum stage4_jit_tests client_runtime_tests stage11_client_tests stage12_showcase_tests hl_as_aot_compiler > hashes.sha256)
             '
 
       - name: Upload Stage 4 Linux x64 JIT sanitizer artifact

@@ -8,6 +8,7 @@
 #include "scripting/hl1/EntityFactoryHook.h"
 #include "scripting/hl1/ScriptDispatchRegistry.h"
 #include "scripting/hl1/ScriptEntityRegistry.h"
+#include "scripting/hl1/ScriptGameRulesRegistry.h"
 #include "scripting/hl1/ScriptHookRegistry.h"
 
 namespace hl::scripting {
@@ -181,6 +182,11 @@ bool CollectKeyValues(asITypeInfo* typeInfo, CScriptBuilder& builder, std::vecto
             outError = std::string("Property metadata error on ") + typeInfo->GetName() + ": " + outError;
             return false;
         }
+        if (pm.gameRules) {
+            outError =
+                std::string("[GameRules] is only allowed on classes, not properties on '") + typeInfo->GetName() + "'";
+            return false;
+        }
         if (pm.keyValue.has_value()) {
             int propTypeId = 0;
             if (typeInfo->GetProperty(p, nullptr, &propTypeId) < 0) {
@@ -230,6 +236,11 @@ bool CollectSaveFields(asIScriptEngine& engine, asITypeInfo* typeInfo, CScriptBu
             outError = std::string("Property metadata error on ") + typeInfo->GetName() + ": " + outError;
             return false;
         }
+        if (pm.gameRules) {
+            outError =
+                std::string("[GameRules] is only allowed on classes, not properties on '") + typeInfo->GetName() + "'";
+            return false;
+        }
         if (!pm.saveField) {
             continue;
         }
@@ -258,7 +269,7 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
                                       asIScriptEngine& engine, asIScriptModule& module, CScriptBuilder& builder,
                                       ScriptHookRegistry& hooks, ScriptDispatchRegistry* dispatch,
                                       ScriptEntityRegistry* entities, std::string& outError,
-                                      EntityFactoryHook* entityReplacements) {
+                                      EntityFactoryHook* entityReplacements, ScriptGameRulesRegistry* gameRules) {
     outError.clear();
 
     const asUINT funcCount = module.GetFunctionCount();
@@ -282,7 +293,7 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
             return false;
         }
         if (pm.entityClassname.has_value() || pm.factoryFunc.has_value() || pm.keyValue.has_value() ||
-            pm.range.has_value() || pm.save || pm.saveField || pm.priority.has_value() ||
+            pm.range.has_value() || pm.save || pm.saveField || pm.gameRules || pm.priority.has_value() ||
             pm.replaceHudElement.has_value() || pm.hookMessage.has_value() || pm.hookEvent.has_value()) {
             outError = std::string("Misplaced class/property/client metadata on free function '") + fn->GetName() + "'";
             return false;
@@ -376,6 +387,11 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
                     outError = std::string("Method '") + ti->GetName() + "::" + method->GetName() + "': " + outError;
                     return false;
                 }
+                if (methodMeta.gameRules) {
+                    outError = std::string("[GameRules] is only allowed on classes, not method '") + ti->GetName() +
+                               "::" + method->GetName() + "'";
+                    return false;
+                }
                 if (!methodMeta.overrideTarget.has_value()) {
                     continue;
                 }
@@ -428,6 +444,11 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
                 ParsedMetadata methodMeta;
                 if (!ScriptMetadataParser::ParseList(rawMethod, methodMeta, outError)) {
                     outError = std::string("Method '") + ti->GetName() + "::" + method->GetName() + "': " + outError;
+                    return false;
+                }
+                if (methodMeta.gameRules) {
+                    outError = std::string("[GameRules] is only allowed on classes, not method '") + ti->GetName() +
+                               "::" + method->GetName() + "'";
                     return false;
                 }
                 if (methodMeta.overrideTarget.has_value()) {
@@ -508,6 +529,49 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
                                                              outError)) {
                     return false;
                 }
+            }
+        }
+        if (typeMeta.gameRules) {
+            if (gameRules == nullptr) {
+                outError = "GameRules registry unavailable for [GameRules]";
+                return false;
+            }
+            if (typeMeta.entityClassname.has_value() || !typeMeta.replaceEntityClassnames.empty()) {
+                outError = std::string("[GameRules] class '") + ti->GetName() +
+                           "' cannot be combined with [Entity] or [ReplaceEntity]";
+                return false;
+            }
+            asIScriptFunction* factory = nullptr;
+            if (typeMeta.factoryFunc.has_value()) {
+                factory = module.GetFunctionByName(typeMeta.factoryFunc->c_str());
+                if (factory == nullptr || factory->GetParamCount() != 0) {
+                    outError = std::string("Custom [factory func = ") + *typeMeta.factoryFunc +
+                               "] must exist with 0 parameters";
+                    return false;
+                }
+                const int retTid = factory->GetReturnTypeId();
+                if ((retTid & asTYPEID_OBJHANDLE) == 0 || (retTid & asTYPEID_HANDLETOCONST) != 0) {
+                    outError = std::string("Custom [factory func = ") + *typeMeta.factoryFunc +
+                               "] must return a mutable object handle";
+                    return false;
+                }
+                asITypeInfo* retTi = engine.GetTypeInfoById(retTid);
+                if (retTi == nullptr || (retTi->GetFlags() & asOBJ_SCRIPT_OBJECT) == 0 ||
+                    (retTi != ti && !DerivesFrom(retTi, ti->GetName()))) {
+                    outError = std::string("Custom [factory func = ") + *typeMeta.factoryFunc +
+                               "] must return a script handle compatible with '" + ti->GetName() + "'";
+                    return false;
+                }
+            } else {
+                factory = FindZeroArgFactory(ti);
+                if (factory == nullptr) {
+                    outError = std::string("[GameRules] class '") + ti->GetName() +
+                               "' requires a zero-argument constructor or [factory func = ...]";
+                    return false;
+                }
+            }
+            if (!gameRules->RegisterGameRules(moduleId, true, ti, factory, outError)) {
+                return false;
             }
         }
         if (entities != nullptr) {

@@ -501,6 +501,9 @@ void CWorld :: Precache( void )
 	CVAR_SET_STRING("room_type", "0");// clear DSP
 
 	// Set up game rules
+#ifdef HL_ENABLE_SCRIPTING
+	HL_Script_DestroyGameRules( &g_pGameRules );
+#endif
 	if (g_pGameRules)
 	{
 		delete g_pGameRules;

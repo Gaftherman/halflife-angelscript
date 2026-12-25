@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "half-life-angelscript",
   "name": "Half-Life AngelScript",
-  "version": "0.4.0-stage4",
+  "version": "1.0.0-stage12",
   "engine": {
     "target": "goldsrc",
     "base_game": "valve",

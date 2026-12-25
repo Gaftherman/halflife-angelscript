@@ -17,6 +17,7 @@ class ScriptEntityRegistry;
 class ScriptJitManager;
 class EntityFactoryHook;
 class ScriptScheduleRegistry;
+class ScriptGameRulesRegistry;
 
 enum class ModuleKind { Plugin, Map };
 
@@ -39,7 +40,7 @@ public:
     bool Attach(asIScriptEngine& engine, IGoldSrcHost& host, ScriptContextPool& pool, ScriptHookRegistry& registry,
                 ScriptDispatchRegistry* dispatchRegistry = nullptr, ScriptEntityRegistry* entityRegistry = nullptr,
                 ScriptJitManager* jitManager = nullptr, EntityFactoryHook* entityReplacements = nullptr,
-                ScriptScheduleRegistry* schedules = nullptr);
+                ScriptScheduleRegistry* schedules = nullptr, ScriptGameRulesRegistry* gameRules = nullptr);
 
     bool LoadBaseModule(std::string& outError);
     void UnloadBaseModule();
@@ -93,6 +94,7 @@ private:
     ScriptJitManager* m_jit = nullptr;
     EntityFactoryHook* m_entityReplacements = nullptr;
     ScriptScheduleRegistry* m_schedules = nullptr;
+    ScriptGameRulesRegistry* m_gameRules = nullptr;
     std::uint64_t m_nextModuleId = 1;
     std::string m_currentMapName;
     bool m_baseModuleLoaded = false;

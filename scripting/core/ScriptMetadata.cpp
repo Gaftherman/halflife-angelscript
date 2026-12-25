@@ -200,6 +200,14 @@ bool ScriptMetadataParser::ParseOne(const std::string& rawTag, ParsedMetadata& o
         out.saveField = true;
         return true;
     }
+    if (tagName == "GameRules") {
+        if (!rest.empty()) {
+            outError = "[GameRules] does not accept arguments";
+            return false;
+        }
+        out.gameRules = true;
+        return true;
+    }
     if (tagName == "Name") {
         std::string inner, val;
         if (!ParseParenArgs(tag, tagName, inner, outError) || !ParseQuotedArg(inner, val, outError)) {

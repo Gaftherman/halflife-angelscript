@@ -29,11 +29,12 @@ struct ParsedMetadata {
     bool clientAllowed = false;
     bool save = false;
     bool saveField = false;
+    bool gameRules = false;
 
     bool Empty() const noexcept {
         return !name && !overrideTarget && !priority && !entityClassname && replaceEntityClassnames.empty() &&
                !factoryFunc && !keyValue && !range && !hookName && !commandName && !replaceHudElement && !hookMessage &&
-               !hookEvent && !serverOnly && !clientAllowed && !save && !saveField;
+               !hookEvent && !serverOnly && !clientAllowed && !save && !saveField && !gameRules;
     }
 };
 

@@ -187,7 +187,16 @@ def main() -> int:
     if args.client:
         entries = collect_client_scripts(game_dir, args.extra)
     else:
-        entries = [(game_dir / "scripts" / rel, (game_dir / "scripts" / rel).stem) for rel in (parse_plugins_cfg(game_dir / "scripts" / "plugins.cfg") + args.extra)]
+        scripts_dir = game_dir / "scripts"
+        entries = []
+        for rel in parse_plugins_cfg(scripts_dir / "plugins.cfg") + args.extra:
+            rp = Path(rel)
+            if rp.is_absolute() or ".." in rp.parts:
+                raise ValueError(f"Disallowed server script path: {rel}")
+            sp = scripts_dir / rp
+            if not _is_confined_regular_file(sp, scripts_dir):
+                raise ValueError(f"Server script escaped {scripts_dir}: {rel}")
+            entries.append((sp, sp.stem))
     if not entries:
         print("[build_mod_aot] No enabled scripts found")
         return 0

@@ -272,6 +272,12 @@ asIScriptObject* ScriptEntityRegistry::CreateEntityInstance(ScriptRuntime& runti
     rec.isOverrideReceiver = false;
     m_instances.push_back(rec);
     created->AddRef();
+    ApplyPendingReloadState(runtime, modId, handle, created);
+    if (!runtime.IsHandleValid(handle) || !runtime.GetModuleManager().IsModuleCallable(modId)) {
+        created->Release();
+        runtime.GetModuleManager().FlushPendingUnloads();
+        return nullptr;
+    }
     runtime.GetModuleManager().FlushPendingUnloads();
     return created;
 }
@@ -339,6 +345,7 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
         return nullptr;
     }
 
+    ReleaseInstanceByHandle(handle);
     ScriptEntityInstance rec;
     rec.id = m_nextInstanceId++;
     rec.moduleId = moduleId;
@@ -349,6 +356,13 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
     m_instances.push_back(rec);
     RecordEdictIndex(handle.edictIndex, m_instances.size() - 1);
     created->AddRef();
+    ApplyPendingReloadState(runtime, moduleId, handle, created);
+    if (!runtime.IsHandleValid(handle) || !runtime.GetModuleManager().IsModuleCallable(moduleId) ||
+        GetAttachedInstanceByEdict(handle) != created) {
+        created->Release();
+        runtime.GetModuleManager().FlushPendingUnloads();
+        return nullptr;
+    }
     return created;
 }
 
@@ -493,6 +507,13 @@ void ScriptEntityRegistry::InvalidateEdict(int edictIndex) noexcept {
         slot.epoch = 0;
         slot.slotGen = 0;
     }
+    for (auto it = m_pendingReloadState.begin(); it != m_pendingReloadState.end();) {
+        if (it->first.edictIndex == edictIndex) {
+            it = m_pendingReloadState.erase(it);
+        } else {
+            ++it;
+        }
+    }
     std::vector<ScriptEntityInstance> doomed;
     auto it = m_instances.begin();
     while (it != m_instances.end()) {
@@ -514,6 +535,13 @@ void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
         return;
     }
     AbortStaging(moduleId);
+    for (auto pit = m_pendingReloadState.begin(); pit != m_pendingReloadState.end();) {
+        if (pit->second.targetModuleId == moduleId) {
+            pit = m_pendingReloadState.erase(pit);
+        } else {
+            ++pit;
+        }
+    }
     for (EntityClassEntry& entry : m_classes) {
         if (entry.moduleId == moduleId) {
             entry.removed = true;
@@ -566,6 +594,7 @@ void ScriptEntityRegistry::ClearProxies() noexcept {
 
 void ScriptEntityRegistry::ClearInstances() noexcept {
     ClearProxies();
+    m_pendingReloadState.clear();
     std::vector<ScriptEntityInstance> doomed;
     doomed.swap(m_instances);
     std::fill(m_edictToInstance.begin(), m_edictToInstance.end(), kInvalidInstanceIdx);
@@ -802,6 +831,84 @@ std::size_t ScriptEntityRegistry::RestoreSaveFields(asIScriptEngine& engine, asI
         }
     }
     return restored;
+}
+
+std::size_t ScriptEntityRegistry::CaptureModuleStateForReload(asIScriptEngine& engine, std::uint64_t moduleId,
+                                                              std::uint64_t targetModuleId) {
+    if (moduleId == 0) {
+        return 0;
+    }
+    std::size_t captured = 0;
+    for (const ScriptEntityInstance& rec : m_instances) {
+        if (rec.moduleId != moduleId || rec.scriptObj == nullptr || rec.handle.edictIndex < 0) {
+            continue;
+        }
+        EntityFieldSnapshot snap = CaptureSaveFields(engine, *rec.scriptObj);
+        asITypeInfo* ti = rec.scriptObj->GetObjectType();
+        const bool hasHook = (ti != nullptr && ti->GetMethodByDecl("void OnHotReload()") != nullptr);
+        if (snap.empty() && !hasHook) {
+            continue;
+        }
+        PendingReloadSnapshot pending;
+        pending.targetModuleId = targetModuleId;
+        if (ti != nullptr && ti->GetName() != nullptr) {
+            pending.typeName = ti->GetName();
+        }
+        pending.fields = std::move(snap);
+        m_pendingReloadState[KeyOf(rec.handle)] = std::move(pending);
+        ++captured;
+    }
+    return captured;
+}
+
+void ScriptEntityRegistry::GetReloadStats(std::size_t& outEntities, std::size_t& outFields) const noexcept {
+    outEntities = m_reloadRestoredEntities;
+    outFields = m_reloadRestoredFields;
+}
+
+std::size_t ScriptEntityRegistry::GetPendingReloadCount() const noexcept {
+    return m_pendingReloadState.size();
+}
+
+void ScriptEntityRegistry::ApplyPendingReloadState(ScriptRuntime& runtime, std::uint64_t modId,
+                                                   const EntityHandle& handle, asIScriptObject* created) {
+    if (created == nullptr) {
+        return;
+    }
+    auto it = m_pendingReloadState.find(KeyOf(handle));
+    if (it == m_pendingReloadState.end()) {
+        return;
+    }
+    PendingReloadSnapshot snap = std::move(it->second);
+    m_pendingReloadState.erase(it);
+
+    asITypeInfo* ti = created->GetObjectType();
+    const char* curName = (ti != nullptr && ti->GetName() != nullptr) ? ti->GetName() : "";
+    if (snap.targetModuleId != modId || (!snap.typeName.empty() && snap.typeName != curName)) {
+        return;
+    }
+
+    const std::size_t restored = RestoreSaveFields(runtime.GetEngine().Ref(), *created, snap.fields);
+    if (restored > 0) {
+        ++m_reloadRestoredEntities;
+        m_reloadRestoredFields += restored;
+    }
+
+    asIScriptFunction* onHotReload = ti != nullptr ? ti->GetMethodByDecl("void OnHotReload()") : nullptr;
+    if (onHotReload != nullptr && runtime.GetModuleManager().IsModuleCallable(modId)) {
+        onHotReload->AddRef();
+        created->AddRef();
+        runtime.GetModuleManager().EnterModuleInvocation(modId);
+        ExecutionResult res = runtime.GetContextPool().ExecuteFunction(
+            *onHotReload, modId, false, [created](asIScriptContext& ctx) { ctx.SetObject(created); });
+        runtime.GetModuleManager().ExitModuleInvocation(modId);
+        created->Release();
+        onHotReload->Release();
+        if (res.status != ExecutionStatus::Ok) {
+            runtime.GetHost().LogError("[hl_as][hot-reload] OnHotReload failed: " + res.diagnostic);
+        }
+        runtime.GetModuleManager().FlushPendingUnloads();
+    }
 }
 
 bool ScriptEntityRegistry::HasEntityClass(const std::string& classname) const noexcept {

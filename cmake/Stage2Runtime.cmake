@@ -12,6 +12,7 @@ set(HL_RUNTIME_SOURCES
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptDispatchRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptEntityRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptEntVars.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptGameRulesRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptHookRegistry.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptMetadataBinder.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/hl1/ScriptRuntime.cpp"

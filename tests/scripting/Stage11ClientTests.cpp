@@ -552,6 +552,35 @@ void BenchTick() {
     std::filesystem::remove_all(gameDir, ec);
 }
 
+void TestRejectGameRulesOnClient() {
+    const std::filesystem::path gameDir = std::filesystem::temp_directory_path() / "hl_stage11_reject_gamerules_test";
+    std::error_code ec;
+    std::filesystem::remove_all(gameDir, ec);
+    const std::filesystem::path cliDir = gameDir / "scripts" / "client";
+    std::filesystem::create_directories(cliDir);
+    WriteFile(cliDir / "plugins.json", "{\"plugins\":[\"bad_gamerules.as\"]}\n");
+    WriteFile(cliDir / "bad_gamerules.as", "[GameRules]\n"
+                                           "class CClientBadRules {}\n");
+    Stage11MockHost host;
+    host.gameDir = gameDir.string();
+    host.jitMode = 0;
+    ClientScriptRuntime rt;
+    rt.AttachHost(host);
+    std::string err;
+    Require(rt.EnsureInitialized(err), "reject gamerules client init");
+    bool sawReject = false;
+    for (const std::string& e : host.errors) {
+        if (e.find("Unsupported client class metadata") != std::string::npos ||
+            e.find("bad_gamerules") != std::string::npos) {
+            sawReject = true;
+            break;
+        }
+    }
+    Require(sawReject, "Client must reject [GameRules] metadata");
+    Require(rt.Shutdown() == 0, "reject gamerules client shutdown");
+    std::filesystem::remove_all(gameDir, ec);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -559,6 +588,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path modClientDir = argv[1];
 
     TestMsgReaderBounds();
+    TestRejectGameRulesOnClient();
     for (int mode = 0; mode <= 2; ++mode) {
         RunModeTest(modClientDir, mode);
     }

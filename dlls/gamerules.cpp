@@ -25,6 +25,9 @@
 #include	"teamplay_gamerules.h"
 #include	"skill.h"
 #include	"game.h"
+#ifdef HL_ENABLE_SCRIPTING
+#include	"script_bridge.h"
+#endif
 
 extern edict_t *EntSelectSpawnPoint( CBaseEntity *pPlayer );
 
@@ -314,11 +317,12 @@ CGameRules *InstallGameRules( void )
 	SERVER_COMMAND( "exec game.cfg\n" );
 	SERVER_EXECUTE( );
 
+	CGameRules *pRules = NULL;
 	if ( !gpGlobals->deathmatch )
 	{
 		// generic half-life
 		g_teamplay = 0;
-		return new CHalfLifeRules;
+		pRules = new CHalfLifeRules;
 	}
 	else
 	{
@@ -327,27 +331,31 @@ CGameRules *InstallGameRules( void )
 			// teamplay
 
 			g_teamplay = 1;
-			return new CHalfLifeTeamplay;
+			pRules = new CHalfLifeTeamplay;
 		}
-
-		if ( sv_busters.value == 1 )
+		else if ( sv_busters.value == 1 )
 		{
 			g_teamplay = 0;
-			return new CMultiplayBusters;
+			pRules = new CMultiplayBusters;
 		}
 		else if ((int)gpGlobals->deathmatch == 1)
 		{
 			// vanilla deathmatch
 			g_teamplay = 0;
-			return new CHalfLifeMultiplay;
+			pRules = new CHalfLifeMultiplay;
 		}
 		else
 		{
 			// vanilla deathmatch??
 			g_teamplay = 0;
-			return new CHalfLifeMultiplay;
+			pRules = new CHalfLifeMultiplay;
 		}
 	}
+#ifdef HL_ENABLE_SCRIPTING
+	return HL_Script_WrapGameRules( pRules );
+#else
+	return pRules;
+#endif
 }
 
 

@@ -1,0 +1,26 @@
+#ifndef HL_GAMERULES_SLOT
+#define HL_GAMERULES_SLOT(slotName, asDecl)
+#endif
+
+HL_GAMERULES_SLOT(Think, "void Think()")
+HL_GAMERULES_SLOT(IsAllowedToSpawn, "bool IsAllowedToSpawn(CBaseEntity@)")
+HL_GAMERULES_SLOT(FAllowFlashlight, "bool FAllowFlashlight()")
+HL_GAMERULES_SLOT(GetGameDescription, "string GetGameDescription()")
+HL_GAMERULES_SLOT(FlPlayerFallDamage, "float FlPlayerFallDamage(CBasePlayer@)")
+HL_GAMERULES_SLOT(FPlayerCanTakeDamage, "bool FPlayerCanTakeDamage(CBasePlayer@, CBaseEntity@)")
+HL_GAMERULES_SLOT(PlayerSpawn, "void PlayerSpawn(CBasePlayer@)")
+HL_GAMERULES_SLOT(PlayerThink, "void PlayerThink(CBasePlayer@)")
+HL_GAMERULES_SLOT(FPlayerCanRespawn, "bool FPlayerCanRespawn(CBasePlayer@)")
+HL_GAMERULES_SLOT(FlPlayerSpawnTime, "float FlPlayerSpawnTime(CBasePlayer@)")
+HL_GAMERULES_SLOT(IPointsForKill, "int IPointsForKill(CBasePlayer@, CBasePlayer@)")
+HL_GAMERULES_SLOT(PlayerKilled, "void PlayerKilled(CBasePlayer@, entvars_t@, entvars_t@)")
+HL_GAMERULES_SLOT(WeaponShouldRespawn, "int WeaponShouldRespawn(CBaseEntity@)")
+HL_GAMERULES_SLOT(FlWeaponRespawnTime, "float FlWeaponRespawnTime(CBaseEntity@)")
+HL_GAMERULES_SLOT(ItemShouldRespawn, "int ItemShouldRespawn(CBaseEntity@)")
+HL_GAMERULES_SLOT(FlItemRespawnTime, "float FlItemRespawnTime(CBaseEntity@)")
+HL_GAMERULES_SLOT(AmmoShouldRespawn, "int AmmoShouldRespawn(CBaseEntity@)")
+HL_GAMERULES_SLOT(FlAmmoRespawnTime, "float FlAmmoRespawnTime(CBaseEntity@)")
+HL_GAMERULES_SLOT(FAllowMonsters, "bool FAllowMonsters()")
+HL_GAMERULES_SLOT(PlayerRelationship, "int PlayerRelationship(CBaseEntity@, CBaseEntity@)")
+
+#undef HL_GAMERULES_SLOT
