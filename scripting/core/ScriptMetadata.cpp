@@ -218,7 +218,18 @@ bool ScriptMetadataParser::ParseOne(const std::string& rawTag, ParsedMetadata& o
         if (!ParseParenArgs(tag, tagName, inner, outError) || !ParseQuotedArg(inner, val, outError)) {
             return false;
         }
-        return AssignUniqueString(out.replaceEntityClassname, val, "ReplaceEntity", outError);
+        if (val.empty()) {
+            outError = "Metadata tag [ReplaceEntity] cannot be empty";
+            return false;
+        }
+        for (const std::string& existing : out.replaceEntityClassnames) {
+            if (existing == val) {
+                outError = "Duplicate metadata tag [ReplaceEntity(\"" + val + "\")]";
+                return false;
+            }
+        }
+        out.replaceEntityClassnames.push_back(val);
+        return true;
     }
     if (tagName == "KeyValue") {
         std::string inner, val;

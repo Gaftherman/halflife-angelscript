@@ -15,8 +15,9 @@
 #ifndef ITEMS_H
 #define ITEMS_H
 
+#include "as_reflect.h"
 
-class CItem : public CBaseEntity
+class AS_CLASS(expose_all) CItem : public CBaseEntity
 {
 public:
 	void	Spawn( void );

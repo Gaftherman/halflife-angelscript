@@ -136,7 +136,8 @@ bool TestHookTableAndMetadata(const std::string& genDir, const std::string& meta
                  "ReplaceEntity metadata parse failed")) {
         return false;
     }
-    if (!Require(pm.replaceEntityClassname == "monster_human_grunt", "ReplaceEntity value mismatch")) {
+    if (!Require(pm.replaceEntityClassnames.size() == 1 && pm.replaceEntityClassnames[0] == "monster_human_grunt",
+                 "ReplaceEntity value mismatch")) {
         return false;
     }
 

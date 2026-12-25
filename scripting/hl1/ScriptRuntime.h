@@ -37,6 +37,9 @@ public:
     bool IsMapSessionOpen() const noexcept;
     bool IsMapActivated() const noexcept;
     std::uint64_t GetMapEpoch() const noexcept;
+    const std::uint64_t* GetMapEpochPtr() const noexcept {
+        return &m_mapEpoch;
+    }
     int GetLastRemainingRefs() const noexcept;
     std::uint32_t GetLastGcObjects() const noexcept;
 
@@ -78,6 +81,7 @@ public:
 
     asIScriptObject* CreateEntityInstance(const std::string& classname, EntityHandle handle);
     asIScriptObject* CreateReplacedEntityInstance(const std::string& mapClassname, EntityHandle handle);
+    asIScriptObject* GetEntityProxy(EntityHandle handle, bool wantPlayer);
     bool ApplyEntityKeyValue(EntityHandle handle, const std::string& key, const std::string& value,
                              std::string& outError);
     bool ReleaseEntityInstance(EntityHandle handle) noexcept;

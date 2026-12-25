@@ -300,6 +300,7 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
         });
     runtime.GetModuleManager().ExitModuleInvocation(moduleId);
     factory->Release();
+    runtime.GetModuleManager().FlushPendingUnloads();
 
     if (res.status != ExecutionStatus::Ok || created == nullptr ||
         !runtime.GetModuleManager().IsModuleCallable(moduleId) || !runtime.IsHandleValid(handle) ||
@@ -308,7 +309,6 @@ asIScriptObject* ScriptEntityRegistry::FindOrCreateOverrideReceiver(ScriptRuntim
             created->Release();
         }
         overrideType->Release();
-        runtime.GetModuleManager().FlushPendingUnloads();
         return nullptr;
     }
 
@@ -451,6 +451,21 @@ void ScriptEntityRegistry::InvalidateEdict(int edictIndex) noexcept {
     if (edictIndex < 0) {
         return;
     }
+    const auto ei = static_cast<std::size_t>(edictIndex);
+    if (ei < m_proxyCache.size()) {
+        ProxySlot& slot = m_proxyCache[ei];
+        if (slot.entityProxy != nullptr) {
+            slot.entityProxy->Release();
+            slot.entityProxy = nullptr;
+        }
+        if (slot.playerProxy != nullptr) {
+            slot.playerProxy->Release();
+            slot.playerProxy = nullptr;
+        }
+        slot.serial = -1;
+        slot.epoch = 0;
+        slot.slotGen = 0;
+    }
     std::vector<ScriptEntityInstance> doomed;
     auto it = m_instances.begin();
     while (it != m_instances.end()) {
@@ -494,13 +509,115 @@ void ScriptEntityRegistry::RemoveModule(std::uint64_t moduleId) noexcept {
     }
 }
 
+void ScriptEntityRegistry::ClearProxies() noexcept {
+    for (ProxySlot& slot : m_proxyCache) {
+        if (slot.entityProxy != nullptr) {
+            slot.entityProxy->Release();
+            slot.entityProxy = nullptr;
+        }
+        if (slot.playerProxy != nullptr) {
+            slot.playerProxy->Release();
+            slot.playerProxy = nullptr;
+        }
+        slot.serial = -1;
+        slot.epoch = 0;
+        slot.slotGen = 0;
+    }
+}
+
 void ScriptEntityRegistry::ClearInstances() noexcept {
+    ClearProxies();
     std::vector<ScriptEntityInstance> doomed;
     doomed.swap(m_instances);
     std::fill(m_edictToInstance.begin(), m_edictToInstance.end(), kInvalidInstanceIdx);
     for (ScriptEntityInstance& rec : doomed) {
         ReleaseRecord(rec);
     }
+}
+
+asIScriptObject* ScriptEntityRegistry::GetAttachedInstanceByEdict(EntityHandle handle) const noexcept {
+    if (handle.edictIndex < 0) {
+        return nullptr;
+    }
+    const auto ei = static_cast<std::size_t>(handle.edictIndex);
+    if (ei < m_edictToInstance.size()) {
+        const std::size_t idx = m_edictToInstance[ei];
+        if (idx != kInvalidInstanceIdx && idx < m_instances.size()) {
+            const ScriptEntityInstance& rec = m_instances[idx];
+            if (rec.handle == handle && rec.scriptObj != nullptr) {
+                return rec.scriptObj;
+            }
+        }
+    }
+    for (const ScriptEntityInstance& rec : m_instances) {
+        if (rec.handle == handle && rec.scriptObj != nullptr) {
+            return rec.scriptObj;
+        }
+    }
+    return nullptr;
+}
+
+asIScriptObject* ScriptEntityRegistry::GetOrCreateEntityProxy(ScriptRuntime& runtime, EntityHandle handle,
+                                                              bool wantPlayer) {
+    if (!runtime.IsHandleValid(handle) || handle.edictIndex < 0) {
+        return nullptr;
+    }
+    const auto idx = static_cast<std::size_t>(handle.edictIndex);
+    if (asIScriptObject* existing = GetAttachedInstanceByEdict(handle)) {
+        const asITypeInfo* ti = existing->GetObjectType();
+        const char* wantName = wantPlayer ? "CBasePlayer" : "CBaseEntity";
+        for (const asITypeInfo* cur = ti; cur != nullptr; cur = cur->GetBaseType()) {
+            const char* n = cur->GetName();
+            if (n != nullptr && std::strcmp(n, wantName) == 0) {
+                existing->AddRef();
+                return existing;
+            }
+        }
+    }
+    if (idx >= m_proxyCache.size()) {
+        m_proxyCache.resize(idx + 1);
+    }
+    ProxySlot& slot = m_proxyCache[idx];
+    const std::uint64_t epoch = handle.GetMapEpoch();
+    if (slot.serial != handle.serialNumber || slot.epoch != epoch || slot.slotGen != handle.slotGeneration) {
+        if (slot.entityProxy != nullptr) {
+            slot.entityProxy->Release();
+            slot.entityProxy = nullptr;
+        }
+        if (slot.playerProxy != nullptr) {
+            slot.playerProxy->Release();
+            slot.playerProxy = nullptr;
+        }
+        slot.serial = handle.serialNumber;
+        slot.epoch = epoch;
+        slot.slotGen = handle.slotGeneration;
+    }
+    asIScriptObject*& cached = wantPlayer ? slot.playerProxy : slot.entityProxy;
+    if (cached != nullptr) {
+        cached->AddRef();
+        return cached;
+    }
+    asIScriptEngine& engine = runtime.GetEngine().Ref();
+    asIScriptModule* baseMod = engine.GetModule("__hl_base", asGM_ONLY_IF_EXISTS);
+    if (baseMod == nullptr) {
+        return nullptr;
+    }
+    const char* clsName = wantPlayer ? "CBasePlayer" : "CBaseEntity";
+    asITypeInfo* ti = baseMod->GetTypeInfoByName(clsName);
+    if (ti == nullptr) {
+        return nullptr;
+    }
+    asIScriptObject* created = static_cast<asIScriptObject*>(engine.CreateScriptObject(ti));
+    if (created == nullptr) {
+        return nullptr;
+    }
+    if (!InjectEdictHandle(engine, created, handle)) {
+        created->Release();
+        return nullptr;
+    }
+    cached = created;
+    cached->AddRef();
+    return created;
 }
 
 void ScriptEntityRegistry::ClearAll() noexcept {

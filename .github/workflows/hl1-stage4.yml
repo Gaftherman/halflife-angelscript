@@ -137,7 +137,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($shim)) { throw "Missing msvc_shim.h in staged angelscript-jit tree" }
           & $aotExe --script "tests/scripting/stage4_bench/bench_compute.as" --out-base (Join-Path $aotDir "bench_compute") --mode 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmd /c "`"$vcvars`" x86 >nul && cl /nologo /TC /O2 /LD /FI`"$shim`" /DASEA_SUPPORT=1 /Fe:`"$aotDir\bench_compute.aot.dll`" /Fo:`"$aotDir\bench_compute.obj`" `"$aotDir\bench_compute.c`""
+          cmd /c "`"$vcvars`" x86 >nul && cl /nologo /TC /O2 /Oi /Ot /GL /LD /MT /FI`"$shim`" /DASEA_SUPPORT=1 /Fe:`"$aotDir\bench_compute.aot.dll`" /Fo:`"$aotDir\bench_compute.obj`" `"$aotDir\bench_compute.c`" /link /LTCG"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $aotExe --script "tests/scripting/stage4_bench/bench_compute.as" --verify-load (Join-Path $aotDir "bench_compute") --mode 1 --run-cmd CmdBenchCompute 2>&1 | Tee-Object -FilePath (Join-Path $outDir "aot-verify.log")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -241,7 +241,7 @@ jobs:
               done
               mkdir -p /out/aot
               /tmp/build-s4-x86/tools/hl_as_aot_compiler --script tests/scripting/stage4_bench/bench_compute.as --out-base /out/aot/bench_compute --mode 1
-              gcc-13 -m32 -shared -O2 -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o /out/aot/bench_compute.aot.so /out/aot/bench_compute.c
+              gcc-13 -m32 -shared -O3 -fno-math-errno -fvisibility=hidden -flto -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o /out/aot/bench_compute.aot.so /out/aot/bench_compute.c -lm
               /tmp/build-s4-x86/tools/hl_as_aot_compiler --script tests/scripting/stage4_bench/bench_compute.as --verify-load /out/aot/bench_compute --mode 1 --run-cmd CmdBenchCompute 2>&1 | tee /out/aot-verify.log
               sed "s/200/201/g" tests/scripting/stage4_bench/bench_compute.as > /tmp/tampered.as
               /tmp/build-s4-x86/tools/hl_as_aot_compiler --script /tmp/tampered.as --verify-load /out/aot/bench_compute --mode 1 --expect-reject 2>&1 | tee /out/aot-tamper.log

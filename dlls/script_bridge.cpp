@@ -18,6 +18,9 @@
 #include "schedule.h"
 #include "monsters.h"
 #include "squadmonster.h"
+#include "talkmonster.h"
+#include "flyingmonster.h"
+#include "items.h"
 #include "soundent.h"
 #include "player.h"
 #include "gamerules.h"
@@ -25,6 +28,28 @@
 #include "as_hooks_gen.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 #include "scripting/hl1/ScriptAiBindings.h"
+#include "scripting/hl1/ScriptSkillData.h"
+
+extern int gmsgItemPickup;
+extern int gmsgAmmoPickup;
+extern int gmsgWeapPickup;
+extern int gmsgCurWeapon;
+extern int gmsgDamage;
+extern int gmsgSetFOV;
+
+static_assert(sizeof(hl::scripting::ScriptSkillData) == sizeof(skilldata_t), "ScriptSkillData size mismatch");
+static_assert(offsetof(hl::scripting::ScriptSkillData, iSkillLevel) == offsetof(skilldata_t, iSkillLevel),
+              "ScriptSkillData::iSkillLevel mismatch");
+static_assert(offsetof(hl::scripting::ScriptSkillData, hgruntHealth) == offsetof(skilldata_t, hgruntHealth),
+              "ScriptSkillData::hgruntHealth mismatch");
+static_assert(offsetof(hl::scripting::ScriptSkillData, plrDmgCrowbar) == offsetof(skilldata_t, plrDmgCrowbar),
+              "ScriptSkillData::plrDmgCrowbar mismatch");
+static_assert(offsetof(hl::scripting::ScriptSkillData, plrDmg9MM) == offsetof(skilldata_t, plrDmg9MM),
+              "ScriptSkillData::plrDmg9MM mismatch");
+static_assert(offsetof(hl::scripting::ScriptSkillData, healthkitCapacity) == offsetof(skilldata_t, healthkitCapacity),
+              "ScriptSkillData::healthkitCapacity mismatch");
+static_assert(offsetof(hl::scripting::ScriptSkillData, plrArm) == offsetof(skilldata_t, plrArm),
+              "ScriptSkillData::plrArm mismatch");
 
 static_assert(sizeof(hl::scripting::ScriptTask) == sizeof(Task_t), "ScriptTask size mismatch");
 static_assert(offsetof(hl::scripting::ScriptTask, iTask) == offsetof(Task_t, iTask), "ScriptTask::iTask mismatch");
@@ -1930,6 +1955,424 @@ public:
         }
     }
 
+    bool GetRawEntVarsBinding(int idx, hl::scripting::RawEntVarsBinding& out) const noexcept override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e == nullptr) {
+            return false;
+        }
+        out.rawPtr = &e->v;
+        out.liveFreePtr = &e->free;
+        out.liveSerialPtr = &e->serialnumber;
+        out.cachedSerial = e->serialnumber;
+        return true;
+    }
+
+    const hl::scripting::EntVarsLayoutDesc* GetEntVarsLayoutDesc() const noexcept override {
+        static const hl::scripting::EntVarsLayoutDesc kDesc = []() {
+            hl::scripting::EntVarsLayoutDesc d;
+            hl::scripting::ScriptEntVars::FillIntrinsicLayout(d);
+            d.fieldHealth = offsetof(entvars_t, health);
+            d.fieldMaxHealth = offsetof(entvars_t, max_health);
+            d.fieldYawSpeed = offsetof(entvars_t, yaw_speed);
+            d.fieldNextThink = offsetof(entvars_t, nextthink);
+            d.fieldDeadFlag = offsetof(entvars_t, deadflag);
+            d.fieldFlags = offsetof(entvars_t, flags);
+            d.fieldBody = offsetof(entvars_t, body);
+            d.fieldEffects = offsetof(entvars_t, effects);
+            d.fieldWeapons = offsetof(entvars_t, weapons);
+            d.fieldSpawnFlags = offsetof(entvars_t, spawnflags);
+            d.fieldOrigin = offsetof(entvars_t, origin);
+            d.fieldAngles = offsetof(entvars_t, angles);
+            d.fieldVAngle = offsetof(entvars_t, v_angle);
+            d.fieldVelocity = offsetof(entvars_t, velocity);
+            d.fieldPunchAngle = offsetof(entvars_t, punchangle);
+            d.valid = true;
+            return d;
+        }();
+        return &kDesc;
+    }
+
+    hl::scripting::ScriptSkillData* GetSkillDataPtr() noexcept override {
+        return reinterpret_cast<hl::scripting::ScriptSkillData*>(&::gSkillData);
+    }
+
+    int GetUserMsgId(const char* name) const noexcept override {
+        if (name == nullptr)
+            return 0;
+        if (std::strcmp(name, "ItemPickup") == 0)
+            return gmsgItemPickup;
+        if (std::strcmp(name, "AmmoPickup") == 0)
+            return gmsgAmmoPickup;
+        if (std::strcmp(name, "WeapPickup") == 0)
+            return gmsgWeapPickup;
+        if (std::strcmp(name, "CurWeapon") == 0)
+            return gmsgCurWeapon;
+        if (std::strcmp(name, "Damage") == 0)
+            return gmsgDamage;
+        if (std::strcmp(name, "SetFOV") == 0)
+            return gmsgSetFOV;
+        return 0;
+    }
+
+    bool MessageBegin(int dest, int msgType, const hl::scripting::Vec3Value* origin, int edictIdx) noexcept override {
+        if (m_msgOpen || g_engfuncs.pfnMessageBegin == nullptr || msgType <= 0 || msgType > 255)
+            return false;
+        edict_t* e = edictIdx >= 0 ? ResolveLiveEdict(edictIdx) : nullptr;
+        if (dest == MSG_ONE || dest == MSG_ONE_UNRELIABLE) {
+            if (e == nullptr || e->free || gpGlobals == nullptr || edictIdx < 1 || edictIdx > gpGlobals->maxClients) {
+                return false;
+            }
+        }
+        float org[3] = {origin ? origin->x : 0.0f, origin ? origin->y : 0.0f, origin ? origin->z : 0.0f};
+        g_engfuncs.pfnMessageBegin(dest, msgType, origin != nullptr ? org : nullptr, e);
+        m_msgOpen = true;
+        return true;
+    }
+    void WriteByte(int v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteByte != nullptr)
+            g_engfuncs.pfnWriteByte(v);
+    }
+    void WriteChar(int v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteChar != nullptr)
+            g_engfuncs.pfnWriteChar(v);
+    }
+    void WriteShort(int v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteShort != nullptr)
+            g_engfuncs.pfnWriteShort(v);
+    }
+    void WriteLong(int v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteLong != nullptr)
+            g_engfuncs.pfnWriteLong(v);
+    }
+    void WriteAngle(float v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteAngle != nullptr)
+            g_engfuncs.pfnWriteAngle(v);
+    }
+    void WriteCoord(float v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteCoord != nullptr)
+            g_engfuncs.pfnWriteCoord(v);
+    }
+    void WriteString(const std::string& v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteString != nullptr)
+            g_engfuncs.pfnWriteString(v.c_str());
+    }
+    void WriteEntity(int v) noexcept override {
+        if (m_msgOpen && g_engfuncs.pfnWriteEntity != nullptr)
+            g_engfuncs.pfnWriteEntity(v);
+    }
+    void MessageEnd() noexcept override {
+        if (m_msgOpen) {
+            m_msgOpen = false;
+            if (g_engfuncs.pfnMessageEnd != nullptr)
+                g_engfuncs.pfnMessageEnd();
+        }
+    }
+    void MessageAbort() noexcept override {
+        if (m_msgOpen) {
+            m_msgOpen = false;
+            if (g_engfuncs.pfnMessageEnd != nullptr)
+                g_engfuncs.pfnMessageEnd();
+        }
+    }
+
+    bool IsDeathmatch() const noexcept override {
+        return g_pGameRules != nullptr && g_pGameRules->IsDeathmatch() != 0;
+    }
+    bool IsTeamplay() const noexcept override {
+        return g_pGameRules != nullptr && g_pGameRules->IsTeamplay() != 0;
+    }
+    bool IsCoOp() const noexcept override {
+        return g_pGameRules != nullptr && g_pGameRules->IsCoOp() != 0;
+    }
+    int GameRulesItemShouldRespawn(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        CItem* item = ent != nullptr ? dynamic_cast<CItem*>(ent) : nullptr;
+        return (g_pGameRules != nullptr && item != nullptr) ? g_pGameRules->ItemShouldRespawn(item) : 0;
+    }
+    float GameRulesFlItemRespawnTime(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        CItem* item = ent != nullptr ? dynamic_cast<CItem*>(ent) : nullptr;
+        return (g_pGameRules != nullptr && item != nullptr) ? g_pGameRules->FlItemRespawnTime(item) : 0.0f;
+    }
+    hl::scripting::Vec3Value GameRulesVecItemRespawnSpot(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        CItem* item = ent != nullptr ? dynamic_cast<CItem*>(ent) : nullptr;
+        if (g_pGameRules != nullptr && item != nullptr) {
+            Vector v = g_pGameRules->VecItemRespawnSpot(item);
+            return {v.x, v.y, v.z};
+        }
+        return GetEntityOrigin(idx);
+    }
+    int GameRulesWeaponShouldRespawn(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        CBasePlayerItem* weap = ent != nullptr ? dynamic_cast<CBasePlayerItem*>(ent) : nullptr;
+        return (g_pGameRules != nullptr && weap != nullptr) ? g_pGameRules->WeaponShouldRespawn(weap) : 0;
+    }
+    float GameRulesFlWeaponRespawnTime(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        CBasePlayerItem* weap = ent != nullptr ? dynamic_cast<CBasePlayerItem*>(ent) : nullptr;
+        return (g_pGameRules != nullptr && weap != nullptr) ? g_pGameRules->FlWeaponRespawnTime(weap) : 0.0f;
+    }
+    bool GameRulesCanHavePlayerItem(int pidx, int iidx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(pidx);
+        CBaseEntity* it = ResolveBaseEntity(iidx);
+        CBasePlayerItem* weap = it != nullptr ? dynamic_cast<CBasePlayerItem*>(it) : nullptr;
+        return (g_pGameRules != nullptr && p != nullptr && weap != nullptr) &&
+               g_pGameRules->CanHavePlayerItem(p, weap) != 0;
+    }
+
+    void StopSound(int idx, int chan, const std::string& sample) noexcept override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr)
+            STOP_SOUND(e, chan, sample.c_str());
+    }
+    void EmitSoundSuit(int idx, const std::string& sample) noexcept override {
+        edict_t* e = ResolveLiveEdict(idx);
+        if (e != nullptr)
+            EMIT_SOUND_SUIT(e, sample.c_str());
+    }
+    float SharedRandomFloat(std::uint32_t seed, float low, float high) const noexcept override {
+        return UTIL_SharedRandomFloat(seed, low, high);
+    }
+    int SharedRandomLong(std::uint32_t seed, int low, int high) const noexcept override {
+        return UTIL_SharedRandomLong(seed, low, high);
+    }
+
+    int EntityTakeHealth(int idx, float amt, int bits) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        return ent != nullptr ? ent->TakeHealth(amt, bits) : 0;
+    }
+    int EntityGiveAmmo(int idx, int count, const std::string& name, int maxAmmo) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        return ent != nullptr ? ent->GiveAmmo(count, const_cast<char*>(name.c_str()), maxAmmo) : -1;
+    }
+    bool EntityIsPlayer(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        return ent != nullptr && ent->IsPlayer() != 0;
+    }
+    void EntityUse(int idx, int actIdx, int callIdx, int useType, float val) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent != nullptr)
+            ent->Use(ResolveBaseEntity(actIdx), ResolveBaseEntity(callIdx), static_cast<USE_TYPE>(useType), val);
+    }
+    void EntityTouch(int idx, int otherIdx) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        CBaseEntity* other = ResolveBaseEntity(otherIdx);
+        if (ent != nullptr && other != nullptr)
+            ent->Touch(other);
+    }
+    void EntitySubUseTargets(int idx, int actIdx, int useType, float val) override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        if (ent != nullptr)
+            ent->SUB_UseTargets(ResolveBaseEntity(actIdx), static_cast<USE_TYPE>(useType), val);
+    }
+    int EntityObjectCaps(int idx) const noexcept override {
+        CBaseEntity* ent = ResolveBaseEntity(idx);
+        return ent != nullptr ? ent->ObjectCaps() : 0;
+    }
+    void FireTargets(const std::string& targetName, int actIdx, int callIdx, int useType, float val) override {
+        ::FireTargets(targetName.c_str(), ResolveBaseEntity(actIdx), ResolveBaseEntity(callIdx),
+                      static_cast<USE_TYPE>(useType), val);
+    }
+    int FindEntityByString(int startIdx, const std::string& field, const std::string& value) const override {
+        if (g_engfuncs.pfnFindEntityByString == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
+            return -1;
+        edict_t* start = startIdx >= 0 ? ResolveLiveEdict(startIdx) : nullptr;
+        edict_t* found = g_engfuncs.pfnFindEntityByString(start, field.c_str(), value.c_str());
+        if (found == nullptr || FNullEnt(found) || found->free)
+            return -1;
+        return g_engfuncs.pfnIndexOfEdict(found);
+    }
+    int FindEntityInSphere(int startIdx, const hl::scripting::Vec3Value& center, float radius) const override {
+        if (g_engfuncs.pfnFindEntityInSphere == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
+            return -1;
+        edict_t* start = startIdx >= 0 ? ResolveLiveEdict(startIdx) : nullptr;
+        Vector c(center.x, center.y, center.z);
+        edict_t* found = g_engfuncs.pfnFindEntityInSphere(start, c, radius);
+        if (found == nullptr || FNullEnt(found) || found->free)
+            return -1;
+        return g_engfuncs.pfnIndexOfEdict(found);
+    }
+    void RadiusDamage(const hl::scripting::Vec3Value& src, int infIdx, int atkIdx, float dmg, float flRadius,
+                      int classIgnore, int bits) override {
+        edict_t* inf = infIdx >= 0 ? ResolveLiveEdict(infIdx) : nullptr;
+        edict_t* atk = atkIdx >= 0 ? ResolveLiveEdict(atkIdx) : nullptr;
+        if (inf == nullptr)
+            inf = atk;
+        if (inf == nullptr)
+            return;
+        Vector s(src.x, src.y, src.z);
+        ::RadiusDamage(s, VARS(inf), atk ? VARS(atk) : VARS(inf), dmg, flRadius, classIgnore, bits);
+    }
+
+    hl::scripting::Vec3Value PlayerGetAutoaimVector(int idx, float delta) const noexcept override {
+        if (CBasePlayer* p = ResolvePlayer(idx)) {
+            Vector v = p->GetAutoaimVector(delta);
+            return {v.x, v.y, v.z};
+        }
+        return GetGlobalVForward();
+    }
+    hl::scripting::Vec3Value PlayerFireBulletsPlayer(int idx, std::uint32_t shots, const hl::scripting::Vec3Value& src,
+                                                     const hl::scripting::Vec3Value& dir,
+                                                     const hl::scripting::Vec3Value& spread, float dist, int bulletType,
+                                                     int tracerFreq, int dmg, int atkIdx, int sharedRand) override {
+        if (CBasePlayer* p = ResolvePlayer(idx)) {
+            edict_t* atk = atkIdx >= 0 ? ResolveLiveEdict(atkIdx) : nullptr;
+            Vector v = p->FireBulletsPlayer(shots, Vector(src.x, src.y, src.z), Vector(dir.x, dir.y, dir.z),
+                                            Vector(spread.x, spread.y, spread.z), dist, bulletType, tracerFreq, dmg,
+                                            atk ? VARS(atk) : p->pev, sharedRand);
+            return {v.x, v.y, v.z};
+        }
+        return dir;
+    }
+    void PlayerSetSuitUpdate(int idx, const std::string& name, bool fgroup, int noRepeat) override {
+        if (CBasePlayer* p = ResolvePlayer(idx)) {
+            p->SetSuitUpdate(const_cast<char*>(name.c_str()), fgroup ? TRUE : FALSE, noRepeat);
+        }
+    }
+    float PlayerGetNextAttack(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_flNextAttack : 0.0f;
+    }
+    int PlayerGetWeaponVolume(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_iWeaponVolume : 0;
+    }
+    int PlayerGetWeaponFlash(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_iWeaponFlash : 0;
+    }
+    void PlayerSetWeaponFlash(int idx, int val) noexcept override {
+        if (CBasePlayer* p = ResolvePlayer(idx))
+            p->m_iWeaponFlash = val;
+    }
+    int PlayerGetExtraSoundTypes(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_iExtraSoundTypes : 0;
+    }
+    void PlayerSetExtraSoundTypes(int idx, int val) noexcept override {
+        if (CBasePlayer* p = ResolvePlayer(idx))
+            p->m_iExtraSoundTypes = val;
+    }
+    int PlayerGetButtonPressed(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_afButtonPressed : 0;
+    }
+    int PlayerGetButtonLast(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_afButtonLast : 0;
+    }
+    int PlayerGetButtonReleased(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? p->m_afButtonReleased : 0;
+    }
+    std::uint32_t PlayerGetRandomSeed(int idx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return p != nullptr ? static_cast<std::uint32_t>(p->random_seed) : 0u;
+    }
+    int PlayerGetAmmo(int idx, int ammoIdx) const noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        return (p != nullptr && ammoIdx >= 0 && ammoIdx < MAX_AMMO_SLOTS) ? p->m_rgAmmo[ammoIdx] : 0;
+    }
+    void PlayerSetAmmo(int idx, int ammoIdx, int count) noexcept override {
+        CBasePlayer* p = ResolvePlayer(idx);
+        if (p != nullptr && ammoIdx >= 0 && ammoIdx < MAX_AMMO_SLOTS)
+            p->m_rgAmmo[ammoIdx] = count;
+    }
+
+    void WeaponPlayEmptySound(int idx) override {
+        if (auto* w = ResolveWeapon(idx))
+            w->PlayEmptySound();
+    }
+    void WeaponResetEmptySound(int idx) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->ResetEmptySound();
+    }
+    int WeaponGetId(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_iId : 0;
+    }
+    void WeaponSetId(int idx, int v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_iId = v;
+    }
+    int WeaponGetPrimaryAmmoType(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_iPrimaryAmmoType : 0;
+    }
+    void WeaponSetPrimaryAmmoType(int idx, int v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_iPrimaryAmmoType = v;
+    }
+    int WeaponGetClip(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_iClip : -1;
+    }
+    void WeaponSetClip(int idx, int v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_iClip = v;
+    }
+    int WeaponGetDefaultAmmo(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_iDefaultAmmo : 0;
+    }
+    void WeaponSetDefaultAmmo(int idx, int v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_iDefaultAmmo = v;
+    }
+    bool WeaponGetFireOnEmpty(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr && w->m_fFireOnEmpty != 0;
+    }
+    void WeaponSetFireOnEmpty(int idx, bool v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_fFireOnEmpty = v ? TRUE : FALSE;
+    }
+    float WeaponGetNextPrimaryAttack(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_flNextPrimaryAttack : 0.0f;
+    }
+    void WeaponSetNextPrimaryAttack(int idx, float v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_flNextPrimaryAttack = v;
+    }
+    float WeaponGetNextSecondaryAttack(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_flNextSecondaryAttack : 0.0f;
+    }
+    void WeaponSetNextSecondaryAttack(int idx, float v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_flNextSecondaryAttack = v;
+    }
+    float WeaponGetTimeWeaponIdle(int idx) const noexcept override {
+        auto* w = ResolveWeapon(idx);
+        return w != nullptr ? w->m_flTimeWeaponIdle : 0.0f;
+    }
+    void WeaponSetTimeWeaponIdle(int idx, float v) noexcept override {
+        if (auto* w = ResolveWeapon(idx))
+            w->m_flTimeWeaponIdle = v;
+    }
+
+    void ItemCallBaseSpawn(int idx) override {
+        if (auto* it = dynamic_cast<CItem*>(ResolveBaseEntity(idx)))
+            it->CItem::Spawn();
+    }
+    void ItemRespawn(int idx) override {
+        if (auto* it = dynamic_cast<CItem*>(ResolveBaseEntity(idx)))
+            it->Respawn();
+    }
+    void AmmoCallBaseSpawn(int idx) override {
+        if (auto* a = dynamic_cast<CBasePlayerAmmo*>(ResolveBaseEntity(idx)))
+            a->CBasePlayerAmmo::Spawn();
+    }
+    bool AmmoCallBaseAddAmmo(int idx, int otherIdx) override {
+        auto* a = dynamic_cast<CBasePlayerAmmo*>(ResolveBaseEntity(idx));
+        CBaseEntity* other = ResolveBaseEntity(otherIdx);
+        return a != nullptr && other != nullptr && a->CBasePlayerAmmo::AddAmmo(other) != 0;
+    }
+
+    bool m_msgOpen = false;
+
     const FastEntVarsOps* GetFastEntVarsOps() const noexcept override {
         static const FastEntVarsOps kOps = {
             &FastGetEntVarsFloat,
@@ -2845,11 +3288,73 @@ static void ResetSchedulesForUnloadingModule(std::uint64_t moduleId) {
     }
 }
 
+struct ScriptedEntityCache {
+    std::uint64_t epoch = 0;
+    std::uint64_t gen = 0;
+    const hl::scripting::EntityReplacementEntry* entry = nullptr;
+    asIScriptObject* obj = nullptr;
+
+    void Reset() noexcept {
+        epoch = 0;
+        gen = 0;
+        entry = nullptr;
+        obj = nullptr;
+    }
+
+    const hl::scripting::EntityReplacementEntry* ResolveCallable(const char* mapClassname,
+                                                                 hl::scripting::EntityVirtualSlot slot,
+                                                                 std::uint64_t activeMask,
+                                                                 asIScriptFunction*& outFn) noexcept {
+        outFn = nullptr;
+        const std::uint64_t bit = 1ULL << static_cast<std::uint64_t>(slot);
+        if ((activeMask & bit) != 0u || mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
+            return nullptr;
+        }
+        const std::uint64_t curEpoch = g_runtime.GetMapEpoch();
+        const std::uint64_t curGen = g_runtime.GetEntityReplacements().GetGeneration();
+        if (entry == nullptr || epoch != curEpoch || gen != curGen) {
+            entry = g_runtime.GetEntityReplacements().Find(mapClassname);
+            epoch = curEpoch;
+            gen = curGen;
+            obj = nullptr;
+        }
+        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
+            return nullptr;
+        }
+        asIScriptFunction* fn = entry->vtable.Get(slot);
+        if (fn == nullptr) {
+            return nullptr;
+        }
+        outFn = fn;
+        return entry;
+    }
+
+    asIScriptObject* AcquireInstance(const char* mapClassname, const hl::scripting::EntityHandle& handle) {
+        const std::uint64_t curEpoch = g_runtime.GetMapEpoch();
+        const std::uint64_t curGen = g_runtime.GetEntityReplacements().GetGeneration();
+        if (obj != nullptr && epoch == curEpoch && gen == curGen) {
+            if (g_runtime.GetEntityRegistry().GetAttachedInstanceByEdict(handle) == obj) {
+                obj->AddRef();
+                return obj;
+            }
+            obj = nullptr;
+        }
+        asIScriptObject* created = g_runtime.CreateReplacedEntityInstance(mapClassname, handle);
+        if (created != nullptr) {
+            epoch = curEpoch;
+            gen = curGen;
+            obj = created;
+        }
+        return created;
+    }
+};
+
 class CScriptedMonster : public CSquadMonster {
 public:
     char m_mapClassname[64] = {};
     hl::scripting::EntityHandle m_scriptHandle;
     std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
 
     struct ScopedVirtualBit {
         std::uint64_t* mask;
@@ -2874,21 +3379,7 @@ public:
 
     const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
                                                                  asIScriptFunction*& outFn) noexcept {
-        outFn = nullptr;
-        const std::uint64_t bit = 1ULL << static_cast<std::uint64_t>(slot);
-        if ((m_activeVirtualMask & bit) != 0u || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
-            return nullptr;
-        }
-        const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
-        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
-            return nullptr;
-        }
-        asIScriptFunction* fn = entry->vtable.Get(slot);
-        if (fn == nullptr) {
-            return nullptr;
-        }
-        outFn = fn;
-        return entry;
+        return m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, outFn);
     }
 
     template <typename PrepareFn, typename CaptureFn>
@@ -2899,7 +3390,7 @@ public:
             return false;
         }
         EnsureValidHandle();
-        asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
             return false;
         }
@@ -3293,6 +3784,7 @@ public:
     char m_itemAmmo2[64] = {};
     hl::scripting::EntityHandle m_scriptHandle;
     std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
 
     struct ScopedVirtualBit {
         std::uint64_t* mask;
@@ -3317,21 +3809,7 @@ public:
 
     const hl::scripting::EntityReplacementEntry* ResolveCallable(hl::scripting::EntityVirtualSlot slot,
                                                                  asIScriptFunction*& outFn) noexcept {
-        outFn = nullptr;
-        const std::uint64_t bit = 1ULL << static_cast<std::uint64_t>(slot);
-        if ((m_activeVirtualMask & bit) != 0u || m_mapClassname[0] == '\0' || !g_runtime.IsInitialized()) {
-            return nullptr;
-        }
-        const auto* entry = g_runtime.GetEntityReplacements().Find(m_mapClassname);
-        if (entry == nullptr || !g_runtime.GetModuleManager().IsModuleCallable(entry->moduleId)) {
-            return nullptr;
-        }
-        asIScriptFunction* fn = entry->vtable.Get(slot);
-        if (fn == nullptr) {
-            return nullptr;
-        }
-        outFn = fn;
-        return entry;
+        return m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, outFn);
     }
 
     template <typename PrepareFn, typename CaptureFn>
@@ -3342,7 +3820,7 @@ public:
             return false;
         }
         EnsureValidHandle();
-        asIScriptObject* obj = g_runtime.CreateReplacedEntityInstance(m_mapClassname, m_scriptHandle);
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
         if (obj == nullptr) {
             return false;
         }
@@ -3498,6 +3976,11 @@ public:
         }
     }
     int AddToPlayer(CBasePlayer* pPlayer) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::AddToPlayer, m_activeVirtualMask,
+                                    fn) == nullptr) {
+            return CBasePlayerWeapon::AddToPlayer(pPlayer);
+        }
         if (pPlayer == nullptr || pPlayer->pev == nullptr) {
             return CBasePlayerWeapon::AddToPlayer(pPlayer);
         }
@@ -3505,11 +3988,17 @@ public:
         hl::scripting::EntityHandle ph = (pe != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr)
                                              ? g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(pe))
                                              : hl::scripting::EntityHandle::Invalid();
+        asIScriptObject* playerProxy = g_runtime.GetEntityProxy(ph, true);
+        if (playerProxy == nullptr) {
+            return CBasePlayerWeapon::AddToPlayer(pPlayer);
+        }
         bool ret = false;
-        if (!InvokeSlot(
-                hl::scripting::EntityVirtualSlot::AddToPlayer,
-                [&ph](asIScriptContext& ctx) { ctx.SetArgObject(0, &ph); },
-                [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; })) {
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::AddToPlayer,
+            [playerProxy](asIScriptContext& ctx) { ctx.SetArgObject(0, playerProxy); },
+            [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; });
+        playerProxy->Release();
+        if (!ok) {
             return CBasePlayerWeapon::AddToPlayer(pPlayer);
         }
         return ret ? TRUE : FALSE;
@@ -3544,6 +4033,680 @@ static bool DerivesFromScriptType(const asITypeInfo* type, const char* targetBas
     return false;
 }
 
+class CScriptedEntity : public CBaseToggle {
+public:
+    char m_mapClassname[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* e = ENT(pev))
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
+        }
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
+        if (entry == nullptr || fn == nullptr)
+            return false;
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr)
+            return false;
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    hl::scripting::ScriptEntVars* AcquireEntVars(entvars_t* raw) {
+        edict_t* e = raw != nullptr ? ENT(raw) : nullptr;
+        const int idx = (e != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) ? g_engfuncs.pfnIndexOfEdict(e) : -1;
+        return g_runtime.GetDispatchRegistry().AcquireEntVars(
+            &g_runtime, idx >= 0 ? g_runtime.MakeEntityHandle(idx) : hl::scripting::EntityHandle::Invalid());
+    }
+
+    asIScriptObject* WrapEntity(CBaseEntity* ent) {
+        if (ent == nullptr || ent->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
+            return nullptr;
+        edict_t* e = ENT(ent->pev);
+        if (e == nullptr)
+            return nullptr;
+        return g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), false);
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CBaseToggle::Spawn();
+    }
+    void Precache() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CBaseToggle::Precache();
+    }
+    void KeyValue(KeyValueData* pkvd) override {
+        if (pkvd == nullptr)
+            return;
+        std::string k = pkvd->szKeyName != nullptr ? pkvd->szKeyName : "";
+        std::string v = pkvd->szValue != nullptr ? pkvd->szValue : "";
+        bool handled = false;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::KeyValue,
+            [&k, &v](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, &k);
+                ctx.SetArgObject(1, &v);
+            },
+            [&handled](asIScriptContext& ctx) { handled = ctx.GetReturnByte() != 0; });
+        if (ok && handled)
+            pkvd->fHandled = TRUE;
+        else
+            CBaseToggle::KeyValue(pkvd);
+    }
+    void Think() override {
+        if (m_pfnThink != nullptr) {
+            CBaseToggle::Think();
+            return;
+        }
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CBaseToggle::Think();
+    }
+    void Use(CBaseEntity* pActivator, CBaseEntity* pCaller, USE_TYPE useType, float value) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Use, m_activeVirtualMask, fn) ==
+            nullptr) {
+            CBaseToggle::Use(pActivator, pCaller, useType, value);
+            return;
+        }
+        asIScriptObject* act = WrapEntity(pActivator);
+        asIScriptObject* call = WrapEntity(pCaller);
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::Use,
+            [act, call, useType, value](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, act);
+                ctx.SetArgObject(1, call);
+                ctx.SetArgDWord(2, static_cast<asDWORD>(useType));
+                ctx.SetArgFloat(3, value);
+            },
+            [](asIScriptContext&) {});
+        if (act != nullptr)
+            act->Release();
+        if (call != nullptr)
+            call->Release();
+        if (!ok)
+            CBaseToggle::Use(pActivator, pCaller, useType, value);
+    }
+    void Touch(CBaseEntity* pOther) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Touch, m_activeVirtualMask, fn) ==
+            nullptr) {
+            CBaseToggle::Touch(pOther);
+            return;
+        }
+        asIScriptObject* other = WrapEntity(pOther);
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::Touch, [other](asIScriptContext& ctx) { ctx.SetArgObject(0, other); },
+            [](asIScriptContext&) {});
+        if (other != nullptr)
+            other->Release();
+        if (!ok)
+            CBaseToggle::Touch(pOther);
+    }
+    void Blocked(CBaseEntity* pOther) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Blocked, m_activeVirtualMask,
+                                    fn) == nullptr) {
+            CBaseToggle::Blocked(pOther);
+            return;
+        }
+        asIScriptObject* other = WrapEntity(pOther);
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::Blocked, [other](asIScriptContext& ctx) { ctx.SetArgObject(0, other); },
+            [](asIScriptContext&) {});
+        if (other != nullptr)
+            other->Release();
+        if (!ok)
+            CBaseToggle::Blocked(pOther);
+    }
+    int ObjectCaps() override {
+        int out = 0;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::ObjectCaps, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return CBaseToggle::ObjectCaps();
+        }
+        return out;
+    }
+    int TakeDamage(entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::TakeDamage, m_activeVirtualMask,
+                                    fn) == nullptr)
+            return CBaseToggle::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+        auto* inf = AcquireEntVars(pevInflictor);
+        auto* atk = AcquireEntVars(pevAttacker);
+        int out = 0;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::TakeDamage,
+            [inf, atk, flDamage, bitsDamageType](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, inf);
+                ctx.SetArgObject(1, atk);
+                ctx.SetArgFloat(2, flDamage);
+                ctx.SetArgDWord(3, static_cast<asDWORD>(bitsDamageType));
+            },
+            [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); });
+        if (inf != nullptr)
+            g_runtime.GetDispatchRegistry().RecycleEntVars(inf);
+        if (atk != nullptr)
+            g_runtime.GetDispatchRegistry().RecycleEntVars(atk);
+        return ok ? out : CBaseToggle::TakeDamage(pevInflictor, pevAttacker, flDamage, bitsDamageType);
+    }
+    void Killed(entvars_t* pevAttacker, int iGib) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::Killed, m_activeVirtualMask,
+                                    fn) == nullptr) {
+            CBaseToggle::Killed(pevAttacker, iGib);
+            return;
+        }
+        auto* atk = AcquireEntVars(pevAttacker);
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::Killed,
+            [atk, iGib](asIScriptContext& ctx) {
+                ctx.SetArgObject(0, atk);
+                ctx.SetArgDWord(1, static_cast<asDWORD>(iGib));
+            },
+            [](asIScriptContext&) {});
+        if (atk != nullptr)
+            g_runtime.GetDispatchRegistry().RecycleEntVars(atk);
+        if (!ok)
+            CBaseToggle::Killed(pevAttacker, iGib);
+    }
+    int Classify() override {
+        int out = 0;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Classify, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); })) {
+            return CBaseToggle::Classify();
+        }
+        return out;
+    }
+    BOOL IsAlive() override {
+        return CBaseToggle::IsAlive();
+    }
+};
+
+class CScriptedItem : public CItem {
+public:
+    char m_mapClassname[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* e = ENT(pev))
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
+        }
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
+        if (entry == nullptr || fn == nullptr)
+            return false;
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr)
+            return false;
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CItem::Spawn();
+    }
+    void Precache() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CItem::Precache();
+    }
+    BOOL MyTouch(CBasePlayer* pPlayer) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::MyTouch, m_activeVirtualMask,
+                                    fn) == nullptr)
+            return CItem::MyTouch(pPlayer);
+        if (pPlayer == nullptr || pPlayer->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
+            return FALSE;
+        edict_t* pe = ENT(pPlayer->pev);
+        asIScriptObject* playerProxy =
+            pe != nullptr ? g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(pe)), true)
+                          : nullptr;
+        if (playerProxy == nullptr)
+            return CItem::MyTouch(pPlayer);
+        bool ret = false;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::MyTouch,
+            [playerProxy](asIScriptContext& ctx) { ctx.SetArgObject(0, playerProxy); },
+            [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; });
+        playerProxy->Release();
+        return ok ? (ret ? TRUE : FALSE) : CItem::MyTouch(pPlayer);
+    }
+    void Think() override {
+        if (m_pfnThink != nullptr) {
+            CItem::Think();
+            return;
+        }
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CItem::Think();
+    }
+};
+
+class CScriptedAmmo : public CBasePlayerAmmo {
+public:
+    char m_mapClassname[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* e = ENT(pev))
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
+        }
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
+        if (entry == nullptr || fn == nullptr)
+            return false;
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr)
+            return false;
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CBasePlayerAmmo::Spawn();
+    }
+    void Precache() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CBasePlayerAmmo::Precache();
+    }
+    BOOL AddAmmo(CBaseEntity* pOther) override {
+        asIScriptFunction* fn = nullptr;
+        if (m_cache.ResolveCallable(m_mapClassname, hl::scripting::EntityVirtualSlot::AddAmmo, m_activeVirtualMask,
+                                    fn) == nullptr)
+            return CBasePlayerAmmo::AddAmmo(pOther);
+        if (pOther == nullptr || pOther->pev == nullptr || g_engfuncs.pfnIndexOfEdict == nullptr)
+            return FALSE;
+        edict_t* e = ENT(pOther->pev);
+        asIScriptObject* entProxy =
+            e != nullptr ? g_runtime.GetEntityProxy(g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e)), false)
+                         : nullptr;
+        if (entProxy == nullptr)
+            return CBasePlayerAmmo::AddAmmo(pOther);
+        bool ret = false;
+        const bool ok = InvokeSlot(
+            hl::scripting::EntityVirtualSlot::AddAmmo,
+            [entProxy](asIScriptContext& ctx) { ctx.SetArgObject(0, entProxy); },
+            [&ret](asIScriptContext& ctx) { ret = ctx.GetReturnByte() != 0; });
+        entProxy->Release();
+        return ok ? (ret ? TRUE : FALSE) : CBasePlayerAmmo::AddAmmo(pOther);
+    }
+};
+
+class CScriptedTalkMonster : public CTalkMonster {
+public:
+    char m_mapClassname[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* e = ENT(pev))
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
+        }
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
+        if (entry == nullptr || fn == nullptr)
+            return false;
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr)
+            return false;
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CTalkMonster::Spawn();
+    }
+    void Precache() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CTalkMonster::Precache();
+    }
+    void SetYawSpeed() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::SetYawSpeed, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CTalkMonster::SetYawSpeed();
+    }
+    int Classify() override {
+        int out = 0;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Classify, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); }))
+            return CTalkMonster::Classify();
+        return out;
+    }
+    void AlertSound() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::AlertSound, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CTalkMonster::AlertSound();
+    }
+    void PainSound() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::PainSound, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CTalkMonster::PainSound();
+    }
+    void DeathSound() override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::DeathSound, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CTalkMonster::DeathSound();
+    }
+};
+
+class CScriptedFlyingMonster : public CFlyingMonster {
+public:
+    char m_mapClassname[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* e = ENT(pev))
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
+        }
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
+        if (entry == nullptr || fn == nullptr)
+            return false;
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr)
+            return false;
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CFlyingMonster::Spawn();
+    }
+    void Precache() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CFlyingMonster::Precache();
+    }
+    void Move(float flInterval = 0.1f) override {
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Move,
+                [flInterval](asIScriptContext& ctx) { ctx.SetArgFloat(0, flInterval); }, [](asIScriptContext&) {}))
+            CFlyingMonster::Move(flInterval);
+    }
+    void Stop() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Stop, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CFlyingMonster::Stop();
+    }
+    int Classify() override {
+        int out = 0;
+        if (!InvokeSlot(
+                hl::scripting::EntityVirtualSlot::Classify, [](asIScriptContext&) {},
+                [&out](asIScriptContext& ctx) { out = static_cast<int>(ctx.GetReturnDWord()); }))
+            return CFlyingMonster::Classify();
+        return out;
+    }
+};
+
+class CScriptedGrenade : public CGrenade {
+public:
+    char m_mapClassname[64] = {};
+    hl::scripting::EntityHandle m_scriptHandle;
+    std::uint64_t m_activeVirtualMask = 0;
+    ScriptedEntityCache m_cache;
+
+    struct ScopedVirtualBit {
+        std::uint64_t* mask;
+        std::uint64_t bit;
+        ScopedVirtualBit(std::uint64_t* m, hl::scripting::EntityVirtualSlot slot) noexcept
+            : mask(m), bit(1ULL << static_cast<std::uint64_t>(slot)) {
+            *mask |= bit;
+        }
+        ~ScopedVirtualBit() noexcept {
+            *mask &= ~bit;
+        }
+    };
+
+    void EnsureValidHandle() noexcept {
+        if (!g_runtime.IsHandleValid(m_scriptHandle) && pev != nullptr && g_engfuncs.pfnIndexOfEdict != nullptr) {
+            if (edict_t* e = ENT(pev))
+                m_scriptHandle = g_runtime.MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(e));
+        }
+    }
+
+    template <typename PrepareFn, typename CaptureFn>
+    bool InvokeSlot(hl::scripting::EntityVirtualSlot slot, const PrepareFn& prepare, const CaptureFn& capture) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = m_cache.ResolveCallable(m_mapClassname, slot, m_activeVirtualMask, fn);
+        if (entry == nullptr || fn == nullptr)
+            return false;
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr)
+            return false;
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionResult res;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            res = g_runtime.GetContextPool().ExecuteFunction(
+                *fn, modId, false,
+                [obj, &prepare](asIScriptContext& ctx) {
+                    ctx.SetObject(obj);
+                    prepare(ctx);
+                },
+                capture);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return res.status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    void Spawn() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Spawn, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CGrenade::Spawn();
+    }
+    void Precache() override {
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Precache, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CGrenade::Precache();
+    }
+    void Think() override {
+        if (m_pfnThink != nullptr) {
+            CGrenade::Think();
+            return;
+        }
+        if (!InvokeSlot(hl::scripting::EntityVirtualSlot::Think, [](asIScriptContext&) {}, [](asIScriptContext&) {}))
+            CGrenade::Think();
+    }
+};
+
+template <typename AdapterT>
+static int SpawnScriptedAdapter(hl::scripting::ScriptRuntime* rt, const char* mapClassname, entvars_s* pev,
+                                const hl::scripting::EntityHandle& handle) {
+    AdapterT* ent = new (pev) AdapterT;
+    if (ent == nullptr) {
+        return 0;
+    }
+    ent->pev = pev;
+    std::snprintf(ent->m_mapClassname, sizeof(ent->m_mapClassname), "%s", mapClassname);
+    ent->m_scriptHandle = handle;
+    asIScriptObject* obj = rt->CreateReplacedEntityInstance(ent->m_mapClassname, ent->m_scriptHandle);
+    if (obj != nullptr) {
+        obj->Release();
+    }
+    return 1;
+}
+
 static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s* pev, void* userData) {
     auto* rt = static_cast<hl::scripting::ScriptRuntime*>(userData);
     if (rt == nullptr || mapClassname == nullptr || pev == nullptr || !rt->IsInitialized() ||
@@ -3551,6 +4714,10 @@ static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s*
         return 0;
     }
     if (std::strlen(mapClassname) >= sizeof(CScriptedMonster::m_mapClassname)) {
+        return 0;
+    }
+    if (std::strcmp(mapClassname, "player") == 0 || std::strcmp(mapClassname, "worldspawn") == 0 ||
+        std::strcmp(mapClassname, "bodyque") == 0) {
         return 0;
     }
     const auto* entry = rt->GetEntityReplacements().Find(mapClassname);
@@ -3563,31 +4730,27 @@ static int TrySpawnScriptedEntityTrampoline(const char* mapClassname, entvars_s*
     }
     const hl::scripting::EntityHandle handle = rt->MakeEntityHandle(g_engfuncs.pfnIndexOfEdict(entEdict));
     if (DerivesFromScriptType(entry->scriptType, "CBasePlayerWeapon")) {
-        CScriptedWeapon* wep = new (pev) CScriptedWeapon;
-        if (wep == nullptr) {
-            return 0;
-        }
-        wep->pev = pev;
-        std::snprintf(wep->m_mapClassname, sizeof(wep->m_mapClassname), "%s", mapClassname);
-        wep->m_scriptHandle = handle;
-        asIScriptObject* obj = rt->CreateReplacedEntityInstance(wep->m_mapClassname, wep->m_scriptHandle);
-        if (obj != nullptr) {
-            obj->Release();
-        }
-        return 1;
+        return SpawnScriptedAdapter<CScriptedWeapon>(rt, mapClassname, pev, handle);
     }
-    CScriptedMonster* ent = new (pev) CScriptedMonster;
-    if (ent == nullptr) {
-        return 0;
+    if (DerivesFromScriptType(entry->scriptType, "CBasePlayerAmmo")) {
+        return SpawnScriptedAdapter<CScriptedAmmo>(rt, mapClassname, pev, handle);
     }
-    ent->pev = pev;
-    std::snprintf(ent->m_mapClassname, sizeof(ent->m_mapClassname), "%s", mapClassname);
-    ent->m_scriptHandle = handle;
-    asIScriptObject* obj = rt->CreateReplacedEntityInstance(ent->m_mapClassname, ent->m_scriptHandle);
-    if (obj != nullptr) {
-        obj->Release();
+    if (DerivesFromScriptType(entry->scriptType, "CItem")) {
+        return SpawnScriptedAdapter<CScriptedItem>(rt, mapClassname, pev, handle);
     }
-    return 1;
+    if (DerivesFromScriptType(entry->scriptType, "CTalkMonster")) {
+        return SpawnScriptedAdapter<CScriptedTalkMonster>(rt, mapClassname, pev, handle);
+    }
+    if (DerivesFromScriptType(entry->scriptType, "CFlyingMonster")) {
+        return SpawnScriptedAdapter<CScriptedFlyingMonster>(rt, mapClassname, pev, handle);
+    }
+    if (DerivesFromScriptType(entry->scriptType, "CGrenade")) {
+        return SpawnScriptedAdapter<CScriptedGrenade>(rt, mapClassname, pev, handle);
+    }
+    if (DerivesFromScriptType(entry->scriptType, "CBaseMonster")) {
+        return SpawnScriptedAdapter<CScriptedMonster>(rt, mapClassname, pev, handle);
+    }
+    return SpawnScriptedAdapter<CScriptedEntity>(rt, mapClassname, pev, handle);
 }
 #endif
 

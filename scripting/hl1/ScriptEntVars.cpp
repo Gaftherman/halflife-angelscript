@@ -1,11 +1,13 @@
 #include "scripting/hl1/ScriptEntVars.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <new>
 #include <type_traits>
 
 #include "scripting/hl1/ScriptRuntime.h"
+#include "scripting/hl1/ScriptSkillData.h"
 
 namespace hl::scripting {
 
@@ -197,7 +199,43 @@ int RegEvEdict(asIScriptEngine& engine, const char* name, EntityHandle (*getter)
 } // namespace
 
 ScriptEntVars::ScriptEntVars(ScriptRuntime* runtime, EntityHandle handle) noexcept
-    : m_runtime(runtime), m_handle(handle) {}
+    : m_runtime(runtime), m_handle(handle) {
+    RefreshRawBinding();
+}
+
+void ScriptEntVars::RefreshRawBinding() noexcept {
+    m_rawEntVars = nullptr;
+    m_liveEpochPtr = nullptr;
+    m_cachedEpoch = 0;
+    m_liveFreePtr = nullptr;
+    m_liveSerialPtr = nullptr;
+    m_cachedSerial = 0;
+    m_isLoadingPtr = nullptr;
+    if (m_runtime == nullptr || m_handle.IsEmpty()) {
+        return;
+    }
+    RawEntVarsBinding bind;
+    if (m_runtime->GetHost().GetRawEntVarsBinding(m_handle.edictIndex, bind) && bind.rawPtr != nullptr &&
+        bind.liveFreePtr != nullptr && bind.liveSerialPtr != nullptr) {
+        m_rawEntVars = bind.rawPtr;
+        m_liveEpochPtr = m_runtime->GetMapEpochPtr();
+        m_cachedEpoch = m_handle.GetMapEpoch();
+        m_liveFreePtr = bind.liveFreePtr;
+        m_liveSerialPtr = bind.liveSerialPtr;
+        m_cachedSerial = bind.cachedSerial;
+        m_isLoadingPtr = m_runtime->GetContextPool().GetLoadingBytePtr();
+    }
+}
+
+void ScriptEntVars::FillIntrinsicLayout(EntVarsLayoutDesc& out) noexcept {
+    out.rawPtrOffset = offsetof(ScriptEntVars, m_rawEntVars);
+    out.liveEpochPtrOffset = offsetof(ScriptEntVars, m_liveEpochPtr);
+    out.cachedEpochOffset = offsetof(ScriptEntVars, m_cachedEpoch);
+    out.liveFreePtrOffset = offsetof(ScriptEntVars, m_liveFreePtr);
+    out.liveSerialPtrOffset = offsetof(ScriptEntVars, m_liveSerialPtr);
+    out.cachedSerialOffset = offsetof(ScriptEntVars, m_cachedSerial);
+    out.isLoadingPtrOffset = offsetof(ScriptEntVars, m_isLoadingPtr);
+}
 
 void ScriptEntVars::AddRef() noexcept {
     m_refCount.fetch_add(1, std::memory_order_relaxed);
@@ -734,6 +772,116 @@ int RegisterGoldSrcTypes(asIScriptEngine& engine, ScriptRuntime& runtime, std::s
 
     ScriptGlobalVars* gvars = runtime.GetGlobalVars();
     rc = CheckRc(engine.RegisterGlobalProperty("globalvars_t gpGlobals", gvars), "global gpGlobals", outError);
+    if (rc < 0)
+        return rc;
+
+    rc = CheckRc(engine.RegisterObjectType("skilldata_t", 0, asOBJ_REF | asOBJ_NOCOUNT), "type skilldata_t", outError);
+    if (rc < 0)
+        return rc;
+#define HL_SD_INT(field)                                                                                               \
+    rc = CheckRc(engine.RegisterObjectProperty("skilldata_t", "int " #field, asOFFSET(ScriptSkillData, field)),        \
+                 "skilldata_t::" #field, outError);                                                                    \
+    if (rc < 0)                                                                                                        \
+        return rc;
+#define HL_SD_FLT(field)                                                                                               \
+    rc = CheckRc(engine.RegisterObjectProperty("skilldata_t", "float " #field, asOFFSET(ScriptSkillData, field)),      \
+                 "skilldata_t::" #field, outError);                                                                    \
+    if (rc < 0)                                                                                                        \
+        return rc;
+    HL_SD_INT(iSkillLevel)
+    HL_SD_FLT(agruntHealth)
+    HL_SD_FLT(agruntDmgPunch)
+    HL_SD_FLT(apacheHealth)
+    HL_SD_FLT(barneyHealth)
+    HL_SD_FLT(bigmommaHealthFactor)
+    HL_SD_FLT(bigmommaDmgSlash)
+    HL_SD_FLT(bigmommaDmgBlast)
+    HL_SD_FLT(bigmommaRadiusBlast)
+    HL_SD_FLT(bullsquidHealth)
+    HL_SD_FLT(bullsquidDmgBite)
+    HL_SD_FLT(bullsquidDmgWhip)
+    HL_SD_FLT(bullsquidDmgSpit)
+    HL_SD_FLT(gargantuaHealth)
+    HL_SD_FLT(gargantuaDmgSlash)
+    HL_SD_FLT(gargantuaDmgFire)
+    HL_SD_FLT(gargantuaDmgStomp)
+    HL_SD_FLT(hassassinHealth)
+    HL_SD_FLT(headcrabHealth)
+    HL_SD_FLT(headcrabDmgBite)
+    HL_SD_FLT(hgruntHealth)
+    HL_SD_FLT(hgruntDmgKick)
+    HL_SD_FLT(hgruntShotgunPellets)
+    HL_SD_FLT(hgruntGrenadeSpeed)
+    HL_SD_FLT(houndeyeHealth)
+    HL_SD_FLT(houndeyeDmgBlast)
+    HL_SD_FLT(slaveHealth)
+    HL_SD_FLT(slaveDmgClaw)
+    HL_SD_FLT(slaveDmgClawrake)
+    HL_SD_FLT(slaveDmgZap)
+    HL_SD_FLT(ichthyosaurHealth)
+    HL_SD_FLT(ichthyosaurDmgShake)
+    HL_SD_FLT(leechHealth)
+    HL_SD_FLT(leechDmgBite)
+    HL_SD_FLT(controllerHealth)
+    HL_SD_FLT(controllerDmgZap)
+    HL_SD_FLT(controllerSpeedBall)
+    HL_SD_FLT(controllerDmgBall)
+    HL_SD_FLT(nihilanthHealth)
+    HL_SD_FLT(nihilanthZap)
+    HL_SD_FLT(scientistHealth)
+    HL_SD_FLT(snarkHealth)
+    HL_SD_FLT(snarkDmgBite)
+    HL_SD_FLT(snarkDmgPop)
+    HL_SD_FLT(zombieHealth)
+    HL_SD_FLT(zombieDmgOneSlash)
+    HL_SD_FLT(zombieDmgBothSlash)
+    HL_SD_FLT(turretHealth)
+    HL_SD_FLT(miniturretHealth)
+    HL_SD_FLT(sentryHealth)
+    HL_SD_FLT(plrDmgCrowbar)
+    HL_SD_FLT(plrDmg9MM)
+    HL_SD_FLT(plrDmg357)
+    HL_SD_FLT(plrDmgMP5)
+    HL_SD_FLT(plrDmgM203Grenade)
+    HL_SD_FLT(plrDmgBuckshot)
+    HL_SD_FLT(plrDmgCrossbowClient)
+    HL_SD_FLT(plrDmgCrossbowMonster)
+    HL_SD_FLT(plrDmgRPG)
+    HL_SD_FLT(plrDmgGauss)
+    HL_SD_FLT(plrDmgEgonNarrow)
+    HL_SD_FLT(plrDmgEgonWide)
+    HL_SD_FLT(plrDmgHornet)
+    HL_SD_FLT(plrDmgHandGrenade)
+    HL_SD_FLT(plrDmgSatchel)
+    HL_SD_FLT(plrDmgTripmine)
+    HL_SD_FLT(monDmg9MM)
+    HL_SD_FLT(monDmgMP5)
+    HL_SD_FLT(monDmg12MM)
+    HL_SD_FLT(monDmgHornet)
+    HL_SD_FLT(suitchargerCapacity)
+    HL_SD_FLT(batteryCapacity)
+    HL_SD_FLT(healthchargerCapacity)
+    HL_SD_FLT(healthkitCapacity)
+    HL_SD_FLT(scientistHeal)
+    HL_SD_FLT(monHead)
+    HL_SD_FLT(monChest)
+    HL_SD_FLT(monStomach)
+    HL_SD_FLT(monLeg)
+    HL_SD_FLT(monArm)
+    HL_SD_FLT(plrHead)
+    HL_SD_FLT(plrChest)
+    HL_SD_FLT(plrStomach)
+    HL_SD_FLT(plrLeg)
+    HL_SD_FLT(plrArm)
+#undef HL_SD_INT
+#undef HL_SD_FLT
+
+    static ScriptSkillData s_fallbackSkillData;
+    ScriptSkillData* skillPtr = runtime.GetHost().GetSkillDataPtr();
+    if (skillPtr == nullptr) {
+        skillPtr = &s_fallbackSkillData;
+    }
+    rc = CheckRc(engine.RegisterGlobalProperty("skilldata_t gSkillData", skillPtr), "global gSkillData", outError);
     if (rc < 0)
         return rc;
 

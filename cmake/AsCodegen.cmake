@@ -6,7 +6,12 @@ set(HL_REFLECTED_SOURCES
   "dlls/zombie.cpp"
   "dlls/hgrunt.cpp"
   "dlls/crowbar.cpp"
-  CACHE STRING "Semicolon-separated translation units scanned for AS_CLASS/AS_ENTITY annotations"
+  CACHE STRING "Semicolon-separated translation units scanned for AS_CLASS/AS_ENTITY annotations and replaced by generated TUs"
+)
+
+set(HL_ANALYSIS_ONLY_SOURCES
+  "dlls/items.cpp"
+  "dlls/flyingmonster.cpp"
 )
 
 set(HL_STAGE3_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -50,7 +55,7 @@ string(REPLACE "\\" "/" _hl_s3_src_dir "${CMAKE_CURRENT_SOURCE_DIR}")
 string(REPLACE "\\" "/" _hl_s3_bin_dir "${CMAKE_BINARY_DIR}")
 set(_hl_s3_cc_entries "")
 
-foreach(_rel_tu IN LISTS HL_REFLECTED_SOURCES)
+foreach(_rel_tu IN LISTS HL_REFLECTED_SOURCES HL_ANALYSIS_ONLY_SOURCES)
   set(_tu_abs "${_hl_s3_src_dir}/${_rel_tu}")
   if(HL_STAGE3_TARGET_ABI STREQUAL "win32_msvc")
     set(_hl_s3_args
@@ -138,8 +143,11 @@ set(_hl_codegen_deps
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/squadmonster.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/weapons.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/dlls/player.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/items.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/talkmonster.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/dlls/flyingmonster.h"
 )
-foreach(_rel_tu IN LISTS HL_REFLECTED_SOURCES)
+foreach(_rel_tu IN LISTS HL_REFLECTED_SOURCES HL_ANALYSIS_ONLY_SOURCES)
   list(APPEND _hl_codegen_deps "${CMAKE_CURRENT_SOURCE_DIR}/${_rel_tu}")
 endforeach()
 
@@ -210,6 +218,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       "stage6_generic_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage6GenericTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${HL_STAGE3_METADATA}"
       "stage6b_hgrunt_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage6BHGruntTests.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
       "stage7_weapon_perf_tests;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage7CppVsAsBench.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
+      "stage8_universal_api_bench;${CMAKE_CURRENT_SOURCE_DIR}/tests/scripting/Stage8UniversalApiBench.cpp;${HL_STAGE3_GEN_DIR}/scripts;${CMAKE_CURRENT_SOURCE_DIR}/mod/half-life-angelscript/scripts"
     )
       list(GET _test_spec 0 _tname)
       list(GET _test_spec 1 _tsrc)
@@ -220,7 +229,7 @@ if(HL_BUILD_CODEGEN_TESTS)
       target_compile_features(${_tname} PRIVATE cxx_std_20)
       target_link_libraries(${_tname} PRIVATE hl_script_runtime)
       target_include_directories(${_tname} PRIVATE "${HL_STAGE3_GEN_DIR}/cpp")
-      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests" OR _tname STREQUAL "stage7_weapon_perf_tests")
+      if(_tname STREQUAL "stage6_generic_tests" OR _tname STREQUAL "stage6b_hgrunt_tests" OR _tname STREQUAL "stage7_weapon_perf_tests" OR _tname STREQUAL "stage8_universal_api_bench")
         target_sources(${_tname} PRIVATE "${HL_AS_HOOKS_CPP}")
       endif()
       set_target_properties(${_tname} PROPERTIES

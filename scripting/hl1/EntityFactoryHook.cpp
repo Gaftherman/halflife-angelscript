@@ -46,9 +46,23 @@ constexpr SlotDecl kVirtualSlotDecls[] = {
     {EntityVirtualSlot::Reload, "void Reload()"},
     {EntityVirtualSlot::WeaponIdle, "void WeaponIdle()"},
     {EntityVirtualSlot::ItemPostFrame, "void ItemPostFrame()"},
-    {EntityVirtualSlot::AddToPlayer, "bool AddToPlayer(const EHANDLE &in)"},
+    {EntityVirtualSlot::AddToPlayer, "bool AddToPlayer(CBasePlayer@)"},
     {EntityVirtualSlot::UseDecrement, "bool UseDecrement()"},
     {EntityVirtualSlot::Think, "void Think()"},
+    {EntityVirtualSlot::Use, "void Use(CBaseEntity@, CBaseEntity@, int, float)"},
+    {EntityVirtualSlot::Touch, "void Touch(CBaseEntity@)"},
+    {EntityVirtualSlot::Blocked, "void Blocked(CBaseEntity@)"},
+    {EntityVirtualSlot::ObjectCaps, "int ObjectCaps()"},
+    {EntityVirtualSlot::Killed, "void Killed(entvars_t@, int)"},
+    {EntityVirtualSlot::MyTouch, "bool MyTouch(CBasePlayer@)"},
+    {EntityVirtualSlot::Respawn, "void Respawn()"},
+    {EntityVirtualSlot::AddAmmo, "bool AddAmmo(CBaseEntity@)"},
+    {EntityVirtualSlot::TakeHealth, "int TakeHealth(float, int)"},
+    {EntityVirtualSlot::FBecomeProne, "bool FBecomeProne()"},
+    {EntityVirtualSlot::AlertSound, "void AlertSound()"},
+    {EntityVirtualSlot::AttackSound, "void AttackSound()"},
+    {EntityVirtualSlot::Move, "void Move(float)"},
+    {EntityVirtualSlot::Stop, "void Stop()"},
 };
 
 } // namespace
@@ -192,6 +206,7 @@ void EntityFactoryHook::CommitStaging(std::uint64_t stagingModuleId, std::uint64
     }
 
     m_activeCount.store(m_active.size(), std::memory_order_release);
+    m_generation.fetch_add(1, std::memory_order_release);
 }
 
 bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoading, const std::string& mapClassname,
@@ -200,6 +215,10 @@ bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoadi
     outError.clear();
     if (moduleId == 0 || mapClassname.empty() || scriptType == nullptr || factory == nullptr) {
         outError = "Invalid [ReplaceEntity] registration";
+        return false;
+    }
+    if (mapClassname == "player" || mapClassname == "worldspawn" || mapClassname == "bodyque") {
+        outError = "Refusing to replace engine-critical class \"" + mapClassname + "\"";
         return false;
     }
 
@@ -242,6 +261,7 @@ bool EntityFactoryHook::RegisterReplacement(std::uint64_t moduleId, bool isLoadi
         m_active.emplace(mapClassname, std::move(entry));
     }
     m_activeCount.store(m_active.size(), std::memory_order_release);
+    m_generation.fetch_add(1, std::memory_order_release);
     return true;
 }
 
@@ -256,6 +276,7 @@ void EntityFactoryHook::RemoveModule(std::uint64_t moduleId) noexcept {
         }
     }
     m_activeCount.store(m_active.size(), std::memory_order_release);
+    m_generation.fetch_add(1, std::memory_order_release);
 }
 
 void EntityFactoryHook::ClearAll() noexcept {
@@ -268,6 +289,7 @@ void EntityFactoryHook::ClearAll() noexcept {
     }
     m_active.clear();
     m_activeCount.store(0, std::memory_order_release);
+    m_generation.fetch_add(1, std::memory_order_release);
 }
 
 const EntityReplacementEntry* EntityFactoryHook::Find(std::string_view mapClassname) const noexcept {

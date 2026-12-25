@@ -17,7 +17,9 @@
 #ifndef FLYINGMONSTER_H
 #define FLYINGMONSTER_H
 
-class CFlyingMonster : public CBaseMonster
+#include "as_reflect.h"
+
+class AS_CLASS(expose_all) CFlyingMonster : public CBaseMonster
 {
 public:
 	int 		CheckLocalMove ( const Vector &vecStart, const Vector &vecEnd, CBaseEntity *pTarget, float *pflDist );// check validity of a straight move through space

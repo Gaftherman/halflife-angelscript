@@ -38,6 +38,7 @@ struct ScriptContextPool::FrameGuard {
         }
         pool->m_moduleStack.push_back(moduleId);
         pool->m_loadingStack.push_back(isLoading);
+        pool->RefreshLoadingByte();
         ++pool->m_depth;
     }
 
@@ -46,6 +47,7 @@ struct ScriptContextPool::FrameGuard {
         if (!pool->m_loadingStack.empty()) {
             pool->m_loadingStack.pop_back();
         }
+        pool->RefreshLoadingByte();
         if (!pool->m_moduleStack.empty()) {
             pool->m_moduleStack.pop_back();
         }
@@ -311,6 +313,7 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
     }
 
     const bool hadPriorTimeout = m_activeBudget->timedOut;
+    const bool hadOpenMsg = m_scriptMsgOpen;
     const int execRc = ctx->Execute();
     result.asResult = execRc;
     result.stepsUsed = m_activeBudget->stepsUsed - stepsBefore;
@@ -355,6 +358,13 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
         forceDestroy = true;
     }
 
+    if (m_scriptMsgOpen && !hadOpenMsg && m_host != nullptr) {
+        if (result.status == ExecutionStatus::Ok) {
+            m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
+        }
+        m_scriptMsgOpen = false;
+        m_host->MessageAbort();
+    }
     ReturnRawContext(ctx, forceDestroy);
 
     const auto invUs = static_cast<std::uint64_t>(
@@ -391,9 +401,15 @@ ExecutionResult ScriptContextPool::ResetGlobalVars(asIScriptModule& module, std:
     }
 
     const std::uint64_t stepsBefore = m_activeBudget->stepsUsed;
+    const bool hadOpenMsg = m_scriptMsgOpen;
     const int rc = module.ResetGlobalVars(ctx);
     result.asResult = rc;
     result.stepsUsed = m_activeBudget->stepsUsed - stepsBefore;
+
+    if (m_scriptMsgOpen && !hadOpenMsg && m_host != nullptr) {
+        m_scriptMsgOpen = false;
+        m_host->MessageAbort();
+    }
 
     if (m_activeBudget->timedOut) {
         result.status = ExecutionStatus::Timeout;

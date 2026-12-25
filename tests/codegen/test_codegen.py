@@ -135,9 +135,13 @@ def main() -> int:
                 print(f"[6A-cg] FAIL missing auto-discovered hook {req_hook}", file=sys.stderr)
                 return 1
 
+        util_h = (root / "dlls/util.h").read_text(encoding="utf-8", errors="ignore")
+        if "HL_Script_TrySpawnEntity(#mapClassName, pev)" not in util_h:
+            print("[6A-cg] FAIL missing universal LINK_ENTITY_TO_CLASS hook in dlls/util.h", file=sys.stderr)
+            return 1
         hgrunt_out = (out1 / "dlls/hgrunt.cpp").read_text(encoding="utf-8", errors="ignore")
-        if 'HL_Script_TrySpawnEntity("monster_human_grunt"' not in hgrunt_out:
-            print("[6A-cg] FAIL missing LINK_ENTITY_TO_CLASS replacement wrapper in hgrunt.cpp", file=sys.stderr)
+        if "LINK_ENTITY_TO_CLASS( monster_human_grunt, CHGrunt )" not in hgrunt_out and "LINK_ENTITY_TO_CLASS(monster_human_grunt, CHGrunt)" not in hgrunt_out:
+            print("[6A-cg] FAIL missing original LINK_ENTITY_TO_CLASS in hgrunt.cpp", file=sys.stderr)
             return 1
         print("[6A-cg] multi-tu-determinism-and-reflection: PASS")
 

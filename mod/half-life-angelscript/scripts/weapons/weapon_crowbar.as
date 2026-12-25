@@ -21,7 +21,7 @@ void FindHullIntersection(const Vector &in vecSrc, const TraceResult &in inTr, c
     outTr = inTr;
     TraceResult tmpTrace;
     Vector vecHullEnd = vecSrc + ((inTr.vecEndPos - vecSrc) * 2.0f);
-    Engine::TraceLine(vecSrc, vecHullEnd, DONT_IGNORE_MONSTERS, pEntity, tmpTrace);
+    UTIL_TraceLine(vecSrc, vecHullEnd, DONT_IGNORE_MONSTERS, pEntity, tmpTrace);
     if (tmpTrace.flFraction < 1.0f) {
         outTr = tmpTrace;
         return;
@@ -33,7 +33,7 @@ void FindHullIntersection(const Vector &in vecSrc, const TraceResult &in inTr, c
         for (int j = 0; j < 2; ++j) {
             for (int k = 0; k < 2; ++k) {
                 Vector vecEnd(vecHullEnd.x + bounds[i].x, vecHullEnd.y + bounds[j].y, vecHullEnd.z + bounds[k].z);
-                Engine::TraceLine(vecSrc, vecEnd, DONT_IGNORE_MONSTERS, pEntity, tmpTrace);
+                UTIL_TraceLine(vecSrc, vecEnd, DONT_IGNORE_MONSTERS, pEntity, tmpTrace);
                 if (tmpTrace.flFraction < 1.0f) {
                     float thisDistance = (tmpTrace.vecEndPos - vecSrc).Length();
                     if (thisDistance < distance) {
@@ -56,22 +56,22 @@ class ScriptedCrowbar : CBasePlayerWeapon {
     void Spawn() {
         Precache();
         m_iId = WEAPON_CROWBAR;
-        Engine::SetModel(this.edict, "models/w_crowbar.mdl");
+        SET_MODEL(this, "models/w_crowbar.mdl");
         m_iClip = -1;
         FallInit();
     }
 
     void Precache() {
-        Engine::PrecacheModel("models/v_crowbar.mdl");
-        Engine::PrecacheModel("models/w_crowbar.mdl");
-        Engine::PrecacheModel("models/p_crowbar.mdl");
-        Engine::PrecacheSound("weapons/cbar_hit1.wav");
-        Engine::PrecacheSound("weapons/cbar_hit2.wav");
-        Engine::PrecacheSound("weapons/cbar_hitbod1.wav");
-        Engine::PrecacheSound("weapons/cbar_hitbod2.wav");
-        Engine::PrecacheSound("weapons/cbar_hitbod3.wav");
-        Engine::PrecacheSound("weapons/cbar_miss1.wav");
-        m_usCrowbar = Engine::PrecacheEvent(1, "events/crowbar.sc");
+        PRECACHE_MODEL("models/v_crowbar.mdl");
+        PRECACHE_MODEL("models/w_crowbar.mdl");
+        PRECACHE_MODEL("models/p_crowbar.mdl");
+        PRECACHE_SOUND("weapons/cbar_hit1.wav");
+        PRECACHE_SOUND("weapons/cbar_hit2.wav");
+        PRECACHE_SOUND("weapons/cbar_hitbod1.wav");
+        PRECACHE_SOUND("weapons/cbar_hitbod2.wav");
+        PRECACHE_SOUND("weapons/cbar_hitbod3.wav");
+        PRECACHE_SOUND("weapons/cbar_miss1.wav");
+        m_usCrowbar = PRECACHE_EVENT(1, "events/crowbar.sc");
     }
 
     bool GetItemInfo(ItemInfo &out p) {
@@ -94,9 +94,9 @@ class ScriptedCrowbar : CBasePlayerWeapon {
     }
 
     void Holster(int skiplocal = 0) {
-        EHANDLE player = GetPlayer();
-        if (Server::IsHandleValid(player)) {
-            Player::SetNextAttack(player, Engine::WeaponTimeBase() + 0.5f);
+        CBasePlayer@ player = m_pPlayer;
+        if (player !is null) {
+            player.m_flNextAttack = UTIL_WeaponTimeBase() + 0.5f;
         }
         SendWeaponAnim(CROWBAR_HOLSTER);
     }
@@ -119,7 +119,7 @@ class ScriptedCrowbar : CBasePlayerWeapon {
     }
 
     void Smack() {
-        Engine::DecalGunshot(m_trHit, BULLET_PLAYER_CROWBAR);
+        DecalGunshot(m_trHit, BULLET_PLAYER_CROWBAR);
     }
 
     void SwingAgain() {
@@ -128,27 +128,29 @@ class ScriptedCrowbar : CBasePlayerWeapon {
 
     int Swing(int fFirst) {
         int fDidHit = 0;
-        EHANDLE player = GetPlayer();
-        if (!Server::IsHandleValid(player)) {
+        CBasePlayer@ player = m_pPlayer;
+        if (player is null || !player.IsValid()) {
             return 0;
         }
-        entvars_t@ playerPev = Server::GetEntVars(player);
+        entvars_t@ playerPev = player.pev;
         if (playerPev is null) {
             return 0;
         }
 
         TraceResult tr;
-        Engine::MakeVectors(playerPev.v_angle);
-        Vector vecSrc = Player::GetGunPosition(player);
+        UTIL_MakeVectors(playerPev.v_angle);
+        Vector vecSrc = player.GetGunPosition();
         Vector vecEnd = vecSrc + gpGlobals.v_forward * 32.0f;
 
-        Engine::TraceLine(vecSrc, vecEnd, DONT_IGNORE_MONSTERS, player, tr);
+        UTIL_TraceLine(vecSrc, vecEnd, DONT_IGNORE_MONSTERS, player, tr);
         if (tr.flFraction >= 1.0f) {
-            Engine::TraceHull(vecSrc, vecEnd, DONT_IGNORE_MONSTERS, HULL_HEAD, player, tr);
+            UTIL_TraceHull(vecSrc, vecEnd, DONT_IGNORE_MONSTERS, HULL_HEAD, player, tr);
             if (tr.flFraction < 1.0f) {
-                if (!Server::IsHandleValid(tr.pHit) || Engine::IsEntityBSPModel(tr.pHit)) {
+                CBaseEntity hitEnt;
+                hitEnt.__SetEdict(tr.pHit);
+                if (!Server::IsHandleValid(tr.pHit) || hitEnt.IsBSPModel()) {
                     TraceResult adjustedTr;
-                    FindHullIntersection(vecSrc, tr, Vector(-16.0f, -16.0f, -18.0f), Vector(16.0f, 16.0f, 18.0f), player, adjustedTr);
+                    FindHullIntersection(vecSrc, tr, Vector(-16.0f, -16.0f, -18.0f), Vector(16.0f, 16.0f, 18.0f), player.edict, adjustedTr);
                     tr = adjustedTr;
                 }
                 vecEnd = tr.vecEndPos;
@@ -156,13 +158,13 @@ class ScriptedCrowbar : CBasePlayerWeapon {
         }
 
         if (fFirst != 0) {
-            Engine::PlaybackEvent(FEV_NOTHOST, player, m_usCrowbar, 0.0f, Vector(0.0f, 0.0f, 0.0f), Vector(0.0f, 0.0f, 0.0f), 0.0f, 0.0f, 0, 0, 0, 0);
+            PLAYBACK_EVENT_FULL(FEV_NOTHOST, player, m_usCrowbar, 0.0f, g_vecZero, g_vecZero, 0.0f, 0.0f, 0, 0, 0, 0);
         }
 
         if (tr.flFraction >= 1.0f) {
             if (fFirst != 0) {
                 m_flNextPrimaryAttack = GetNextAttackDelay(0.5f);
-                Player::SetAnimation(player, PLAYER_ATTACK1);
+                player.SetAnimation(PLAYER_ATTACK1);
             }
             return 0;
         }
@@ -179,32 +181,34 @@ class ScriptedCrowbar : CBasePlayerWeapon {
             break;
         }
 
-        Player::SetAnimation(player, PLAYER_ATTACK1);
+        player.SetAnimation(PLAYER_ATTACK1);
 
         fDidHit = 1;
-        Engine::ClearMultiDamage();
-        float dmg = Engine::GetSkillFloat("plrDmgCrowbar");
+        ClearMultiDamage();
+        float dmg = gSkillData.plrDmgCrowbar;
         if (dmg <= 0.0f) {
             dmg = 10.0f;
         }
-        bool fullSwing = (m_flNextPrimaryAttack + 1.0f <= Engine::WeaponTimeBase()) || Engine::IsMultiplayer();
+        bool fullSwing = (m_flNextPrimaryAttack + 1.0f <= UTIL_WeaponTimeBase()) || g_pGameRules.IsMultiplayer();
+        CBaseEntity hitTarget;
+        hitTarget.__SetEdict(tr.pHit);
         if (Server::IsHandleValid(tr.pHit)) {
-            Engine::TraceAttack(tr.pHit, playerPev, fullSwing ? dmg : (dmg * 0.5f), gpGlobals.v_forward, tr, DMG_CLUB);
+            hitTarget.TraceAttack(playerPev, fullSwing ? dmg : (dmg * 0.5f), gpGlobals.v_forward, tr, DMG_CLUB);
         }
-        Engine::ApplyMultiDamage(playerPev, playerPev);
+        ApplyMultiDamage(playerPev, playerPev);
 
         float flVol = 1.0f;
         bool fHitWorld = true;
         if (Server::IsHandleValid(tr.pHit)) {
-            int cls = Engine::GetEntityClassify(tr.pHit);
+            int cls = hitTarget.Classify();
             if (cls != CLASS_NONE && cls != CLASS_MACHINE) {
-                int r = Engine::RandomLong(0, 2);
+                int r = RANDOM_LONG(0, 2);
                 string hitSnd = "weapons/cbar_hitbod1.wav";
                 if (r == 1) hitSnd = "weapons/cbar_hitbod2.wav";
                 else if (r == 2) hitSnd = "weapons/cbar_hitbod3.wav";
-                Engine::EmitSound(player, CHAN_ITEM, hitSnd, 1.0f, ATTN_NORM, 0, 100);
-                Player::SetWeaponVolume(player, CROWBAR_BODYHIT_VOLUME);
-                if (!Engine::IsEntityAlive(tr.pHit)) {
+                EMIT_SOUND(player, CHAN_ITEM, hitSnd, 1.0f, ATTN_NORM, 0, 100);
+                player.m_iWeaponVolume = CROWBAR_BODYHIT_VOLUME;
+                if (!hitTarget.IsAlive()) {
                     return 1;
                 }
                 flVol = 0.1f;
@@ -213,16 +217,16 @@ class ScriptedCrowbar : CBasePlayerWeapon {
         }
 
         if (fHitWorld) {
-            float fvolbar = Engine::TextureTypePlaySound(tr, vecSrc, vecSrc + (vecEnd - vecSrc) * 2.0f, BULLET_PLAYER_CROWBAR);
-            if (Engine::IsMultiplayer()) {
+            float fvolbar = TEXTURETYPE_PlaySound(tr, vecSrc, vecSrc + (vecEnd - vecSrc) * 2.0f, BULLET_PLAYER_CROWBAR);
+            if (g_pGameRules.IsMultiplayer()) {
                 fvolbar = 1.0f;
             }
-            string wallSnd = Engine::RandomLong(0, 1) == 0 ? "weapons/cbar_hit1.wav" : "weapons/cbar_hit2.wav";
-            Engine::EmitSound(player, CHAN_ITEM, wallSnd, fvolbar, ATTN_NORM, 0, 98 + Engine::RandomLong(0, 3));
+            string wallSnd = RANDOM_LONG(0, 1) == 0 ? "weapons/cbar_hit1.wav" : "weapons/cbar_hit2.wav";
+            EMIT_SOUND(player, CHAN_ITEM, wallSnd, fvolbar, ATTN_NORM, 0, 98 + RANDOM_LONG(0, 3));
             m_trHit = tr;
         }
 
-        Player::SetWeaponVolume(player, int(flVol * CROWBAR_WALLHIT_VOLUME));
+        player.m_iWeaponVolume = int(flVol * CROWBAR_WALLHIT_VOLUME);
         m_flNextPrimaryAttack = GetNextAttackDelay(0.25f);
         m_thinkMode = CROWBAR_THINK_SMACK;
         pev.nextthink = gpGlobals.time + 0.2f;

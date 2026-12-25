@@ -53,8 +53,23 @@ enum class EntityVirtualSlot : std::uint32_t {
     AddToPlayer,
     UseDecrement,
     Think,
+    Use,
+    Touch,
+    Blocked,
+    ObjectCaps,
+    Killed,
+    MyTouch,
+    Respawn,
+    AddAmmo,
+    TakeHealth,
+    FBecomeProne,
+    AlertSound,
+    AttackSound,
+    Move,
+    Stop,
     Count
 };
+static_assert(static_cast<std::size_t>(EntityVirtualSlot::Count) <= 64, "EntityVirtualSlot mask overflow");
 
 struct ReplacedEntityVTable {
     static constexpr std::size_t kSlotCount = static_cast<std::size_t>(EntityVirtualSlot::Count);
@@ -104,6 +119,10 @@ public:
         return m_activeCount.load(std::memory_order_relaxed) != 0u;
     }
 
+    std::uint64_t GetGeneration() const noexcept {
+        return m_generation.load(std::memory_order_acquire);
+    }
+
     const EntityReplacementEntry* Find(std::string_view mapClassname) const noexcept;
     const EntityReplacementEntry* Find(const char* mapClassname) const noexcept;
     std::size_t GetCount() const noexcept {
@@ -130,6 +149,7 @@ private:
     std::unordered_map<std::string, EntityReplacementEntry, TransparentHash, std::equal_to<>> m_active;
     std::vector<PendingEntityReplacements> m_staging;
     std::atomic<std::size_t> m_activeCount{0};
+    std::atomic<std::uint64_t> m_generation{1};
 };
 
 } // namespace hl::scripting

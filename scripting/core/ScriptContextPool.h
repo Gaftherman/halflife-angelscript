@@ -87,10 +87,12 @@ public:
     public:
         explicit LoadingScope(ScriptContextPool& pool) noexcept : m_pool(&pool) {
             ++m_pool->m_loadingOverrideDepth;
+            m_pool->RefreshLoadingByte();
         }
         ~LoadingScope() noexcept {
             if (m_pool != nullptr && m_pool->m_loadingOverrideDepth > 0) {
                 --m_pool->m_loadingOverrideDepth;
+                m_pool->RefreshLoadingByte();
             }
         }
         LoadingScope(const LoadingScope&) = delete;
@@ -112,6 +114,15 @@ public:
 
     std::uint64_t GetCurrentModuleId() const noexcept;
     bool IsCurrentModuleLoading() const noexcept;
+    const std::uint8_t* GetLoadingBytePtr() const noexcept {
+        return &m_isLoadingByte;
+    }
+    bool IsScriptMessageOpen() const noexcept {
+        return m_scriptMsgOpen;
+    }
+    void SetScriptMessageOpen(bool open) noexcept {
+        m_scriptMsgOpen = open;
+    }
 
     ExecutionResult ExecuteFunction(asIScriptFunction& function, std::uint64_t moduleId, bool isLoading,
                                     const std::function<void(asIScriptContext&)>& prepareArgs = {},
@@ -153,7 +164,13 @@ private:
     std::size_t m_depth = 0;
     ActiveBudgetState* m_activeBudget = nullptr;
     ActiveBudgetState m_ownedBudget;
+    void RefreshLoadingByte() noexcept {
+        m_isLoadingByte = (m_loadingOverrideDepth > 0 || (!m_loadingStack.empty() && m_loadingStack.back())) ? 1u : 0u;
+    }
+
     std::size_t m_loadingOverrideDepth = 0;
+    std::uint8_t m_isLoadingByte = 0;
+    bool m_scriptMsgOpen = false;
     void* m_userRuntime = nullptr;
     bool m_internalOwnsBudget = false;
     bool m_rejectContextRequests = false;

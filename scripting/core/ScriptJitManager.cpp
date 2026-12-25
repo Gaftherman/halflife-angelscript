@@ -15,6 +15,7 @@ void asea_set_poll_steps_callback(asea_poll_steps_cb cb);
 }
 #endif
 #include "scripting/core/ScriptContextPool.h"
+#include "scripting/hl1/IGoldSrcHost.h"
 
 namespace hl::scripting {
 
@@ -99,6 +100,10 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.arrayAccessFastPath = false;
         opts.stackElision = false;
         opts.ignoreSuspend = false;
+        opts.ignoreContextInspect = false;
+        opts.vec3Intrinsic = false;
+        opts.mathIntrinsic = false;
+        opts.entVarsUnchecked = false;
         opts.eager = false;
         opts.useBuiltinExpect = false;
         opts.hitsBeforeCompile = 0;
@@ -110,7 +115,11 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.arrayAccessFastPath = true;
         opts.stackElision = true;
         opts.ignoreSuspend = false;
+        opts.ignoreContextInspect = false;
         opts.backedgeSuspendPoll = true;
+        opts.vec3Intrinsic = true;
+        opts.mathIntrinsic = true;
+        opts.entVarsUnchecked = false;
         opts.eager = false;
         opts.useBuiltinExpect = true;
         opts.hitsBeforeCompile = 250;
@@ -122,7 +131,11 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.arrayAccessFastPath = true;
         opts.stackElision = true;
         opts.ignoreSuspend = true;
+        opts.ignoreContextInspect = true;
         opts.backedgeSuspendPoll = false;
+        opts.vec3Intrinsic = true;
+        opts.mathIntrinsic = true;
+        opts.entVarsUnchecked = true;
         opts.eager = true;
         opts.useBuiltinExpect = true;
         opts.hitsBeforeCompile = 0;
@@ -163,7 +176,8 @@ const char* ScriptJitManager::AotExtension() noexcept {
 #endif
 }
 
-bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError) {
+bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError,
+                              const EntVarsLayoutDesc* entVarsLayout) {
     outError.clear();
     if (m_jitHandle != nullptr || m_engine != nullptr) {
         DetachBeforeEngineShutdown();
@@ -205,7 +219,55 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.triggers.eager = options.eager;
     cfg.mir_optimization_level = options.mirOptLevel;
     cfg.hack_ignore_suspend = options.ignoreSuspend;
+    cfg.hack_ignore_context_inspect = options.ignoreContextInspect;
     cfg.backedge_suspend_poll = options.backedgeSuspendPoll;
+    cfg.vec3_intrinsic.enabled = options.vec3Intrinsic;
+    cfg.math_intrinsic.enabled = options.mathIntrinsic;
+    if (entVarsLayout != nullptr && entVarsLayout->valid && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
+        using FK = angelsea::JitConfig::EntVarsIntrinsic::FieldKind;
+        auto& ev = cfg.entvars_intrinsic;
+        ev.type_name = "entvars_t";
+        ev.unchecked = options.entVarsUnchecked;
+        ev.raw_ptr_offset = entVarsLayout->rawPtrOffset;
+        ev.live_epoch_ptr_offset = entVarsLayout->liveEpochPtrOffset;
+        ev.cached_epoch_offset = entVarsLayout->cachedEpochOffset;
+        ev.live_free_ptr_offset = entVarsLayout->liveFreePtrOffset;
+        ev.live_serial_ptr_offset = entVarsLayout->liveSerialPtrOffset;
+        ev.cached_serial_offset = entVarsLayout->cachedSerialOffset;
+        ev.is_loading_ptr_offset = entVarsLayout->isLoadingPtrOffset;
+        ev.fields = {
+            {"get_health", FK::FloatGet, entVarsLayout->fieldHealth},
+            {"set_health", FK::FloatSet, entVarsLayout->fieldHealth},
+            {"get_max_health", FK::FloatGet, entVarsLayout->fieldMaxHealth},
+            {"set_max_health", FK::FloatSet, entVarsLayout->fieldMaxHealth},
+            {"get_yaw_speed", FK::FloatGet, entVarsLayout->fieldYawSpeed},
+            {"set_yaw_speed", FK::FloatSet, entVarsLayout->fieldYawSpeed},
+            {"get_nextthink", FK::FloatGet, entVarsLayout->fieldNextThink},
+            {"set_nextthink", FK::FloatSet, entVarsLayout->fieldNextThink},
+            {"get_deadflag", FK::IntGet, entVarsLayout->fieldDeadFlag},
+            {"set_deadflag", FK::IntSet, entVarsLayout->fieldDeadFlag},
+            {"get_flags", FK::IntGet, entVarsLayout->fieldFlags},
+            {"set_flags", FK::IntSet, entVarsLayout->fieldFlags},
+            {"get_body", FK::IntGet, entVarsLayout->fieldBody},
+            {"set_body", FK::IntSet, entVarsLayout->fieldBody},
+            {"get_effects", FK::IntGet, entVarsLayout->fieldEffects},
+            {"set_effects", FK::IntSet, entVarsLayout->fieldEffects},
+            {"get_weapons", FK::IntGet, entVarsLayout->fieldWeapons},
+            {"set_weapons", FK::IntSet, entVarsLayout->fieldWeapons},
+            {"get_spawnflags", FK::IntGet, entVarsLayout->fieldSpawnFlags},
+            {"set_spawnflags", FK::IntSet, entVarsLayout->fieldSpawnFlags},
+            {"get_origin", FK::VecGet, entVarsLayout->fieldOrigin},
+            {"set_origin", FK::VecSet, entVarsLayout->fieldOrigin},
+            {"get_angles", FK::VecGet, entVarsLayout->fieldAngles},
+            {"set_angles", FK::VecSet, entVarsLayout->fieldAngles},
+            {"get_v_angle", FK::VecGet, entVarsLayout->fieldVAngle},
+            {"set_v_angle", FK::VecSet, entVarsLayout->fieldVAngle},
+            {"get_velocity", FK::VecGet, entVarsLayout->fieldVelocity},
+            {"set_velocity", FK::VecSet, entVarsLayout->fieldVelocity},
+            {"get_punchangle", FK::VecGet, entVarsLayout->fieldPunchAngle},
+            {"set_punchangle", FK::VecSet, entVarsLayout->fieldPunchAngle},
+        };
+    }
     cfg.experimental_register_locals = options.registerLocals;
     cfg.experimental_direct_native_call = options.directNativeCall;
     cfg.experimental_fast_script_return = options.fastScriptReturn;
@@ -264,6 +326,9 @@ void ScriptJitManager::DetachBeforeEngineShutdown() noexcept {
 
 void ScriptJitManager::ResetAfterEngineShutdown() noexcept {
 #ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr && m_options.backedgeSuspendPoll && !m_options.ignoreSuspend) {
+        asea_set_poll_steps_callback(nullptr);
+    }
     delete static_cast<angelsea::Jit*>(m_jitHandle);
     m_jitHandle = nullptr;
 #endif

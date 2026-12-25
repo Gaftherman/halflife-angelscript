@@ -47,6 +47,9 @@ struct ScriptItemInfo {
     int iFlags = 0;
 };
 
+class ScriptRuntime;
+
 int RegisterAiBindings(asIScriptEngine& engine, std::string& outError);
+void SyncUserMsgIds(ScriptRuntime& runtime) noexcept;
 
 } // namespace hl::scripting

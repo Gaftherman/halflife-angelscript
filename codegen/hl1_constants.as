@@ -229,3 +229,49 @@ const int PLAYER_JUMP = 2;
 const int PLAYER_SUPERJUMP = 3;
 const int PLAYER_DIE = 4;
 const int PLAYER_ATTACK1 = 5;
+
+const int MSG_BROADCAST = 0;
+const int MSG_ONE = 1;
+const int MSG_ALL = 2;
+const int MSG_INIT = 3;
+const int MSG_PVS = 4;
+const int MSG_PAS = 5;
+const int MSG_PVS_R = 6;
+const int MSG_PAS_R = 7;
+const int MSG_ONE_UNRELIABLE = 8;
+const int MSG_SPEC = 9;
+
+const int WEAPON_GLOCK = 2;
+const int GLOCK_MAX_CLIP = 17;
+const int GLOCK_DEFAULT_GIVE = 17;
+const int GLOCK_WEIGHT = 10;
+const int _9MM_MAX_CARRY = 250;
+const int AMMO_GLOCKCLIP_GIVE = 17;
+
+const int QUIET_GUN_VOLUME = 200;
+const int NORMAL_GUN_VOLUME = 1000;
+const int LOUD_GUN_VOLUME = 2000;
+const int DIM_GUN_FLASH = 256;
+const int NORMAL_GUN_FLASH = 512;
+const int BRIGHT_GUN_FLASH = 1024;
+
+const float AUTOAIM_2DEGREES = 0.0348994967025f;
+const float AUTOAIM_5DEGREES = 0.08715574274766f;
+const float AUTOAIM_8DEGREES = 0.1391731009601f;
+const float AUTOAIM_10DEGREES = 0.1736481776669f;
+
+const int FCAP_CUSTOMSAVE = 0x00000001;
+const int FCAP_ACROSS_TRANSITION = 0x00000002;
+const int FCAP_MUST_SPAWN = 0x00000004;
+const int FCAP_DONT_SAVE = int(0x80000000);
+const int FCAP_IMPULSE_USE = 0x00000008;
+const int FCAP_CONTINUOUS_USE = 0x00000010;
+const int FCAP_ONOFF_USE = 0x00000020;
+const int FCAP_DIRECTIONAL_USE = 0x00000040;
+const int FCAP_MASTER = 0x00000080;
+const int FCAP_FORCE_TRANSITION = 0x00000080;
+
+const int SND_STOP = (1 << 5);
+const int SND_CHANGE_VOL = (1 << 6);
+const int SND_CHANGE_PITCH = (1 << 7);
+const int SND_SPAWNING = (1 << 8);

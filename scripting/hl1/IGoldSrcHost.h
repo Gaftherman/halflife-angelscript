@@ -52,7 +52,47 @@ enum class BaseClassId : int {
     CSquadMonster = 8,
     CHGrunt = 9,
     CBasePlayer = 10,
-    CCrowbar = 11
+    CCrowbar = 11,
+    CItem = 12,
+    CBasePlayerAmmo = 13,
+    CTalkMonster = 14,
+    CFlyingMonster = 15,
+    CGrenade = 16
+};
+
+struct ScriptSkillData;
+
+struct RawEntVarsBinding {
+    void* rawPtr = nullptr;
+    const int* liveFreePtr = nullptr;
+    const int* liveSerialPtr = nullptr;
+    int cachedSerial = 0;
+};
+
+struct EntVarsLayoutDesc {
+    std::size_t rawPtrOffset = 0;
+    std::size_t liveEpochPtrOffset = 0;
+    std::size_t cachedEpochOffset = 0;
+    std::size_t liveFreePtrOffset = 0;
+    std::size_t liveSerialPtrOffset = 0;
+    std::size_t cachedSerialOffset = 0;
+    std::size_t isLoadingPtrOffset = 0;
+    std::size_t fieldHealth = 0;
+    std::size_t fieldMaxHealth = 0;
+    std::size_t fieldYawSpeed = 0;
+    std::size_t fieldNextThink = 0;
+    std::size_t fieldDeadFlag = 0;
+    std::size_t fieldFlags = 0;
+    std::size_t fieldBody = 0;
+    std::size_t fieldEffects = 0;
+    std::size_t fieldWeapons = 0;
+    std::size_t fieldSpawnFlags = 0;
+    std::size_t fieldOrigin = 0;
+    std::size_t fieldAngles = 0;
+    std::size_t fieldVAngle = 0;
+    std::size_t fieldVelocity = 0;
+    std::size_t fieldPunchAngle = 0;
+    bool valid = false;
 };
 
 enum class EntVarsFieldId : int {
@@ -616,6 +656,178 @@ public:
     };
     virtual const FastEntVarsOps* GetFastEntVarsOps() const noexcept {
         return nullptr;
+    }
+    virtual bool GetRawEntVarsBinding(int, RawEntVarsBinding&) const noexcept {
+        return false;
+    }
+    virtual const EntVarsLayoutDesc* GetEntVarsLayoutDesc() const noexcept {
+        return nullptr;
+    }
+    virtual ScriptSkillData* GetSkillDataPtr() noexcept {
+        return nullptr;
+    }
+    virtual int GetUserMsgId(const char*) const noexcept {
+        return 0;
+    }
+    virtual bool MessageBegin(int, int, const Vec3Value*, int) noexcept {
+        return false;
+    }
+    virtual void WriteByte(int) noexcept {}
+    virtual void WriteChar(int) noexcept {}
+    virtual void WriteShort(int) noexcept {}
+    virtual void WriteLong(int) noexcept {}
+    virtual void WriteAngle(float) noexcept {}
+    virtual void WriteCoord(float) noexcept {}
+    virtual void WriteString(const std::string&) noexcept {}
+    virtual void WriteEntity(int) noexcept {}
+    virtual void MessageEnd() noexcept {}
+    virtual void MessageAbort() noexcept {}
+
+    virtual bool IsDeathmatch() const noexcept {
+        return false;
+    }
+    virtual bool IsTeamplay() const noexcept {
+        return false;
+    }
+    virtual bool IsCoOp() const noexcept {
+        return false;
+    }
+    virtual int GameRulesItemShouldRespawn(int) const noexcept {
+        return 0;
+    }
+    virtual float GameRulesFlItemRespawnTime(int) const noexcept {
+        return 0.0f;
+    }
+    virtual Vec3Value GameRulesVecItemRespawnSpot(int index) const noexcept {
+        return GetEntityOrigin(index);
+    }
+    virtual int GameRulesWeaponShouldRespawn(int) const noexcept {
+        return 0;
+    }
+    virtual float GameRulesFlWeaponRespawnTime(int) const noexcept {
+        return 0.0f;
+    }
+    virtual bool GameRulesCanHavePlayerItem(int, int) const noexcept {
+        return true;
+    }
+
+    virtual void StopSound(int, int, const std::string&) noexcept {}
+    virtual void EmitSoundSuit(int, const std::string&) noexcept {}
+    virtual float SharedRandomFloat(std::uint32_t seed, float low, float high) const noexcept {
+        const float t = static_cast<float>((seed * 1664525u + 1013904223u) & 0x00FFFFFFu) / 16777216.0f;
+        return low + (high - low) * t;
+    }
+    virtual int SharedRandomLong(std::uint32_t seed, int low, int high) const noexcept {
+        if (high <= low) {
+            return low;
+        }
+        const std::uint32_t span = static_cast<std::uint32_t>(high - low + 1);
+        return low + static_cast<int>(((seed * 1664525u + 1013904223u) >> 8) % span);
+    }
+
+    virtual int EntityTakeHealth(int, float, int) {
+        return 0;
+    }
+    virtual int EntityGiveAmmo(int, int, const std::string&, int) {
+        return -1;
+    }
+    virtual bool EntityIsPlayer(int) const noexcept {
+        return false;
+    }
+    virtual void EntityUse(int, int, int, int, float) {}
+    virtual void EntityTouch(int, int) {}
+    virtual void EntitySubUseTargets(int, int, int, float) {}
+    virtual int EntityObjectCaps(int) const noexcept {
+        return 0;
+    }
+    virtual void FireTargets(const std::string&, int, int, int, float) {}
+    virtual int FindEntityByString(int, const std::string&, const std::string&) const {
+        return -1;
+    }
+    virtual int FindEntityInSphere(int, const Vec3Value&, float) const {
+        return -1;
+    }
+    virtual void RadiusDamage(const Vec3Value&, int, int, float, float, int, int) {}
+
+    virtual Vec3Value PlayerGetAutoaimVector(int, float) const noexcept {
+        return GetGlobalVForward();
+    }
+    virtual Vec3Value PlayerFireBulletsPlayer(int, std::uint32_t, const Vec3Value&, const Vec3Value& dir,
+                                              const Vec3Value&, float, int, int, int, int, int) {
+        return dir;
+    }
+    virtual void PlayerSetSuitUpdate(int, const std::string&, bool, int) {}
+    virtual float PlayerGetNextAttack(int) const noexcept {
+        return 0.0f;
+    }
+    virtual int PlayerGetWeaponVolume(int) const noexcept {
+        return 0;
+    }
+    virtual int PlayerGetWeaponFlash(int) const noexcept {
+        return 0;
+    }
+    virtual void PlayerSetWeaponFlash(int, int) noexcept {}
+    virtual int PlayerGetExtraSoundTypes(int) const noexcept {
+        return 0;
+    }
+    virtual void PlayerSetExtraSoundTypes(int, int) noexcept {}
+    virtual int PlayerGetButtonPressed(int) const noexcept {
+        return 0;
+    }
+    virtual int PlayerGetButtonLast(int) const noexcept {
+        return 0;
+    }
+    virtual int PlayerGetButtonReleased(int) const noexcept {
+        return 0;
+    }
+    virtual std::uint32_t PlayerGetRandomSeed(int) const noexcept {
+        return 0;
+    }
+    virtual int PlayerGetAmmo(int, int) const noexcept {
+        return 0;
+    }
+    virtual void PlayerSetAmmo(int, int, int) noexcept {}
+
+    virtual void WeaponPlayEmptySound(int) {}
+    virtual void WeaponResetEmptySound(int) noexcept {}
+    virtual int WeaponGetPrimaryAmmoType(int) const noexcept {
+        return 0;
+    }
+    virtual void WeaponSetPrimaryAmmoType(int, int) noexcept {}
+    virtual int WeaponGetClip(int) const noexcept {
+        return -1;
+    }
+    virtual void WeaponSetClip(int, int) noexcept {}
+    virtual int WeaponGetId(int) const noexcept {
+        return 0;
+    }
+    virtual void WeaponSetId(int, int) noexcept {}
+    virtual int WeaponGetDefaultAmmo(int) const noexcept {
+        return 0;
+    }
+    virtual void WeaponSetDefaultAmmo(int, int) noexcept {}
+    virtual bool WeaponGetFireOnEmpty(int) const noexcept {
+        return false;
+    }
+    virtual void WeaponSetFireOnEmpty(int, bool) noexcept {}
+    virtual float WeaponGetNextPrimaryAttack(int) const noexcept {
+        return 0.0f;
+    }
+    virtual void WeaponSetNextPrimaryAttack(int, float) noexcept {}
+    virtual float WeaponGetNextSecondaryAttack(int) const noexcept {
+        return 0.0f;
+    }
+    virtual void WeaponSetNextSecondaryAttack(int, float) noexcept {}
+    virtual float WeaponGetTimeWeaponIdle(int) const noexcept {
+        return 0.0f;
+    }
+    virtual void WeaponSetTimeWeaponIdle(int, float) noexcept {}
+
+    virtual void ItemCallBaseSpawn(int) {}
+    virtual void ItemRespawn(int) {}
+    virtual void AmmoCallBaseSpawn(int) {}
+    virtual bool AmmoCallBaseAddAmmo(int, int) {
+        return false;
     }
 };
 

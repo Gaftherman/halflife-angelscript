@@ -437,7 +437,7 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
             }
         }
 
-        if (typeMeta.replaceEntityClassname.has_value()) {
+        if (!typeMeta.replaceEntityClassnames.empty()) {
             if (entityReplacements == nullptr) {
                 outError = "EntityFactoryHook unavailable for [ReplaceEntity]";
                 return false;
@@ -454,9 +454,11 @@ bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string&
             }
             asITypeInfo* baseTi = ti->GetBaseType();
             const std::string baseName = baseTi != nullptr ? baseTi->GetName() : "CBaseEntity";
-            if (!entityReplacements->RegisterReplacement(moduleId, true, *typeMeta.replaceEntityClassname, baseName, ti,
-                                                         factory, outError)) {
-                return false;
+            for (const std::string& mapClass : typeMeta.replaceEntityClassnames) {
+                if (!entityReplacements->RegisterReplacement(moduleId, true, mapClass, baseName, ti, factory,
+                                                             outError)) {
+                    return false;
+                }
             }
         }
     }

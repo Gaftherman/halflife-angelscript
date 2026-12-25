@@ -18,6 +18,7 @@
 #ifndef MONSTERS_H
 #include "monsters.h"
 #endif
+#include "as_reflect.h"
 
 //=========================================================
 // Talking monster base class
@@ -95,7 +96,7 @@ enum
 	LAST_TALKMONSTER_TASK,			// MUST be last
 };
 
-class CTalkMonster : public CBaseMonster
+class AS_CLASS(expose_all) CTalkMonster : public CBaseMonster
 {
 public:
 	void			TalkInit( void );				

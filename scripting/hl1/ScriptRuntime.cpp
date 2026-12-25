@@ -4,6 +4,7 @@
 #include <sstream>
 
 #include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/hl1/ScriptAiBindings.h"
 #include "scripting/hl1/ScriptBindings.h"
 
 namespace hl::scripting {
@@ -61,7 +62,7 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     const int rawJitMode = m_host->GetJitMode();
     const JitMode jitMode = (rawJitMode <= 0) ? JitMode::Off : (rawJitMode >= 2 ? JitMode::MaxPerf : JitMode::SafeFast);
     std::string jitErr;
-    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jitMode), jitErr)) {
+    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jitMode), jitErr, m_host->GetEntVarsLayoutDesc())) {
         m_host->LogError("[hl_as][jit] Attach failed (continuing with interpreter): " + jitErr);
     } else if (!jitErr.empty()) {
         m_host->LogWarning("[hl_as][jit] " + jitErr);
@@ -82,6 +83,7 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     }
     m_initialized = true;
     m_pluginsLoaded = false;
+    SyncUserMsgIds(*this);
 
     EnsureSlotGenerationsSized(m_host->GetMaxEntities());
     LoadPluginsFromManifest();
@@ -175,6 +177,7 @@ void ScriptRuntime::OnWorldPrecache(bool fromSpawn) {
         return;
     }
     SyncBudgetFromHost();
+    SyncUserMsgIds(*this);
 
     std::string err;
     if (!m_modules.LoadMapModule(m_host->GetMapName(), err)) {
@@ -235,6 +238,7 @@ void ScriptRuntime::OnServerActivate(int edictCount, int clientMax) {
     if (!m_initialized) {
         return;
     }
+    SyncUserMsgIds(*this);
     DispatchSimpleHooks(HookType::ServerActivate);
 }
 
@@ -454,6 +458,13 @@ asIScriptObject* ScriptRuntime::CreateReplacedEntityInstance(const std::string& 
     }
     SyncBudgetFromHost();
     return m_entities.FindOrCreateOverrideReceiver(*this, entry->moduleId, entry->scriptType, entry->factory, handle);
+}
+
+asIScriptObject* ScriptRuntime::GetEntityProxy(EntityHandle handle, bool wantPlayer) {
+    if (!m_initialized) {
+        return nullptr;
+    }
+    return m_entities.GetOrCreateEntityProxy(*this, handle, wantPlayer);
 }
 
 bool ScriptRuntime::ApplyEntityKeyValue(EntityHandle handle, const std::string& key, const std::string& value,

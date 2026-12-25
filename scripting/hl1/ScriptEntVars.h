@@ -24,11 +24,16 @@ public:
     void ResetForPool(ScriptRuntime* runtime, EntityHandle handle) noexcept {
         m_runtime = runtime;
         m_handle = handle;
+        RefreshRawBinding();
         m_refCount.store(1, std::memory_order_release);
     }
 
     bool IsValid() const noexcept;
     EntityHandle GetHandle() const noexcept;
+    void* GetRawEntVarsPtr() const noexcept {
+        return m_rawEntVars;
+    }
+    static void FillIntrinsicLayout(EntVarsLayoutDesc& out) noexcept;
 
     float GetFloat(EntVarsFieldId field) const noexcept;
     void SetFloat(EntVarsFieldId field, float value) noexcept;
@@ -44,10 +49,18 @@ public:
 private:
     ~ScriptEntVars() = default;
     int Resolve() const noexcept;
+    void RefreshRawBinding() noexcept;
 
     std::atomic<int> m_refCount{1};
     ScriptRuntime* m_runtime = nullptr;
     EntityHandle m_handle;
+    void* m_rawEntVars = nullptr;
+    const std::uint64_t* m_liveEpochPtr = nullptr;
+    std::uint64_t m_cachedEpoch = 0;
+    const int* m_liveFreePtr = nullptr;
+    const int* m_liveSerialPtr = nullptr;
+    int m_cachedSerial = 0;
+    const std::uint8_t* m_isLoadingPtr = nullptr;
 };
 
 class ScriptGlobalVars {

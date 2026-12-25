@@ -95,31 +95,6 @@ static {ret_raw} __hl_as_tramp_{hm.hook_id}(
             ).encode("utf-8")
             edits.append((c_off, c_off, insert_txt))
 
-        if (
-            cinfo.annotation.replaceable
-            and cinfo.factory_match is not None
-            and (cinfo.factory_source is None or cinfo.factory_source == rel_source)
-        ):
-            fm_start, fm_end, _ = cinfo.factory_match
-            fs = map_off(fm_start)
-            fe = map_off(fm_end)
-            map_name = cinfo.annotation.entity_name
-            f_line = _line_of_offset(raw_bytes, fm_start)
-            replacement = (
-                f"#ifdef HL_ENABLE_SCRIPTING\n"
-                f"extern \"C\" int HL_Script_TrySpawnEntity(const char *mapClassname, struct entvars_s *pev);\n"
-                f"extern \"C\" UTIL_DLLEXPORT void {map_name}(entvars_t *pev);\n"
-                f"void {map_name}(entvars_t *pev) {{\n"
-                f"    if (HL_Script_TrySpawnEntity(\"{map_name}\", pev)) return;\n"
-                f"    GetClassPtr(({cname} *)pev);\n"
-                f"}}\n"
-                f"#else\n"
-                f"LINK_ENTITY_TO_CLASS({map_name}, {cname});\n"
-                f"#endif\n"
-                f"#line {f_line} \"{rel_source}\""
-            ).encode("utf-8")
-            edits.append((fs, fe, replacement))
-
     # Apply edits strictly right-to-left without overlapping offsets.
     edits.sort(key=lambda e: (e[0], e[1]), reverse=True)
     buf = bytearray(norm_bytes)
@@ -152,7 +127,6 @@ static {ret_raw} __hl_as_tramp_{hm.hook_id}(
             "#endif\n"
             "#ifdef HL_ENABLE_SCRIPTING\n"
             "extern \"C\" int HL_Script_IsHookActive(int hookId);\n"
-            "extern \"C\" int HL_Script_TrySpawnEntity(const char *mapClassname, struct entvars_s *pev);\n"
             "#endif\n"
         )
         # Re-build cleanly with extra_decls before footer blocks.

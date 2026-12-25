@@ -15,6 +15,7 @@
 #include "scripting/hl1/ScriptAiBindings.h"
 #include "scripting/hl1/ScriptRuntime.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
+#include "scripting/hl1/ScriptSkillData.h"
 
 namespace {
 
@@ -236,6 +237,14 @@ public:
     }
     bool SquadOccupySlot(int, int) noexcept override {
         return true;
+    }
+    ScriptSkillData skillData{};
+    ScriptSkillData* GetSkillDataPtr() noexcept override {
+        skillData.hgruntHealth = 50.0f;
+        skillData.hgruntDmgKick = 10.0f;
+        skillData.hgruntShotgunPellets = 5.0f;
+        skillData.hgruntGrenadeSpeed = 800.0f;
+        return &skillData;
     }
     float GetSkillFloat(const std::string& n) const noexcept override {
         if (n == "hgruntHealth")

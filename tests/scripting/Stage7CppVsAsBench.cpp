@@ -16,6 +16,7 @@
 #include "scripting/hl1/ScriptAiBindings.h"
 #include "scripting/hl1/ScriptRuntime.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
+#include "scripting/hl1/ScriptSkillData.h"
 
 namespace {
 
@@ -420,6 +421,16 @@ public:
         tr.vecEndPos = end;
         return tr;
     }
+    ScriptSkillData skillData{};
+    ScriptSkillData* GetSkillDataPtr() noexcept override {
+        skillData.plrDmgCrowbar = 10.0f;
+        skillData.hgruntHealth = 50.0f;
+        skillData.hgruntDmgKick = 10.0f;
+        skillData.hgruntShotgunPellets = 5.0f;
+        skillData.hgruntGrenadeSpeed = 800.0f;
+        skillData.healthkitCapacity = 15.0f;
+        return &skillData;
+    }
     float GetSkillFloat(const std::string& n) const noexcept override {
         if (n == "plrDmgCrowbar")
             return 10.0f;
@@ -805,7 +816,7 @@ int RunEntityTicks(const EHANDLE &in entH, int count) {
         Vector delta = target - orig;
         float dist = delta.Length();
         if (dist > 16.0f && hp > 0.0f) {
-            Engine::TraceLine(orig, target, DONT_IGNORE_MONSTERS, entH, tr);
+            UTIL_TraceLine(orig, target, DONT_IGNORE_MONSTERS, entH, tr);
             if (tr.flFraction >= 0.5f) {
                 ++hits;
             }

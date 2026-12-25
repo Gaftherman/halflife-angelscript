@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -8,7 +9,16 @@
 #include "scripting/core/ScriptJitManager.h"
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/hl1/ScriptBindings.h"
+#include "scripting/hl1/ScriptEntVars.h"
 #include "scripting/hl1/ScriptRuntime.h"
+
+namespace hl_aot_layout {
+typedef unsigned char byte;
+typedef float vec3_t[3];
+typedef unsigned int string_t;
+struct edict_t;
+#include "progdefs.h"
+} // namespace hl_aot_layout
 
 namespace {
 
@@ -92,6 +102,31 @@ public:
     }
     int GetJitMode() const noexcept override {
         return m_jitMode;
+    }
+    const hl::scripting::EntVarsLayoutDesc* GetEntVarsLayoutDesc() const noexcept override {
+        static const hl::scripting::EntVarsLayoutDesc kDesc = []() {
+            hl::scripting::EntVarsLayoutDesc d;
+            hl::scripting::ScriptEntVars::FillIntrinsicLayout(d);
+            using EV = hl_aot_layout::entvars_t;
+            d.fieldHealth = offsetof(EV, health);
+            d.fieldMaxHealth = offsetof(EV, max_health);
+            d.fieldYawSpeed = offsetof(EV, yaw_speed);
+            d.fieldNextThink = offsetof(EV, nextthink);
+            d.fieldDeadFlag = offsetof(EV, deadflag);
+            d.fieldFlags = offsetof(EV, flags);
+            d.fieldBody = offsetof(EV, body);
+            d.fieldEffects = offsetof(EV, effects);
+            d.fieldWeapons = offsetof(EV, weapons);
+            d.fieldSpawnFlags = offsetof(EV, spawnflags);
+            d.fieldOrigin = offsetof(EV, origin);
+            d.fieldAngles = offsetof(EV, angles);
+            d.fieldVAngle = offsetof(EV, v_angle);
+            d.fieldVelocity = offsetof(EV, velocity);
+            d.fieldPunchAngle = offsetof(EV, punchangle);
+            d.valid = true;
+            return d;
+        }();
+        return &kDesc;
     }
 
 private:

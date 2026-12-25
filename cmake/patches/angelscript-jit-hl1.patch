@@ -1,8 +1,16 @@
 diff --git a/include/angelsea/config.hpp b/include/angelsea/config.hpp
-index d33b785..3db1646 100644
+index d33b785..3263bb9 100644
 --- a/include/angelsea/config.hpp
 +++ b/include/angelsea/config.hpp
-@@ -23,15 +23,17 @@ enum class AbiMask {
+@@ -4,6 +4,7 @@
+ 
+ #include <angelscript.h>
+ 
++#include <cstdint>
+ #include <cstdio>
+ #include <string>
+ #include <vector>
+@@ -23,15 +24,17 @@ enum class AbiMask {
  	MACOS_AARCH64        = 1 << 6,
  	/// 32-bit Windows with MSVC: `thiscall` passes `this` in ECX, reached from C through `__fastcall` and a dummy EDX.
  	WINDOWS_MSVC_X86     = 1 << 7,
@@ -25,7 +33,7 @@ index d33b785..3db1646 100644
  	};
  
  	/// Logging configuration for different severities.
-@@ -87,7 +89,7 @@ struct JitConfig {
+@@ -87,7 +90,7 @@ struct JitConfig {
  		/// `blacklist_instructions` may prevent some instructions from ever
  		/// being reached.
  		/// Might not be valid for all handlers.
@@ -34,7 +42,7 @@ index d33b785..3db1646 100644
  	};
  #ifndef ASEA_NO_DEBUG
  	Debug debug;
-@@ -102,7 +104,7 @@ struct JitConfig {
+@@ -102,7 +105,7 @@ struct JitConfig {
  	       .mir_debug_level               = -1,
  	       .mir_diagnostic_file           = nullptr,
  	       .trace_functions               = false,
@@ -43,7 +51,7 @@ index d33b785..3db1646 100644
  #endif
  
  	struct CompileTriggers {
-@@ -147,6 +149,10 @@ struct JitConfig {
+@@ -147,6 +150,10 @@ struct JitConfig {
  	/// check for suspend.
  	bool hack_ignore_suspend = true;
  
@@ -54,7 +62,7 @@ index d33b785..3db1646 100644
  	/// Ignore C++ exceptions thrown by application functions during direct system calls from JIT functions. If this
  	/// hack is disabled, scripts won't be able to perform native calls and will become significantly slower.
  	bool hack_ignore_exceptions = true;
-@@ -234,6 +240,8 @@ struct JitConfig {
+@@ -234,6 +241,8 @@ struct JitConfig {
  		AbiMask abi = AbiMask::WINDOWS_MSVC_X86_64;
  #elif defined(_WIN32) && defined(_MSC_VER) && defined(_M_IX86)
  		AbiMask abi = AbiMask::WINDOWS_MSVC_X86;
@@ -63,6 +71,44 @@ index d33b785..3db1646 100644
  #elif defined(__APPLE__) && defined(__x86_64__)
  		AbiMask abi = AbiMask::MACOS_X86_64;
  #elif defined(__linux__) && defined(__GNUC__) && defined(__aarch64__)
+@@ -263,6 +272,37 @@ struct JitConfig {
+ 	};
+ 	/// Opt in only when the registered index method returns the element address without side effects for valid indices.
+ 	ArrayAccess array_access = {};
++
++	struct Vec3Intrinsic {
++		bool        enabled   = false;
++		std::string type_name = "Vector";
++	};
++	Vec3Intrinsic vec3_intrinsic = {};
++
++	struct MathIntrinsic {
++		bool enabled = false;
++	};
++	MathIntrinsic math_intrinsic = {};
++
++	struct EntVarsIntrinsic {
++		enum class FieldKind : std::uint8_t { FloatGet, FloatSet, IntGet, IntSet, VecGet, VecSet };
++		struct FieldEntry {
++			std::string method_name;
++			FieldKind   kind       = FieldKind::FloatGet;
++			std::size_t raw_offset = 0;
++		};
++		std::string             type_name              = "entvars_t";
++		bool                    unchecked              = false;
++		std::size_t             raw_ptr_offset         = 0;
++		std::size_t             live_epoch_ptr_offset  = 0;
++		std::size_t             cached_epoch_offset    = 0;
++		std::size_t             live_free_ptr_offset   = 0;
++		std::size_t             live_serial_ptr_offset = 0;
++		std::size_t             cached_serial_offset   = 0;
++		std::size_t             is_loading_ptr_offset  = 0;
++		std::vector<FieldEntry> fields;
++	};
++	EntVarsIntrinsic entvars_intrinsic = {};
+ };
+ 
+ } // namespace angelsea
 diff --git a/include/angelsea/detail/bytecode2c.hpp b/include/angelsea/detail/bytecode2c.hpp
 index e2052f3..b8765a5 100644
 --- a/include/angelsea/detail/bytecode2c.hpp
@@ -232,7 +278,7 @@ index 66aeedb..c434c58 100644
  
  int   asea_alloc_list(void* slot, asDWORD size);
 diff --git a/include/angelsea/detail/runtimeheader.hpp b/include/angelsea/detail/runtimeheader.hpp
-index 63db496..36f48bc 100644
+index 63db496..60c2530 100644
 --- a/include/angelsea/detail/runtimeheader.hpp
 +++ b/include/angelsea/detail/runtimeheader.hpp
 @@ -171,6 +171,9 @@ static asea_i2f64 asea_i2f64_inst;
@@ -245,12 +291,128 @@ index 63db496..36f48bc 100644
  int asea_prepare_script_stack(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  int asea_prepare_script_stack_and_vars(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  void asea_debug_message(asSVMRegisters* vm_registers, const char* text);
+@@ -180,6 +183,11 @@ float fmodf(float a, float b);
+ double fmod(double a, double b);
+ float powf(float a, float b);
+ double pow(double a, double b);
++float sqrtf(float a);
++float sinf(float a);
++float cosf(float a);
++float fabsf(float a);
++float atan2f(float a, float b);
+ int asea_powi(int base, int exponent, int* overflow);
+ asDWORD asea_powu(asDWORD base, asDWORD exponent, int* overflow);
+ asINT64 asea_powi64(asINT64 base, asINT64 exponent, int* overflow);
 diff --git a/src/angelsea/detail/bytecode2c.cpp b/src/angelsea/detail/bytecode2c.cpp
-index f4720b6..2b344bf 100644
+index f4720b6..9445efa 100644
 --- a/src/angelsea/detail/bytecode2c.cpp
 +++ b/src/angelsea/detail/bytecode2c.cpp
-@@ -43,7 +43,7 @@ constexpr std::size_t MAX_DIRECT_SCRIPT_CALL_DEPTH = 256;
+@@ -41,9 +41,111 @@ namespace angelsea::detail {
+ // JitConfig::experimental_direct_continue). A native frame of generated code is a few hundred bytes at most.
+ constexpr std::size_t MAX_DIRECT_SCRIPT_CALL_DEPTH = 256;
  
++namespace {
++
++enum class CustomIntrinsicKind : std::uint8_t {
++	None = 0,
++	VecAdd,
++	VecSub,
++	VecMul,
++	VecNeg,
++	VecEquals,
++	VecLength,
++	VecLength2D,
++	VecDot,
++	VecNormalize,
++	MathSqrtf,
++	MathSinf,
++	MathCosf,
++	MathFabsf,
++	MathAtan2f,
++	EntVarsField,
++};
++
++struct CustomIntrinsicMatch {
++	CustomIntrinsicKind kind         = CustomIntrinsicKind::None;
++	std::size_t         entvars_idx  = 0;
++};
++
++CustomIntrinsicMatch match_custom_intrinsic(const JitConfig& config, const asCScriptEngine& engine, InsRef ins) {
++	if (!(config.hack_ignore_suspend || config.backedge_suspend_poll)
++	    || (ins.opcode() != asBC_CALLSYS && ins.opcode() != asBC_Thiscall1)) {
++		return {};
++	}
++#ifndef ASEA_NO_DEBUG
++	const auto& blacklist = config.debug.blacklist_instructions;
++	if (std::find(blacklist.begin(), blacklist.end(), ins.opcode()) != blacklist.end()) {
++		return {};
++	}
++#endif
++	const auto* fn = engine.GetScriptFunction(ins.int0());
++	if (fn == nullptr || fn->funcType != asFUNC_SYSTEM || fn->sysFuncIntf == nullptr) {
++		return {};
++	}
++#if ANGELSCRIPT_VERSION >= 23800
++	if (fn->IsVariadic()) {
++		return {};
++	}
++#endif
++	const auto& sys = *fn->sysFuncIntf;
++	if (sys.baseOffset != 0 || sys.auxiliary != nullptr || sys.cleanArgs.GetLength() != 0 || sys.returnAutoHandle) {
++		return {};
++	}
++
++	if (config.vec3_intrinsic.enabled) {
++		if (fn->objectType != nullptr && sys.callConv == ICC_CDECL_OBJFIRST
++		    && fn->objectType->GetName() == config.vec3_intrinsic.type_name
++		    && fn->objectType->GetSize() == 12) {
++			const std::string_view name = fn->GetName();
++			if (name == "opAdd" && fn->GetParamCount() == 1) { return {CustomIntrinsicKind::VecAdd, 0}; }
++			if (name == "opSub" && fn->GetParamCount() == 1) { return {CustomIntrinsicKind::VecSub, 0}; }
++			if ((name == "opMul" || name == "opMul_r") && fn->GetParamCount() == 1) {
++				return {CustomIntrinsicKind::VecMul, 0};
++			}
++			if (name == "opNeg" && fn->GetParamCount() == 0) { return {CustomIntrinsicKind::VecNeg, 0}; }
++			if (name == "opEquals" && fn->GetParamCount() == 1) { return {CustomIntrinsicKind::VecEquals, 0}; }
++			if (name == "Length" && fn->GetParamCount() == 0) { return {CustomIntrinsicKind::VecLength, 0}; }
++			if (name == "Length2D" && fn->GetParamCount() == 0) { return {CustomIntrinsicKind::VecLength2D, 0}; }
++			if (name == "DotProduct" && fn->GetParamCount() == 1) { return {CustomIntrinsicKind::VecDot, 0}; }
++			if (name == "Normalize" && fn->GetParamCount() == 0) { return {CustomIntrinsicKind::VecNormalize, 0}; }
++		} else if (fn->objectType == nullptr && sys.callConv == ICC_CDECL && fn->GetParamCount() == 2
++		           && std::string_view(fn->GetName()) == "DotProduct"
++		           && std::string_view(fn->GetNamespace()).empty()) {
++			return {CustomIntrinsicKind::VecDot, 0};
++		}
++	}
++
++	if (config.math_intrinsic.enabled && fn->objectType == nullptr && sys.callConv == ICC_CDECL
++	    && std::string_view(fn->GetNamespace()).empty()) {
++		const std::string_view name = fn->GetName();
++		if (fn->GetParamCount() == 1 && fn->GetReturnTypeId() == asTYPEID_FLOAT) {
++			if (name == "sqrtf") { return {CustomIntrinsicKind::MathSqrtf, 0}; }
++			if (name == "sinf") { return {CustomIntrinsicKind::MathSinf, 0}; }
++			if (name == "cosf") { return {CustomIntrinsicKind::MathCosf, 0}; }
++			if (name == "fabsf") { return {CustomIntrinsicKind::MathFabsf, 0}; }
++		} else if (fn->GetParamCount() == 2 && fn->GetReturnTypeId() == asTYPEID_FLOAT && name == "atan2f") {
++			return {CustomIntrinsicKind::MathAtan2f, 0};
++		}
++	}
++
++	if (!config.entvars_intrinsic.fields.empty() && fn->objectType != nullptr && sys.callConv == ICC_CDECL_OBJFIRST
++	    && fn->objectType->GetName() == config.entvars_intrinsic.type_name) {
++		const std::string_view name = fn->GetName();
++		for (std::size_t i = 0; i < config.entvars_intrinsic.fields.size(); ++i) {
++			if (config.entvars_intrinsic.fields[i].method_name == name) {
++				return {CustomIntrinsicKind::EntVarsField, i};
++			}
++		}
++	}
++
++	return {};
++}
++
++} // namespace
++
  int array_index_element_size(const JitConfig& config, const asCScriptEngine& engine, InsRef ins) {
  	const auto& access = config.array_access;
 -	if (!config.hack_ignore_suspend || access.template_name.empty()
@@ -258,7 +420,7 @@ index f4720b6..2b344bf 100644
  	    || (ins.opcode() != asBC_CALLSYS && ins.opcode() != asBC_Thiscall1)) {
  		return 0;
  	}
-@@ -199,7 +199,9 @@ std::string BytecodeToC::translate_function(
+@@ -199,7 +301,9 @@ std::string BytecodeToC::translate_function(
  	    "\tasea_var* sp = regs->sp;\n"
  	    "\tasea_var *const fp = regs->fp;\n"
  	    "\tasQWORD value_reg = regs->value;\n"
@@ -269,7 +431,7 @@ index f4720b6..2b344bf 100644
  	    fmt::arg("BASE_PC", m_module_state.fn_bytecode_ptr)
  	);
  
-@@ -223,7 +225,7 @@ std::string BytecodeToC::translate_function(
+@@ -223,7 +327,7 @@ std::string BytecodeToC::translate_function(
  	discover_branch_targets(state);
  	discover_function_calls(state);
  	// Strict system calls hand their original arguments directly to the VM.
@@ -278,7 +440,7 @@ index f4720b6..2b344bf 100644
  		discover_function_call_pushes(state);
  	}
  	discover_peephole(state);
-@@ -261,6 +263,18 @@ std::string BytecodeToC::translate_function(
+@@ -261,6 +365,18 @@ std::string BytecodeToC::translate_function(
  		);
  	}
  
@@ -297,7 +459,7 @@ index f4720b6..2b344bf 100644
  	emit_reload_all(state);
  	emit_entry_dispatch(state);
  
-@@ -300,11 +314,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -300,11 +416,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  
  		if (ins.opcode() == asBC_JitEntry) {
  			if (it == bytecode.begin() || !is_trace_supported) {
@@ -311,7 +473,7 @@ index f4720b6..2b344bf 100644
  			}
  
  			is_trace_supported = true;
-@@ -325,7 +339,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -325,7 +441,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  		case asBC_SUSPEND: // TODO: falls back as of writing, remove when fixed
  		case asBC_CALLSYS:
  		case asBC_Thiscall1:
@@ -320,7 +482,19 @@ index f4720b6..2b344bf 100644
  			break;
  
  			// assume script calls can always fallback
-@@ -1149,20 +1163,11 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -408,8 +524,9 @@ void BytecodeToC::discover_function_call_pushes(FnState& state) {
+ 		    || state.branch_targets.contains(ins.offset)) {
+ 			current_pushes.clear();
+ 		} else if (auto call = bcins::try_as<bcins::CallSystemDirect>(ins); call.has_value()) {
+-			// Inline indexing can replay the call in the VM with the original arguments still on the stack.
+-			if (array_index_element_size(*m_config, *m_script_engine, ins) != 0) {
++			// Inline indexing and custom intrinsics read arguments directly from sp.
++			if (array_index_element_size(*m_config, *m_script_engine, ins) != 0
++			    || match_custom_intrinsic(*m_config, *m_script_engine, ins).kind != CustomIntrinsicKind::None) {
+ 				current_pushes.clear();
+ 				continue;
+ 			}
+@@ -1149,20 +1266,11 @@ void BytecodeToC::translate_instruction(FnState& state) {
  	    [&](virtins::FusedCompareJump& fused) {
  		    make_local_from_operand(state, "lhs", fused.compare.lhs);
  		    make_local_from_operand(state, "rhs", fused.compare.rhs);
@@ -346,7 +520,7 @@ index f4720b6..2b344bf 100644
  	    },
  	    [&](virtins::Nop&) {
  		    if (m_config->c.human_readable) {
-@@ -1192,7 +1197,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1192,7 +1300,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
  	case asBC_STR:      emit_vm_fallback(state, "deprecated instruction"); break;
  
  	case asBC_SUSPEND:  {
@@ -355,7 +529,7 @@ index f4720b6..2b344bf 100644
  			break;
  		}
  		emit_vm_fallback(state, "SUSPEND is not implemented yet");
-@@ -1839,7 +1844,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1839,7 +1947,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
  
  	case asBC_Thiscall1:
  	case asBC_CALLSYS:   {
@@ -364,7 +538,263 @@ index f4720b6..2b344bf 100644
  			// Let the VM handle the suspension check at the end of the call instruction.
  			emit_vm_fallback(state, "system call with strict suspension");
  			break;
-@@ -1889,7 +1894,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1848,6 +1956,255 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 			emit_array_index(state, element_size);
+ 			break;
+ 		}
++		if (const auto intr = match_custom_intrinsic(*m_config, *m_script_engine, ins);
++		    intr.kind != CustomIntrinsicKind::None) {
++			const auto& ev_cfg = m_config->entvars_intrinsic;
++			const auto  retry  = jump_to_error_handler_code(state, ErrorHandler::VM_FALLBACK);
++			switch (intr.kind) {
++			case CustomIntrinsicKind::VecAdd:
++			case CustomIntrinsicKind::VecSub: {
++				const char op = intr.kind == CustomIntrinsicKind::VecAdd ? '+' : '-';
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va, *_vr, *_vb; float _ax, _ay, _az, _bx, _by, _bz, _rx, _ry, _rz;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vr, (char*)sp + sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vb, (char*)sp + 2 * sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\tmemcpy(&_bx, _vb, 4); memcpy(&_by, _vb + 4, 4); memcpy(&_bz, _vb + 8, 4);\n"
++				    "\t\t_rx = _ax {OP} _bx; _ry = _ay {OP} _by; _rz = _az {OP} _bz;\n"
++				    "\t\tmemcpy(_vr, &_rx, 4); memcpy(_vr + 4, &_ry, 4); memcpy(_vr + 8, &_rz, 4);\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 3 * sizeof(asPWORD));\n"
++				    "\t\t}}\n",
++				    fmt::arg("OP", op)
++				);
++				break;
++			}
++			case CustomIntrinsicKind::VecMul:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va, *_vr; float _ax, _ay, _az, _s, _rx, _ry, _rz;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vr, (char*)sp + sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_s, (char*)sp + 2 * sizeof(asPWORD), 4);\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\t_rx = _ax * _s; _ry = _ay * _s; _rz = _az * _s;\n"
++				    "\t\tmemcpy(_vr, &_rx, 4); memcpy(_vr + 4, &_ry, 4); memcpy(_vr + 8, &_rz, 4);\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD) + sizeof(asDWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::VecNeg:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va, *_vr; float _ax, _ay, _az;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vr, (char*)sp + sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\t_ax = -_ax; _ay = -_ay; _az = -_az;\n"
++				    "\t\tmemcpy(_vr, &_ax, 4); memcpy(_vr + 4, &_ay, 4); memcpy(_vr + 8, &_az, 4);\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::VecNormalize:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va, *_vr; float _ax, _ay, _az, _len, _inv, _rx, _ry, _rz;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vr, (char*)sp + sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\t_len = sqrtf(_ax * _ax + _ay * _ay + _az * _az);\n"
++				    "\t\tif (_len > 0.0f) {{ _inv = 1.0f / _len; _rx = _ax * _inv; _ry = _ay * _inv; _rz = _az * _inv; }}\n"
++				    "\t\telse {{ _rx = 0.0f; _ry = 0.0f; _rz = 0.0f; }}\n"
++				    "\t\tmemcpy(_vr, &_rx, 4); memcpy(_vr + 4, &_ry, 4); memcpy(_vr + 8, &_rz, 4);\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::VecEquals:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va, *_vb; float _ax, _ay, _az, _bx, _by, _bz;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vb, (char*)sp + sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\tmemcpy(&_bx, _vb, 4); memcpy(&_by, _vb + 4, 4); memcpy(&_bz, _vb + 8, 4);\n"
++				    "\t\tvalue_reg = (asQWORD)((_ax == _bx && _ay == _by && _az == _bz) ? 1 : 0);\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::VecDot:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va, *_vb; float _ax, _ay, _az, _bx, _by, _bz, _res; asDWORD _bits;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_vb, (char*)sp + sizeof(asPWORD), sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\tmemcpy(&_bx, _vb, 4); memcpy(&_by, _vb + 4, 4); memcpy(&_bz, _vb + 8, 4);\n"
++				    "\t\t_res = _ax * _bx + _ay * _by + _az * _bz;\n"
++				    "\t\tmemcpy(&_bits, &_res, 4); value_reg = (asQWORD)_bits;\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::VecLength:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va; float _ax, _ay, _az, _res; asDWORD _bits;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++				    "\t\t_res = sqrtf(_ax * _ax + _ay * _ay + _az * _az);\n"
++				    "\t\tmemcpy(&_bits, &_res, 4); value_reg = (asQWORD)_bits;\n"
++				    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::VecLength2D:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_va; float _ax, _ay, _res; asDWORD _bits;\n"
++				    "\t\tmemcpy(&_va, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4);\n"
++				    "\t\t_res = sqrtf(_ax * _ax + _ay * _ay);\n"
++				    "\t\tmemcpy(&_bits, &_res, 4); value_reg = (asQWORD)_bits;\n"
++				    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::MathFabsf:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tasDWORD _bits;\n"
++				    "\t\tmemcpy(&_bits, (char*)sp, 4);\n"
++				    "\t\t_bits &= 0x7FFFFFFFu;\n"
++				    "\t\tvalue_reg = (asQWORD)_bits;\n"
++				    "\t\tsp = (asea_var*)((char*)sp + sizeof(asDWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::MathSqrtf:
++			case CustomIntrinsicKind::MathSinf:
++			case CustomIntrinsicKind::MathCosf: {
++				const char* mfn = intr.kind == CustomIntrinsicKind::MathSqrtf ? "sqrtf"
++				                : intr.kind == CustomIntrinsicKind::MathSinf  ? "sinf"
++				                                                              : "cosf";
++				emit(
++				    "\t\t{{\n"
++				    "\t\tfloat _mx, _mr; asDWORD _bits;\n"
++				    "\t\tmemcpy(&_mx, (char*)sp, 4);\n"
++				    "\t\t_mr = {MFN}(_mx);\n"
++				    "\t\tmemcpy(&_bits, &_mr, 4); value_reg = (asQWORD)_bits;\n"
++				    "\t\tsp = (asea_var*)((char*)sp + sizeof(asDWORD));\n"
++				    "\t\t}}\n",
++				    fmt::arg("MFN", mfn)
++				);
++				break;
++			}
++			case CustomIntrinsicKind::MathAtan2f:
++				emit(
++				    "\t\t{{\n"
++				    "\t\tfloat _my, _mx, _mr; asDWORD _bits;\n"
++				    "\t\tmemcpy(&_my, (char*)sp, 4); memcpy(&_mx, (char*)sp + sizeof(asDWORD), 4);\n"
++				    "\t\t_mr = atan2f(_my, _mx);\n"
++				    "\t\tmemcpy(&_bits, &_mr, 4); value_reg = (asQWORD)_bits;\n"
++				    "\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asDWORD));\n"
++				    "\t\t}}\n"
++				);
++				break;
++			case CustomIntrinsicKind::EntVarsField: {
++				const auto& field = ev_cfg.fields[intr.entvars_idx];
++				const bool  is_setter
++				    = field.kind == JitConfig::EntVarsIntrinsic::FieldKind::FloatSet
++				   || field.kind == JitConfig::EntVarsIntrinsic::FieldKind::IntSet
++				   || field.kind == JitConfig::EntVarsIntrinsic::FieldKind::VecSet;
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_ev_self, *_ev_raw;\n"
++				    "\t\tmemcpy(&_ev_self, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tif (_ev_self == 0) {{ regs->value = value_reg; {RETRY} }}\n"
++				    "\t\tmemcpy(&_ev_raw, _ev_self + (asPWORD){RAW_OFF}, sizeof(asPWORD));\n"
++				    "\t\tif (_ev_raw == 0) {{ regs->value = value_reg; {RETRY} }}\n",
++				    fmt::arg("RAW_OFF", ev_cfg.raw_ptr_offset),
++				    fmt::arg("RETRY", retry)
++				);
++				if (!ev_cfg.unchecked) {
++					emit(
++					    "\t\tconst asQWORD *_ep; asQWORD _ce; const int *_fp, *_sp; int _cs; int _ev_bad = 0;\n"
++					    "\t\tmemcpy(&_ep, _ev_self + (asPWORD){EP_OFF}, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(&_ce, _ev_self + (asPWORD){CE_OFF}, sizeof(asQWORD));\n"
++					    "\t\tmemcpy(&_fp, _ev_self + (asPWORD){FP_OFF}, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(&_sp, _ev_self + (asPWORD){SP_OFF}, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(&_cs, _ev_self + (asPWORD){CS_OFF}, sizeof(int));\n"
++					    "\t\tif (*_ep != _ce || *_fp != 0 || *_sp != _cs) {{ _ev_bad = 1; }}\n",
++					    fmt::arg("EP_OFF", ev_cfg.live_epoch_ptr_offset),
++					    fmt::arg("CE_OFF", ev_cfg.cached_epoch_offset),
++					    fmt::arg("FP_OFF", ev_cfg.live_free_ptr_offset),
++					    fmt::arg("SP_OFF", ev_cfg.live_serial_ptr_offset),
++					    fmt::arg("CS_OFF", ev_cfg.cached_serial_offset)
++					);
++					if (is_setter) {
++						emit(
++						    "\t\tconst asBYTE *_ld; memcpy(&_ld, _ev_self + (asPWORD){LD_OFF}, sizeof(asPWORD));\n"
++						    "\t\tif (*_ld != 0) {{ _ev_bad = 1; }}\n",
++						    fmt::arg("LD_OFF", ev_cfg.is_loading_ptr_offset)
++						);
++					}
++					emit("\t\tif (!_ev_bad) {{\n");
++				}
++				switch (field.kind) {
++				case JitConfig::EntVarsIntrinsic::FieldKind::FloatGet:
++				case JitConfig::EntVarsIntrinsic::FieldKind::IntGet:
++					emit(
++					    "\t\tasDWORD _ev_v; memcpy(&_ev_v, _ev_raw + (asPWORD){OFF}, 4); value_reg = (asQWORD)_ev_v;\n",
++					    fmt::arg("OFF", field.raw_offset)
++					);
++					if (!ev_cfg.unchecked) { emit("\t\t}} else {{ value_reg = 0; }}\n"); }
++					emit("\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n");
++					break;
++				case JitConfig::EntVarsIntrinsic::FieldKind::FloatSet:
++				case JitConfig::EntVarsIntrinsic::FieldKind::IntSet:
++					emit(
++					    "\t\tasDWORD _ev_v; memcpy(&_ev_v, (char*)sp + sizeof(asPWORD), 4); "
++					    "memcpy(_ev_raw + (asPWORD){OFF}, &_ev_v, 4);\n",
++					    fmt::arg("OFF", field.raw_offset)
++					);
++					if (!ev_cfg.unchecked) { emit("\t\t}}\n"); }
++					emit("\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD) + sizeof(asDWORD));\n");
++					break;
++				case JitConfig::EntVarsIntrinsic::FieldKind::VecGet:
++					emit(
++					    "\t\tvoid *_ev_ret; memcpy(&_ev_ret, (char*)sp + sizeof(asPWORD), sizeof(asPWORD)); "
++					    "memcpy(_ev_ret, _ev_raw + (asPWORD){OFF}, 12);\n",
++					    fmt::arg("OFF", field.raw_offset)
++					);
++					if (!ev_cfg.unchecked) {
++						emit(
++						    "\t\t}} else {{ void *_ev_ret; asDWORD _z[3]; _z[0] = 0; _z[1] = 0; _z[2] = 0; "
++						    "memcpy(&_ev_ret, (char*)sp + sizeof(asPWORD), sizeof(asPWORD)); "
++						    "memcpy(_ev_ret, _z, 12); }}\n"
++						);
++					}
++					emit("\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n");
++					break;
++				case JitConfig::EntVarsIntrinsic::FieldKind::VecSet:
++					emit(
++					    "\t\tconst void *_ev_src; memcpy(&_ev_src, (char*)sp + sizeof(asPWORD), sizeof(asPWORD)); "
++					    "memcpy(_ev_raw + (asPWORD){OFF}, _ev_src, 12);\n",
++					    fmt::arg("OFF", field.raw_offset)
++					);
++					if (!ev_cfg.unchecked) { emit("\t\t}}\n"); }
++					emit("\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n");
++					break;
++				}
++				emit("\t\t}}\n");
++				break;
++			}
++			default: break;
++			}
++			break;
++		}
+ 		emit_system_call(
+ 		    state,
+ 		    SystemCall{.fn_idx = ins.int0(), .object_pointer_override = {}, .is_internal_call = false}
+@@ -1889,7 +2246,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
  		break;
  	}
  
@@ -391,7 +821,7 @@ index f4720b6..2b344bf 100644
  
  	case asBC_JMPP: {
  		emit("\t\tswitch({}) {{\n", frame_var(ins.sword0(), s32));
-@@ -2460,7 +2483,7 @@ static std::string clear_dynamic_heap_objects() {
+@@ -2460,7 +2835,7 @@ static std::string clear_dynamic_heap_objects() {
  #endif
  
  void BytecodeToC::emit_direct_script_call_ins(FnState& state, std::variant<ScriptCallByIdx, ScriptCallByExpr> call) {
@@ -400,7 +830,7 @@ index f4720b6..2b344bf 100644
  
  	std::string        fn_expr;
  	asCScriptFunction* known_fn = nullptr; // actual fn, null if unknown
-@@ -2815,6 +2838,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
+@@ -2815,6 +3190,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
  	emit_for_abi(AbiMask::WINDOWS_MINGW_X86_64);
  	emit("#elif defined(_WIN32) && defined(_MSC_VER) && defined(_M_IX86)\n");
  	emit_for_abi(AbiMask::WINDOWS_MSVC_X86);
@@ -409,7 +839,7 @@ index f4720b6..2b344bf 100644
  	emit("#elif defined(__APPLE__) && defined(__x86_64__)\n");
  	emit_for_abi(AbiMask::MACOS_X86_64);
  	emit("#elif defined(__linux__) && (defined(__GNUC__) || defined(__MIRC__)) && defined(__aarch64__)\n");
-@@ -2865,7 +2890,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
+@@ -2865,7 +3242,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_exceptions == false"};
  	}
  
@@ -418,7 +848,7 @@ index f4720b6..2b344bf 100644
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_suspend == false"};
  	}
  
-@@ -3149,8 +3174,15 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call_native(
+@@ -3149,8 +3526,15 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call_native(
  			push_abi_argument(var_types::void_ptr, "ret_ptr");
  		}
  	} else {
@@ -435,7 +865,7 @@ index f4720b6..2b344bf 100644
  		}
  
  		if (is_thiscall_objfirst) {
-@@ -3666,6 +3698,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
+@@ -3666,6 +4050,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
  	} else {
  		emit("\t\tif ({TEST}) {{\n", fmt::arg("TEST", expr));
  	}
@@ -457,7 +887,7 @@ index f4720b6..2b344bf 100644
  	    "\t\t\tgoto bc{BRANCH_TARGET};\n"
  	    "\t\t}}\n",
 diff --git a/src/angelsea/detail/mirjit.cpp b/src/angelsea/detail/mirjit.cpp
-index ffe8c94..e4b35a9 100644
+index ffe8c94..f72c5b0 100644
 --- a/src/angelsea/detail/mirjit.cpp
 +++ b/src/angelsea/detail/mirjit.cpp
 @@ -19,6 +19,7 @@
@@ -478,7 +908,19 @@ index ffe8c94..e4b35a9 100644
  	ASEA_BIND_MIR(asea_call_system_function);
  	ASEA_BIND_MIR(asea_call_object_method);
  	ASEA_BIND_MIR(asea_prepare_script_stack);
-@@ -856,6 +860,9 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+@@ -101,6 +105,11 @@ static void bind_runtime(Mir& mir) {
+ 	ASEA_BIND_MIR(memset);
+ 	MIR_load_external(mir, "fmod", std::bit_cast<void*>(+[](double a, double b) { return fmod(a, b); }));
+ 	MIR_load_external(mir, "fmodf", std::bit_cast<void*>(+[](float a, float b) { return fmodf(a, b); }));
++	MIR_load_external(mir, "sqrtf", std::bit_cast<void*>(+[](float a) { return sqrtf(a); }));
++	MIR_load_external(mir, "sinf", std::bit_cast<void*>(+[](float a) { return sinf(a); }));
++	MIR_load_external(mir, "cosf", std::bit_cast<void*>(+[](float a) { return cosf(a); }));
++	MIR_load_external(mir, "fabsf", std::bit_cast<void*>(+[](float a) { return fabsf(a); }));
++	MIR_load_external(mir, "atan2f", std::bit_cast<void*>(+[](float a, float b) { return atan2f(a, b); }));
+ #undef ASEA_BIND_MIR
+ }
+ #endif // !ASEA_NO_MIR
+@@ -856,6 +865,9 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
  	}
  	const std::unordered_map<std::string, void*> builtins = {
  	    {"asea_call_script_function", std::bit_cast<void*>(&asea_call_script_function)},
@@ -488,7 +930,7 @@ index ffe8c94..e4b35a9 100644
  	    {"asea_call_system_function", std::bit_cast<void*>(&asea_call_system_function)},
  	    {"asea_call_object_method", std::bit_cast<void*>(&asea_call_object_method)},
  	    {"asea_prepare_script_stack", std::bit_cast<void*>(&asea_prepare_script_stack)},
-@@ -993,7 +1000,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
+@@ -993,7 +1005,7 @@ std::size_t MirJit::load_aot(asIScriptModule& module, const char* library_path,
  		std::size_t k = 0;
  		for (InsRef ins : get_bytecode(*install.fn)) {
  			if (ins.opcode() == asBC_JitEntry && k < install.entries.size()) {
@@ -497,7 +939,7 @@ index ffe8c94..e4b35a9 100644
  			}
  		}
  		m_ignore_unregister = install.fn;
-@@ -1110,10 +1117,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1110,10 +1122,10 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  		function_externs.clear();
  		std::vector<std::string> direct_callees;
  		// translation renumbers the JitEntry arguments of the live bytecode: put them back so the function still runs
@@ -510,7 +952,7 @@ index ffe8c94..e4b35a9 100644
  			}
  		}
  		auto c_name = generator.translate_function(module.GetName(), *fn, FnConfig{}, &module, &direct_callees);
-@@ -1125,7 +1132,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1125,7 +1137,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  			}
  		}
  		for (const auto& [slot, value] : jit_entry_args) {
@@ -519,7 +961,7 @@ index ffe8c94..e4b35a9 100644
  		}
  		const auto fingerprint = bytecode_fingerprint(*fn, m_config);
  		functions_manifest += c_name + "\tfunction\t" + fn->GetDeclaration(true, true, true) + '\t'
-@@ -1146,7 +1153,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
+@@ -1146,7 +1158,7 @@ bool MirJit::export_module_c(asIScriptModule& module, std::string& c_source, std
  	}
  
  	std::vector<std::string> table_symbols = {
@@ -528,7 +970,7 @@ index ffe8c94..e4b35a9 100644
  	    "asea_prepare_script_stack", "asea_prepare_script_stack_and_vars", "asea_debug_message", "asea_debug_int",
  	    "asea_set_internal_exception", "asea_clean_args", "asea_cast", "asea_resolve_virtual_function", "asea_alloc",
  	    "asea_alloc_list", "asea_set_list_entry", "asea_list_element", "asea_free_list",
-@@ -1222,10 +1229,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
+@@ -1222,10 +1234,10 @@ void MirJit::submit_batch(std::span<asIScriptFunction* const> functions) {
  	for (auto* fn : functions) {
  		const auto fn_config = m_lazy_functions.at(fn).fn_config.value_or(FnConfig{});
  		auto c_name = m_c_generator.translate_function(batch->pretty_name, *fn, fn_config, nullptr, &direct_callees);
@@ -541,7 +983,7 @@ index ffe8c94..e4b35a9 100644
  			}
  		}
  		batch->functions.push_back({batch.get(), fn, std::move(jit_entry_args), std::move(c_name)});
-@@ -1437,7 +1444,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
+@@ -1437,7 +1449,7 @@ void MirJit::link_function(AsyncMirFunction& fn) {
  		return;
  	}
  	for (auto [ptr, arg] : fn.jit_entry_args) {
@@ -550,7 +992,7 @@ index ffe8c94..e4b35a9 100644
  	}
  
  	m_ignore_unregister             = fn.script_function;
-@@ -1452,7 +1459,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
+@@ -1452,7 +1464,7 @@ void MirJit::setup_jit_callback(asIScriptFunction& function, asJITFunction callb
  	}
  	for (InsRef ins : get_bytecode(function)) {
  		if (ins.opcode() == asBC_JitEntry) {

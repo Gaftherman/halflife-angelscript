@@ -25,7 +25,7 @@ extern int gmsgWeapPickup;
 void DeactivateSatchels( CBasePlayer *pOwner );
 
 // Contact Grenade / Timed grenade / Satchel Charge
-class CGrenade : public CBaseMonster
+class AS_CLASS(expose_all) CGrenade : public CBaseMonster
 {
 public:
 	void Spawn( void );
@@ -364,7 +364,7 @@ public:
 };
 
 
-class CBasePlayerAmmo : public CBaseEntity
+class AS_CLASS(expose_all) CBasePlayerAmmo : public CBaseEntity
 {
 public:
 	virtual void Spawn( void );

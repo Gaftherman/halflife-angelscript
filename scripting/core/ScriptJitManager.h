@@ -13,6 +13,8 @@ class Jit;
 
 namespace hl::scripting {
 
+struct EntVarsLayoutDesc;
+
 enum class JitMode { Off = 0, SafeFast = 1, MaxPerf = 2 };
 
 struct JitOptions {
@@ -23,7 +25,11 @@ struct JitOptions {
     bool arrayAccessFastPath = false;
     bool stackElision = false;
     bool ignoreSuspend = false;
+    bool ignoreContextInspect = false;
     bool backedgeSuspendPoll = false;
+    bool vec3Intrinsic = false;
+    bool mathIntrinsic = false;
+    bool entVarsUnchecked = false;
     bool eager = false;
     bool useBuiltinExpect = true;
     std::size_t hitsBeforeCompile = 1000;
@@ -49,7 +55,8 @@ public:
     static bool HasMirBackend() noexcept;
     static const char* AotExtension() noexcept;
 
-    bool Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError);
+    bool Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError,
+                const EntVarsLayoutDesc* entVarsLayout = nullptr);
     void DetachBeforeEngineShutdown() noexcept;
     void ResetAfterEngineShutdown() noexcept;
 

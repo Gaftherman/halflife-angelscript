@@ -193,6 +193,7 @@ endif()
 
 add_executable(hl_as_aot_compiler "${CMAKE_SOURCE_DIR}/tools/hl_as_aot_compiler.cpp")
 target_compile_features(hl_as_aot_compiler PRIVATE cxx_std_20)
+target_include_directories(hl_as_aot_compiler PRIVATE "${CMAKE_SOURCE_DIR}/engine")
 target_link_libraries(hl_as_aot_compiler PRIVATE hl_script_runtime angelsea)
 target_compile_definitions(hl_as_aot_compiler PRIVATE HL_ENABLE_JIT=1)
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)

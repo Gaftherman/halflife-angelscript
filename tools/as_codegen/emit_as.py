@@ -91,6 +91,14 @@ def emit_angelscript(
                 [
                     "    private EHANDLE m_edict;",
                     "",
+                    "    void __SetEdict(const EHANDLE &in h) {",
+                    "        m_edict = h;",
+                    "    }",
+                    "",
+                    "    EHANDLE opImplConv() const {",
+                    "        return m_edict;",
+                    "    }",
+                    "",
                     "    EHANDLE get_edict() const property {",
                     "        return m_edict;",
                     "    }",
@@ -110,14 +118,25 @@ def emit_angelscript(
                 ]
             )
 
+        if cname == "CBasePlayerItem":
+            base_lines.append("    private CBasePlayer@ m_cachedPlayer;")
+            base_lines.append("")
+
         emitted_methods = set()
+        emitted_props = set()
         for m in base_bindings.get(cname, []):
             mname = m["name"]
             emitted_methods.add(mname)
+            if m.get("property", False):
+                if mname.startswith("get_"):
+                    emitted_props.add(mname[4:])
+                elif mname.startswith("set_"):
+                    emitted_props.add(mname[4:])
             ret = m["return_type"]
             params = ", ".join(m["params"])
             const_q = " const" if m.get("const", False) else ""
-            base_lines.append(f"    {ret} {mname}({params}){const_q} {{")
+            prop_q = " property" if m.get("property", False) else ""
+            base_lines.append(f"    {ret} {mname}({params}){const_q}{prop_q} {{")
             body = m.get("body", "").replace("{base_id}", str(base_id))
             if body:
                 base_lines.append(f"        {body}")
@@ -138,6 +157,8 @@ def emit_angelscript(
                 base_lines.append("")
 
         for f in fields_by_class.get(cname, []):
+            if f.name in emitted_props:
+                continue
             atype = f.mapped.as_type
             fid = str(field_ids[f.field_id])
             get_fn, set_fn = _field_native_expr(f.mapped.cpp_kind, fid)
@@ -148,6 +169,31 @@ def emit_angelscript(
 
         base_lines.append("}")
         base_lines.append("")
+
+    if "CBaseEntity" in scan.classes:
+        helper_defs = [
+            ("shared void SET_MODEL(CBaseEntity@ pEnt, const string &in model)", "SET_MODEL(pEnt !is null ? pEnt.edict : EHANDLE(), model);"),
+            ("shared void UTIL_SetSize(CBaseEntity@ pEnt, const Vector &in mins, const Vector &in maxs)", "UTIL_SetSize(pEnt !is null ? pEnt.edict : EHANDLE(), mins, maxs);"),
+            ("shared void UTIL_SetOrigin(CBaseEntity@ pEnt, const Vector &in origin)", "UTIL_SetOrigin(pEnt !is null ? pEnt.edict : EHANDLE(), origin);"),
+            ("shared void UTIL_Remove(CBaseEntity@ pEnt)", "UTIL_Remove(pEnt !is null ? pEnt.edict : EHANDLE());"),
+            ("shared int DROP_TO_FLOOR(CBaseEntity@ pEnt)", "return DROP_TO_FLOOR(pEnt !is null ? pEnt.edict : EHANDLE());"),
+            ("shared void EMIT_SOUND(CBaseEntity@ pEnt, int channel, const string &in sample, float vol, float attn, int flags = 0, int pitch = 100)", "EMIT_SOUND(pEnt !is null ? pEnt.edict : EHANDLE(), channel, sample, vol, attn, flags, pitch);"),
+            ("shared void EMIT_SOUND_DYN(CBaseEntity@ pEnt, int channel, const string &in sample, float vol, float attn, int flags, int pitch)", "EMIT_SOUND_DYN(pEnt !is null ? pEnt.edict : EHANDLE(), channel, sample, vol, attn, flags, pitch);"),
+            ("shared void STOP_SOUND(CBaseEntity@ pEnt, int channel, const string &in sample)", "STOP_SOUND(pEnt !is null ? pEnt.edict : EHANDLE(), channel, sample);"),
+            ("shared void PLAY_SENTENCE(CBaseEntity@ pEnt, const string &in group, float vol, float attn, int flags = 0, int pitch = 100)", "PLAY_SENTENCE(pEnt !is null ? pEnt.edict : EHANDLE(), group, vol, attn, flags, pitch);"),
+            ("shared void PLAYBACK_EVENT_FULL(int flags, CBaseEntity@ pInvoker, uint eventindex, float delay, const Vector &in origin, const Vector &in angles, float fparam1, float fparam2, int iparam1, int iparam2, int bparam1, int bparam2)", "PLAYBACK_EVENT_FULL(flags, pInvoker !is null ? pInvoker.edict : EHANDLE(), eventindex, delay, origin, angles, fparam1, fparam2, iparam1, iparam2, bparam1, bparam2);"),
+            ("shared void MESSAGE_BEGIN(int msg_dest, int msg_type, const Vector &in origin, CBaseEntity@ pEnt)", "MESSAGE_BEGIN(msg_dest, msg_type, origin, pEnt !is null ? pEnt.edict : EHANDLE());"),
+            ("shared void UTIL_TraceLine(const Vector &in vecStart, const Vector &in vecEnd, int igmon, CBaseEntity@ pIgnore, TraceResult &out ptr)", "UTIL_TraceLine(vecStart, vecEnd, igmon, pIgnore !is null ? pIgnore.edict : EHANDLE(), ptr);"),
+            ("shared void UTIL_TraceHull(const Vector &in vecStart, const Vector &in vecEnd, int igmon, int hullNumber, CBaseEntity@ pIgnore, TraceResult &out ptr)", "UTIL_TraceHull(vecStart, vecEnd, igmon, hullNumber, pIgnore !is null ? pIgnore.edict : EHANDLE(), ptr);"),
+        ]
+        for sig, body in helper_defs:
+            base_lines.append(f"{sig} {{")
+            base_lines.append(f"    {body}")
+            base_lines.append("}")
+            base_lines.append("")
+            extern_sig = sig.replace("shared ", "external shared ", 1)
+            extern_lines.append(f"{extern_sig};")
+        extern_lines.append("")
 
     return "\n".join(base_lines), "\n".join(extern_lines) + "\n"
 

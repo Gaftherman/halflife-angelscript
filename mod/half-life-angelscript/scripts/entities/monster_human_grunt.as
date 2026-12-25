@@ -358,7 +358,7 @@ class ScriptedHGrunt : CSquadMonster {
     }
 
     void JustSpoke() {
-        g_flNextGruntSpeakTime = gpGlobals.time + Engine::RandomFloat(1.5f, 2.5f);
+        g_flNextGruntSpeakTime = gpGlobals.time + RANDOM_FLOAT(1.5f, 2.5f);
     }
 
     void SpeakSentence() {
@@ -366,29 +366,29 @@ class ScriptedHGrunt : CSquadMonster {
             return;
         }
         if (FOkToSpeak()) {
-            Engine::PlaySentence(this.edict, g_gruntSentences[iSentence], HGRUNT_SENTENCE_VOLUME, GRUNT_ATTN, 0, voicePitch);
+            PLAY_SENTENCE(this.edict, g_gruntSentences[iSentence], HGRUNT_SENTENCE_VOLUME, GRUNT_ATTN, 0, voicePitch);
             JustSpoke();
         }
     }
 
     void Precache() {
-        Engine::PrecacheModel("models/hgrunt.mdl");
-        Engine::PrecacheSound("hgrunt/gr_die1.wav");
-        Engine::PrecacheSound("hgrunt/gr_die2.wav");
-        Engine::PrecacheSound("hgrunt/gr_die3.wav");
-        Engine::PrecacheSound("hgrunt/gr_pain1.wav");
-        Engine::PrecacheSound("hgrunt/gr_pain2.wav");
-        Engine::PrecacheSound("hgrunt/gr_pain3.wav");
-        Engine::PrecacheSound("hgrunt/gr_pain4.wav");
-        Engine::PrecacheSound("hgrunt/gr_pain5.wav");
-        Engine::PrecacheSound("hgrunt/gr_mgun1.wav");
-        Engine::PrecacheSound("hgrunt/gr_mgun2.wav");
-        Engine::PrecacheSound("hgrunt/gr_reload1.wav");
-        Engine::PrecacheSound("weapons/glauncher.wav");
-        Engine::PrecacheSound("weapons/sbarrel1.wav");
-        Engine::PrecacheSound("zombie/claw_miss2.wav");
-        iBrassShell = Engine::PrecacheModel("models/shell.mdl");
-        iShotgunShell = Engine::PrecacheModel("models/shotgunshell.mdl");
+        PRECACHE_MODEL("models/hgrunt.mdl");
+        PRECACHE_SOUND("hgrunt/gr_die1.wav");
+        PRECACHE_SOUND("hgrunt/gr_die2.wav");
+        PRECACHE_SOUND("hgrunt/gr_die3.wav");
+        PRECACHE_SOUND("hgrunt/gr_pain1.wav");
+        PRECACHE_SOUND("hgrunt/gr_pain2.wav");
+        PRECACHE_SOUND("hgrunt/gr_pain3.wav");
+        PRECACHE_SOUND("hgrunt/gr_pain4.wav");
+        PRECACHE_SOUND("hgrunt/gr_pain5.wav");
+        PRECACHE_SOUND("hgrunt/gr_mgun1.wav");
+        PRECACHE_SOUND("hgrunt/gr_mgun2.wav");
+        PRECACHE_SOUND("hgrunt/gr_reload1.wav");
+        PRECACHE_SOUND("weapons/glauncher.wav");
+        PRECACHE_SOUND("weapons/sbarrel1.wav");
+        PRECACHE_SOUND("zombie/claw_miss2.wav");
+        iBrassShell = PRECACHE_MODEL("models/shell.mdl");
+        iShotgunShell = PRECACHE_MODEL("models/shotgunshell.mdl");
     }
 
     bool KeyValue(const string &in key, const string &in value) {
@@ -402,11 +402,11 @@ class ScriptedHGrunt : CSquadMonster {
     void Spawn() {
         EnsureGruntSchedules();
         Precache();
-        Engine::SetModel(this.edict, "models/hgrunt.mdl");
-        Engine::SetSize(this.edict, Vector(-16, -16, 0), Vector(16, 16, 72));
+        SET_MODEL(this.edict, "models/hgrunt.mdl");
+        UTIL_SetSize(this.edict, Vector(-16, -16, 0), Vector(16, 16, 72));
         pev.solid = SOLID_SLIDEBOX;
         pev.movetype = MOVETYPE_STEP;
-        pev.health = Engine::GetSkillFloat("hgruntHealth");
+        pev.health = gSkillData.hgruntHealth;
         if (pev.health <= 0.0f) {
             pev.health = 50.0f;
         }
@@ -431,7 +431,7 @@ class ScriptedHGrunt : CSquadMonster {
         cAmmoLoaded = cClipSize;
 
         if (pev.body == -1) {
-            SetBodygroup(HEAD_GROUP, Engine::RandomLong(0, 1));
+            SetBodygroup(HEAD_GROUP, RANDOM_LONG(0, 1));
         }
         if ((weapons & HGRUNT_SHOTGUN) != 0) {
             SetBodygroup(HEAD_GROUP, HEAD_SHOTGUN);
@@ -439,7 +439,7 @@ class ScriptedHGrunt : CSquadMonster {
             SetBodygroup(HEAD_GROUP, HEAD_M203);
         }
 
-        voicePitch = 90 + Engine::RandomLong(0, 20);
+        voicePitch = 90 + RANDOM_LONG(0, 20);
         flNextGrenadeCheck = gpGlobals.time + 1.0f;
         fFirstEncounter = true;
         iSentence = HGRUNT_SENT_NONE;
@@ -509,7 +509,7 @@ class ScriptedHGrunt : CSquadMonster {
     bool CheckRangeAttack1(float flDot, float flDist) {
         if (flDist > 64.0f && flDist <= 2048.0f && flDot >= 0.5f && NoFriendlyFire()) {
             TraceResult tr;
-            Engine::TraceLine(GetGunPosition(), GetEnemyLKP(), DONT_IGNORE_MONSTERS, this.edict, tr);
+            UTIL_TraceLine(GetGunPosition(), GetEnemyLKP(), DONT_IGNORE_MONSTERS, this.edict, tr);
             if (tr.flFraction == 1.0f || tr.pHit.edictIndex == GetEnemy().edictIndex) {
                 return true;
             }
@@ -531,13 +531,13 @@ class ScriptedHGrunt : CSquadMonster {
 
         Vector vecToss;
         if ((weapons & HGRUNT_HANDGRENADE) != 0) {
-            vecToss = Engine::VecCheckToss(this.edict, GetGunPosition(), GetEnemyLKP(), 0.5f);
+            vecToss = UTIL_VecCheckToss(this.edict, GetGunPosition(), GetEnemyLKP(), 0.5f);
         } else {
-            float speed = Engine::GetSkillFloat("hgruntGrenadeSpeed");
+            float speed = gSkillData.hgruntGrenadeSpeed;
             if (speed <= 0.0f) {
                 speed = 800.0f;
             }
-            vecToss = Engine::VecCheckThrow(this.edict, GetGunPosition(), GetEnemyLKP(), speed, 0.5f);
+            vecToss = UTIL_VecCheckThrow(this.edict, GetGunPosition(), GetEnemyLKP(), speed, 0.5f);
         }
         if (vecToss.Length() > 0.0f) {
             vecTossVelocity = vecToss;
@@ -552,12 +552,12 @@ class ScriptedHGrunt : CSquadMonster {
         if (!HasEnemy()) {
             return;
         }
-        Engine::MakeVectors(pev.angles);
+        UTIL_MakeVectors(pev.angles);
         Vector src = GetGunPosition();
         Vector dir = (GetEnemyLKP() - src).Normalize();
         FireBullets(1, src, dir, Vector(0.05f, 0.05f, 0.05f), 2048.0f, BULLET_MONSTER_MP5, 2, 0, this.pev);
-        Vector brassVel = gpGlobals.v_right * Engine::RandomFloat(50.0f, 70.0f);
-        Engine::EjectBrass(src, brassVel, pev.angles.y, iBrassShell, TE_BOUNCE_SHELL);
+        Vector brassVel = gpGlobals.v_right * RANDOM_FLOAT(50.0f, 70.0f);
+        EjectBrass(src, brassVel, pev.angles.y, iBrassShell, TE_BOUNCE_SHELL);
         pev.effects = pev.effects | EF_MUZZLEFLASH;
         cAmmoLoaded--;
     }
@@ -566,31 +566,31 @@ class ScriptedHGrunt : CSquadMonster {
         if (!HasEnemy()) {
             return;
         }
-        Engine::MakeVectors(pev.angles);
+        UTIL_MakeVectors(pev.angles);
         Vector src = GetGunPosition();
         Vector dir = (GetEnemyLKP() - src).Normalize();
-        int pellets = int(Engine::GetSkillFloat("hgruntShotgunPellets"));
+        int pellets = int(gSkillData.hgruntShotgunPellets);
         if (pellets <= 0) {
             pellets = 5;
         }
         FireBullets(uint(pellets), src, dir, Vector(0.08f, 0.08f, 0.0f), 2048.0f, BULLET_MONSTER_12MM, 1, 0, this.pev);
-        Vector brassVel = gpGlobals.v_right * Engine::RandomFloat(50.0f, 70.0f);
-        Engine::EjectBrass(src, brassVel, pev.angles.y, iShotgunShell, TE_BOUNCE_SHOTSHELL);
+        Vector brassVel = gpGlobals.v_right * RANDOM_FLOAT(50.0f, 70.0f);
+        EjectBrass(src, brassVel, pev.angles.y, iShotgunShell, TE_BOUNCE_SHOTSHELL);
         pev.effects = pev.effects | EF_MUZZLEFLASH;
         cAmmoLoaded--;
-        Engine::EmitSound(this.edict, CHAN_WEAPON, "weapons/sbarrel1.wav", 1.0f, ATTN_NORM, 0, 94 + Engine::RandomLong(0, 15));
+        EMIT_SOUND(this.edict, CHAN_WEAPON, "weapons/sbarrel1.wav", 1.0f, ATTN_NORM, 0, 94 + RANDOM_LONG(0, 15));
     }
 
     void Kick() {
-        Engine::MakeVectors(pev.angles);
+        UTIL_MakeVectors(pev.angles);
         TraceResult tr;
-        Engine::TraceHull(pev.origin, pev.origin + gpGlobals.v_forward * 70.0f, DONT_IGNORE_MONSTERS, HULL_HEAD, this.edict, tr);
+        UTIL_TraceHull(pev.origin, pev.origin + gpGlobals.v_forward * 70.0f, DONT_IGNORE_MONSTERS, HULL_HEAD, this.edict, tr);
         if (tr.flFraction < 1.0f && Server::IsHandleValid(tr.pHit)) {
-            float dmg = Engine::GetSkillFloat("hgruntDmgKick");
+            float dmg = gSkillData.hgruntDmgKick;
             if (dmg <= 0.0f) {
                 dmg = 10.0f;
             }
-            Engine::EmitSound(this.edict, CHAN_WEAPON, "zombie/claw_miss2.wav", 1.0f, ATTN_NORM, 0, 100);
+            EMIT_SOUND(this.edict, CHAN_WEAPON, "zombie/claw_miss2.wav", 1.0f, ATTN_NORM, 0, 100);
             entvars_t@ hurtPev = Server::GetEntVars(tr.pHit);
             if (hurtPev !is null) {
                 Vector punch = hurtPev.punchangle;
@@ -598,14 +598,16 @@ class ScriptedHGrunt : CSquadMonster {
                 hurtPev.punchangle = punch;
                 hurtPev.velocity = hurtPev.velocity + gpGlobals.v_forward * 100.0f + gpGlobals.v_up * 50.0f;
             }
-            Engine::TakeDamage(tr.pHit, this.pev, this.pev, dmg, DMG_CLUB);
+            CBaseEntity victim;
+            victim.__SetEdict(tr.pHit);
+            victim.TakeDamage(this.pev, this.pev, dmg, DMG_CLUB);
         }
     }
 
     void HandleAnimEvent(const MonsterEvent &in evt) {
         switch (evt.eventId) {
         case HGRUNT_AE_RELOAD:
-            Engine::EmitSound(this.edict, CHAN_WEAPON, "hgrunt/gr_reload1.wav", 1.0f, ATTN_NORM, 0, 100);
+            EMIT_SOUND(this.edict, CHAN_WEAPON, "hgrunt/gr_reload1.wav", 1.0f, ATTN_NORM, 0, 100);
             cAmmoLoaded = cClipSize;
             ClearConditions(bits_COND_NO_AMMO_LOADED);
             break;
@@ -615,15 +617,15 @@ class ScriptedHGrunt : CSquadMonster {
         case HGRUNT_AE_BURST1:
             if ((weapons & HGRUNT_9MMAR) != 0) {
                 Shoot();
-                if (Engine::RandomLong(0, 1) != 0) {
-                    Engine::EmitSound(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun1.wav", 1.0f, ATTN_NORM, 0, 100);
+                if (RANDOM_LONG(0, 1) != 0) {
+                    EMIT_SOUND(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun1.wav", 1.0f, ATTN_NORM, 0, 100);
                 } else {
-                    Engine::EmitSound(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun2.wav", 1.0f, ATTN_NORM, 0, 100);
+                    EMIT_SOUND(this.edict, CHAN_WEAPON, "hgrunt/gr_mgun2.wav", 1.0f, ATTN_NORM, 0, 100);
                 }
             } else {
                 Shotgun();
             }
-            Engine::InsertSound(bits_SOUND_COMBAT, pev.origin, 384, 0.3f);
+            InsertSound(bits_SOUND_COMBAT, pev.origin, 384, 0.3f);
             break;
         case HGRUNT_AE_BURST2:
         case HGRUNT_AE_BURST3:
@@ -632,18 +634,18 @@ class ScriptedHGrunt : CSquadMonster {
             }
             break;
         case HGRUNT_AE_GREN_TOSS:
-            Engine::ShootTimedGrenade(this.edict, GetGunPosition(), vecTossVelocity, 3.5f);
+            ShootTimedGrenade(this.edict, GetGunPosition(), vecTossVelocity, 3.5f);
             fThrowGrenade = false;
             flNextGrenadeCheck = gpGlobals.time + 6.0f;
             break;
         case HGRUNT_AE_GREN_LAUNCH:
-            Engine::EmitSound(this.edict, CHAN_WEAPON, "weapons/glauncher.wav", 0.8f, ATTN_NORM, 0, 100);
-            Engine::ShootContactGrenade(this.edict, GetGunPosition(), vecTossVelocity);
+            EMIT_SOUND(this.edict, CHAN_WEAPON, "weapons/glauncher.wav", 0.8f, ATTN_NORM, 0, 100);
+            ShootContactGrenade(this.edict, GetGunPosition(), vecTossVelocity);
             fThrowGrenade = false;
             flNextGrenadeCheck = gpGlobals.time + 6.0f;
             break;
         case HGRUNT_AE_GREN_DROP:
-            Engine::ShootTimedGrenade(this.edict, GetGunPosition(), Vector(0, 0, 0), 3.0f);
+            ShootTimedGrenade(this.edict, GetGunPosition(), Vector(0, 0, 0), 3.0f);
             break;
         case HGRUNT_AE_CAUGHT_ENEMY:
             if (FOkToSpeak()) {
@@ -657,9 +659,9 @@ class ScriptedHGrunt : CSquadMonster {
                 Vector ang;
                 GetAttachment(0, pos, ang);
                 if ((weapons & HGRUNT_SHOTGUN) != 0) {
-                    Engine::DropItem(this.edict, "weapon_shotgun", pos, ang);
+                    DropItem(this.edict, "weapon_shotgun", pos, ang);
                 } else {
-                    Engine::DropItem(this.edict, "weapon_9mmAR", pos, ang);
+                    DropItem(this.edict, "weapon_9mmAR", pos, ang);
                 }
                 SetBodygroup(GUN_GROUP, GUN_NONE);
             }
@@ -674,7 +676,7 @@ class ScriptedHGrunt : CSquadMonster {
     void TraceAttack(entvars_t@ pevAttacker, float flDamage, const Vector &in vecDir, TraceResult &in ptr, int bitsDamageType) {
         if (ptr.iHitgroup == HITGROUP_CHEST && (bitsDamageType & (DMG_BULLET | DMG_SLASH | DMG_BLAST)) != 0) {
             if (flDamage < 15.0f) {
-                Engine::Ricochet(ptr.vecEndPos, 1.0f);
+                UTIL_Ricochet(ptr.vecEndPos, 1.0f);
             }
             flDamage = flDamage * 0.6f;
         }
@@ -693,22 +695,22 @@ class ScriptedHGrunt : CSquadMonster {
         if (flNextPainTime > gpGlobals.time) {
             return;
         }
-        int r = Engine::RandomLong(0, 4);
+        int r = RANDOM_LONG(0, 4);
         string snd = "hgrunt/gr_pain1.wav";
         if (r == 1) snd = "hgrunt/gr_pain2.wav";
         else if (r == 2) snd = "hgrunt/gr_pain3.wav";
         else if (r == 3) snd = "hgrunt/gr_pain4.wav";
         else if (r == 4) snd = "hgrunt/gr_pain5.wav";
-        Engine::EmitSound(this.edict, CHAN_VOICE, snd, 1.0f, ATTN_NORM, 0, voicePitch);
+        EMIT_SOUND(this.edict, CHAN_VOICE, snd, 1.0f, ATTN_NORM, 0, voicePitch);
         flNextPainTime = gpGlobals.time + 1.0f;
     }
 
     void DeathSound() {
-        int r = Engine::RandomLong(0, 2);
+        int r = RANDOM_LONG(0, 2);
         string snd = "hgrunt/gr_die1.wav";
         if (r == 1) snd = "hgrunt/gr_die2.wav";
         else if (r == 2) snd = "hgrunt/gr_die3.wav";
-        Engine::EmitSound(this.edict, CHAN_VOICE, snd, 1.0f, ATTN_NORM, 0, voicePitch);
+        EMIT_SOUND(this.edict, CHAN_VOICE, snd, 1.0f, ATTN_NORM, 0, voicePitch);
     }
 
     void IdleSound() {
@@ -724,9 +726,9 @@ class ScriptedHGrunt : CSquadMonster {
             Vector ang;
             GetAttachment(0, pos, ang);
             if ((weapons & HGRUNT_SHOTGUN) != 0) {
-                Engine::DropItem(this.edict, "weapon_shotgun", pos, ang);
+                DropItem(this.edict, "weapon_shotgun", pos, ang);
             } else {
-                Engine::DropItem(this.edict, "weapon_9mmAR", pos, ang);
+                DropItem(this.edict, "weapon_9mmAR", pos, ang);
             }
             SetBodygroup(GUN_GROUP, GUN_NONE);
         }
@@ -787,7 +789,7 @@ class ScriptedHGrunt : CSquadMonster {
         }
         if (HasConditions(bits_COND_CAN_RANGE_ATTACK1)) {
             if (OccupySlot(bits_SLOT_HGRUNT_ENGAGE1) || OccupySlot(bits_SLOT_HGRUNT_ENGAGE2)) {
-                return Engine::RandomLong(0, 1) == 0 ? g_schedRangeAttack1A : g_schedRangeAttack1B;
+                return RANDOM_LONG(0, 1) == 0 ? g_schedRangeAttack1A : g_schedRangeAttack1B;
             }
             return g_schedSuppress;
         }

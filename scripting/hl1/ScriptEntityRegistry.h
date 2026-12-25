@@ -75,7 +75,11 @@ public:
     void InvalidateEdict(int edictIndex) noexcept;
     void RemoveModule(std::uint64_t moduleId) noexcept;
     void ClearInstances() noexcept;
+    void ClearProxies() noexcept;
     void ClearAll() noexcept;
+
+    asIScriptObject* GetOrCreateEntityProxy(ScriptRuntime& runtime, EntityHandle handle, bool wantPlayer);
+    asIScriptObject* GetAttachedInstanceByEdict(EntityHandle handle) const noexcept;
 
     bool HasEntityClass(const std::string& classname) const noexcept;
     std::size_t GetClassCount() const noexcept;
@@ -92,11 +96,20 @@ private:
     void RebuildEdictIndex() noexcept;
     void RecordEdictIndex(int edictIndex, std::size_t instanceIdx);
 
+    struct ProxySlot {
+        int serial = -1;
+        std::uint64_t epoch = 0;
+        std::uint32_t slotGen = 0;
+        asIScriptObject* entityProxy = nullptr;
+        asIScriptObject* playerProxy = nullptr;
+    };
+
     static constexpr std::size_t kInvalidInstanceIdx = static_cast<std::size_t>(-1);
     std::vector<EntityClassEntry> m_classes;
     std::vector<PendingEntityClasses> m_staging;
     std::vector<ScriptEntityInstance> m_instances;
     std::vector<std::size_t> m_edictToInstance;
+    std::vector<ProxySlot> m_proxyCache;
     std::uint64_t m_nextInstanceId = 1;
 };
 
