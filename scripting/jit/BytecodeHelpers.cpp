@@ -92,6 +92,14 @@ asDWORD JitCallSysFunc(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     if (ctx->m_status != asEXECUTION_ACTIVE) {
         return 1u;
     }
+    if (regs->doProcessSuspend) {
+        if (PollStepsCallback cb = GetPollStepsCallback(); cb != nullptr) {
+            cb(regs->ctx, 0u);
+            if (ctx->m_status != asEXECUTION_ACTIVE) {
+                return 1u;
+            }
+        }
+    }
     if (regs->doProcessSuspend && ctx->m_doSuspend) {
         if (ctx->m_currentFunction != nullptr && ctx->m_currentFunction->scriptData != nullptr) {
             asUINT bcLen = 0;
@@ -136,6 +144,14 @@ asDWORD JitCallThiscall1(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     regs->programPointer = curIp + 2;
     if (ctx->m_status != asEXECUTION_ACTIVE) {
         return 1u;
+    }
+    if (regs->doProcessSuspend) {
+        if (PollStepsCallback cb = GetPollStepsCallback(); cb != nullptr) {
+            cb(regs->ctx, 0u);
+            if (ctx->m_status != asEXECUTION_ACTIVE) {
+                return 1u;
+            }
+        }
     }
     regs->valueRegister = static_cast<asQWORD>(reinterpret_cast<asPWORD>(ptr));
     if (regs->doProcessSuspend && ctx->m_doSuspend) {
@@ -424,12 +440,6 @@ float JitPowF(float a, float b) {
 
 double JitPowD(double a, double b) {
     return std::pow(a, b);
-}
-
-void JitEntVarsDestroy(void* obj) {
-    if (obj != nullptr) {
-        static_cast<asIScriptObject*>(obj)->Release();
-    }
 }
 
 asDWORD JitDirectCdecl0(asSVMRegisters* regs, asDWORD* curIp, asPWORD fnPtr) {

@@ -23,10 +23,25 @@ inline constexpr std::size_t kRegObjectType = offsetof(asSVMRegisters, objectTyp
 inline constexpr std::size_t kRegDoProcessSuspend = offsetof(asSVMRegisters, doProcessSuspend);
 inline constexpr std::size_t kRegCtx = offsetof(asSVMRegisters, ctx);
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+inline constexpr std::size_t kCtxStatus = offsetof(asCContext, m_status);
+inline constexpr std::size_t kCtxDoSuspend = offsetof(asCContext, m_doSuspend);
+inline constexpr std::size_t kCtxCallingSysFunc = offsetof(asCContext, m_callingSystemFunction);
+inline constexpr std::size_t kCtxEngine = offsetof(asCContext, m_engine);
+inline constexpr std::size_t kCtxCallStackLen = offsetof(asCContext, m_callStack) + offsetof(asCArray<size_t>, length);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
 inline constexpr int kPtrWords = AS_PTR_SIZE;
 inline constexpr std::size_t kWordBytes = sizeof(asDWORD);
 inline constexpr std::size_t kPtrBytes = sizeof(asPWORD);
 inline constexpr int kCallStackFrameWords = CALLSTACK_FRAME_SIZE;
+
+static_assert(sizeof(asUINT) == 4, "Expected 32-bit asUINT");
 
 static_assert(kPtrBytes == static_cast<std::size_t>(kPtrWords) * kWordBytes, "AS_PTR_SIZE mismatch");
 static_assert(sizeof(asDWORD) == 4, "Expected 32-bit AngelScript bytecode word");

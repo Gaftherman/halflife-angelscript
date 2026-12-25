@@ -4,6 +4,9 @@
 #include <limits>
 #include <sstream>
 
+#ifdef HL_ENABLE_JIT
+#include "scripting/jit/FastCallBridge.h"
+#endif
 #include "scripting/hl1/IGoldSrcHost.h"
 
 namespace hl::scripting {
@@ -11,6 +14,22 @@ namespace hl::scripting {
 namespace context_pool_detail {
 thread_local ScriptContextPool* g_tlsActivePool = nullptr;
 thread_local void* g_tlsActiveUserRuntime = nullptr;
+
+struct TlsPoolGuard {
+    ScriptContextPool* prevPool = nullptr;
+    void* prevUserRuntime = nullptr;
+
+    TlsPoolGuard(ScriptContextPool* pool, void* userRuntime) noexcept
+        : prevPool(g_tlsActivePool), prevUserRuntime(g_tlsActiveUserRuntime) {
+        g_tlsActivePool = pool;
+        g_tlsActiveUserRuntime = userRuntime;
+    }
+
+    ~TlsPoolGuard() noexcept {
+        g_tlsActivePool = prevPool;
+        g_tlsActiveUserRuntime = prevUserRuntime;
+    }
+};
 } // namespace context_pool_detail
 using namespace context_pool_detail;
 
@@ -19,6 +38,7 @@ struct ScriptContextPool::FrameGuard {
     ScriptContextPool* prevPool = nullptr;
     void* prevUserRuntime = nullptr;
     bool ownsBudget = false;
+    bool pushed = false;
     std::uint64_t savedModuleId = 0;
 
     FrameGuard(ScriptContextPool* p, std::uint64_t moduleId, bool isLoading) noexcept
@@ -31,27 +51,28 @@ struct ScriptContextPool::FrameGuard {
             b.stepsRemaining = pool->m_config.budgetSteps;
             b.stepsUsed = 0;
             b.clockCheckTick = 0;
+            b.deadlineInitialized = false;
             b.timedOut = false;
             b.deadlineExceeded = false;
             b.stepLimitExceeded = false;
-            b.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(pool->m_config.budgetMs);
             pool->m_activeBudget = &b;
         }
-        pool->m_moduleStack.push_back(moduleId);
-        pool->m_loadingStack.push_back(isLoading);
+        if (pool->m_stackDepth < ScriptContextPool::kMaxInlineStack) {
+            pool->m_moduleStack[pool->m_stackDepth] = moduleId;
+            pool->m_loadingStack[pool->m_stackDepth] = isLoading ? 1u : 0u;
+            ++pool->m_stackDepth;
+            pushed = true;
+        }
         pool->RefreshLoadingByte();
         ++pool->m_depth;
     }
 
     ~FrameGuard() noexcept {
         --pool->m_depth;
-        if (!pool->m_loadingStack.empty()) {
-            pool->m_loadingStack.pop_back();
+        if (pushed && pool->m_stackDepth > 0) {
+            --pool->m_stackDepth;
         }
         pool->RefreshLoadingByte();
-        if (!pool->m_moduleStack.empty()) {
-            pool->m_moduleStack.pop_back();
-        }
         if (ownsBudget) {
             pool->m_activeBudget = nullptr;
         }
@@ -110,6 +131,12 @@ void ScriptContextPool::EnterShutdownMode() noexcept {
 }
 
 void ScriptContextPool::ResetAfterEngineShutdown() noexcept {
+    if (m_internalOwnsBudget) {
+        g_tlsActivePool = m_internalPrevTlsPool;
+        g_tlsActiveUserRuntime = m_internalPrevTlsRuntime;
+        m_internalPrevTlsPool = nullptr;
+        m_internalPrevTlsRuntime = nullptr;
+    }
     m_engine = nullptr;
     m_callbacksInstalled = false;
     m_rejectContextRequests = false;
@@ -125,6 +152,12 @@ void ScriptContextPool::DetachCallbacks() noexcept {
 }
 
 void ScriptContextPool::DrainAndRelease() noexcept {
+    if (m_fastCtx != nullptr) {
+        m_fastCtx->ClearLineCallback();
+        m_fastCtx->Release();
+        m_fastCtx = nullptr;
+        ++m_stats.totalDestroyed;
+    }
     for (asIScriptContext* ctx : m_pool) {
         if (ctx != nullptr) {
             ctx->ClearLineCallback();
@@ -250,11 +283,11 @@ std::string ScriptContextPool::FormatProfileReport(const char* prefix) const {
 }
 
 std::uint64_t ScriptContextPool::GetCurrentModuleId() const noexcept {
-    return m_moduleStack.empty() ? 0 : m_moduleStack.back();
+    return m_stackDepth == 0 ? 0 : m_moduleStack[m_stackDepth - 1];
 }
 
 bool ScriptContextPool::IsCurrentModuleLoading() const noexcept {
-    return m_loadingOverrideDepth > 0 || (!m_loadingStack.empty() && m_loadingStack.back());
+    return m_loadingOverrideDepth > 0 || (m_stackDepth > 0 && m_loadingStack[m_stackDepth - 1] != 0);
 }
 
 ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, std::uint64_t moduleId, bool isLoading,
@@ -267,7 +300,7 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
         return result;
     }
 
-    if (m_depth >= m_config.maxReentryDepth) {
+    if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
         result.status = ExecutionStatus::DepthExceeded;
         result.asResult = asERROR;
         result.diagnostic = "Maximum script reentry depth exceeded (" + std::to_string(m_config.maxReentryDepth) + ")";
@@ -371,11 +404,47 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
     if (m_engine == nullptr) {
         return ExecutionStatus::EngineError;
     }
-    if (m_depth >= m_config.maxReentryDepth) {
+    if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
         return ExecutionStatus::DepthExceeded;
     }
 
     FrameGuard guard(this, moduleId, false);
+#ifdef HL_ENABLE_JIT
+    if (m_fastJitEnabled && m_depth == 1 && !m_scriptMsgOpen) {
+        if (m_fastCtx == nullptr) {
+            m_fastCtx = m_engine->CreateContext();
+            if (m_fastCtx != nullptr) {
+                if (m_fastCtx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL) < 0) {
+                    m_fastCtx->Release();
+                    m_fastCtx = nullptr;
+                } else {
+                    ++m_stats.totalCreated;
+                }
+            }
+        }
+        if (m_fastCtx != nullptr) {
+            const int fastRc = jit::ExecuteFastVoidNoArgJit(m_fastCtx, &function, obj, m_fastSuspendPoll);
+            if (fastRc >= 0) {
+                if (m_scriptMsgOpen && m_host != nullptr) {
+                    if (fastRc == 0) {
+                        m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
+                    }
+                    m_scriptMsgOpen = false;
+                    m_host->MessageAbort();
+                }
+                if (fastRc == 0) {
+                    return ExecutionStatus::Ok;
+                }
+                if (fastRc == 1) {
+                    ++m_stats.exceptionCount;
+                    return ExecutionStatus::Exception;
+                }
+                ++m_stats.timeoutCount;
+                return ExecutionStatus::Timeout;
+            }
+        }
+    }
+#endif
     asIScriptContext* ctx = BorrowRawContext(false);
     if (ctx == nullptr) {
         return ExecutionStatus::PoolExhausted;
@@ -481,6 +550,7 @@ std::uint32_t ScriptContextPool::RunBoundedGC(std::uint32_t maxPasses) {
         return 0;
     }
 
+    TlsPoolGuard tlsGuard(this, m_userRuntime);
     bool ownsBudget = false;
     if (m_activeBudget == nullptr) {
         ownsBudget = true;
@@ -492,6 +562,7 @@ std::uint32_t ScriptContextPool::RunBoundedGC(std::uint32_t maxPasses) {
         b.deadlineExceeded = false;
         b.stepLimitExceeded = false;
         b.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_config.budgetMs);
+        b.deadlineInitialized = true;
         m_activeBudget = &b;
     }
 
@@ -527,6 +598,7 @@ void ScriptContextPool::DiscardModuleBounded(const std::string& moduleName) {
         return;
     }
 
+    TlsPoolGuard tlsGuard(this, m_userRuntime);
     bool ownsBudget = false;
     if (m_activeBudget == nullptr) {
         ownsBudget = true;
@@ -538,6 +610,7 @@ void ScriptContextPool::DiscardModuleBounded(const std::string& moduleName) {
         b.deadlineExceeded = false;
         b.stepLimitExceeded = false;
         b.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_config.budgetMs);
+        b.deadlineInitialized = true;
         m_activeBudget = &b;
     }
 
@@ -650,6 +723,10 @@ void ScriptContextPool::ReturnRawContext(asIScriptContext* ctx, bool forceDestro
             ++m_stats.timeoutCount;
             m_host->LogWarning("[hl_as][internal] TIMEOUT in internal context callback");
         }
+        g_tlsActivePool = m_internalPrevTlsPool;
+        g_tlsActiveUserRuntime = m_internalPrevTlsRuntime;
+        m_internalPrevTlsPool = nullptr;
+        m_internalPrevTlsRuntime = nullptr;
         m_activeBudget = nullptr;
         m_internalOwnsBudget = false;
     }
@@ -665,6 +742,11 @@ void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext*, bool) no
         b.deadlineExceeded = false;
         b.stepLimitExceeded = false;
         b.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_config.budgetMs);
+        b.deadlineInitialized = true;
+        m_internalPrevTlsPool = g_tlsActivePool;
+        m_internalPrevTlsRuntime = g_tlsActiveUserRuntime;
+        g_tlsActivePool = this;
+        g_tlsActiveUserRuntime = m_userRuntime;
         m_activeBudget = &b;
         m_internalOwnsBudget = true;
     }
@@ -692,7 +774,10 @@ void ScriptContextPool::OnJitPollSteps(asIScriptContext* ctx, asDWORD steps) noe
         ctx->Abort();
         return;
     }
-    const std::uint64_t weight = steps > 0u ? static_cast<std::uint64_t>(steps) : 1u;
+    if (steps == 0u) {
+        return;
+    }
+    const std::uint64_t weight = static_cast<std::uint64_t>(steps);
     b->stepsUsed += weight;
     if (b->stepsRemaining <= weight) {
         b->stepsRemaining = 0;
@@ -702,7 +787,11 @@ void ScriptContextPool::OnJitPollSteps(asIScriptContext* ctx, asDWORD steps) noe
         return;
     }
     b->stepsRemaining -= weight;
-    if (std::chrono::steady_clock::now() >= b->deadline) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!b->deadlineInitialized) {
+        b->deadline = now + std::chrono::milliseconds(m_config.budgetMs);
+        b->deadlineInitialized = true;
+    } else if (now >= b->deadline) {
         b->timedOut = true;
         b->deadlineExceeded = true;
         ctx->Abort();
@@ -727,7 +816,11 @@ void ScriptContextPool::OnLineCallback(asIScriptContext* ctx) noexcept {
     }
     --b->stepsRemaining;
     if ((++b->clockCheckTick & 15u) == 0u) {
-        if (std::chrono::steady_clock::now() >= b->deadline) {
+        const auto now = std::chrono::steady_clock::now();
+        if (!b->deadlineInitialized) {
+            b->deadline = now + std::chrono::milliseconds(m_config.budgetMs);
+            b->deadlineInitialized = true;
+        } else if (now >= b->deadline) {
             b->timedOut = true;
             b->deadlineExceeded = true;
             ctx->Abort();

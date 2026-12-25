@@ -1,12 +1,25 @@
 #include "scripting/jit/AsmJitCompiler.h"
 
+#include <atomic>
+#include <climits>
+
 #include <asmjit/x86.h>
 
 #include "scripting/jit/BytecodeAnalysis.h"
+#include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/ContextLayout.h"
+#include "scripting/jit/EmitTier2.h"
 #include "scripting/jit/Emitter.h"
 
 namespace hl::scripting::jit {
+
+extern "C" asDWORD JitTriggerTier2Osr(asSVMRegisters* regs, asPWORD slotPtr, asPWORD targetJitArg) {
+    auto* slot = reinterpret_cast<Tier1OsrSlot*>(slotPtr);
+    if (slot == nullptr || slot->owner == nullptr) {
+        return 0u;
+    }
+    return slot->owner->HandleTier2Osr(regs, slot, targetJitArg);
+}
 
 AsmJitCompiler::AsmJitCompiler(const JitConfig& config, asIScriptEngine& engine)
     : m_config(config), m_engine(engine), m_caps(DetectCpuCapabilities()) {}
@@ -14,16 +27,21 @@ AsmJitCompiler::AsmJitCompiler(const JitConfig& config, asIScriptEngine& engine)
 AsmJitCompiler::~AsmJitCompiler() {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& kv : m_entries) {
-        if (kv.second.code != nullptr && !kv.second.isLazyStub) {
+        if (kv.second.code != nullptr) {
             m_runtime.release(kv.second.code);
             ++m_stats.releasedFunctions;
         }
     }
     m_entries.clear();
+    m_retiredByFunc.clear();
     for (auto& kv : m_lazySlots) {
         delete kv.second;
     }
     m_lazySlots.clear();
+    for (auto& kv : m_osrSlots) {
+        delete kv.second;
+    }
+    m_osrSlots.clear();
     m_stats.activeCodeBytes = 0;
 }
 
@@ -48,17 +66,16 @@ const JitConfig& AsmJitCompiler::GetConfig() const noexcept {
     return m_config;
 }
 
-asJITFunction AsmJitCompiler::CompileFunctionImpl(asIScriptFunction* scriptFunc, std::size_t& outCodeSize) {
+asJITFunction AsmJitCompiler::CompileTier1Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
+                                                 Tier1OsrSlot* osrSlot) {
     outCodeSize = 0;
     if (!m_caps.hasSse2 || scriptFunc == nullptr) {
         return nullptr;
     }
-
     auto* impl = static_cast<asCScriptFunction*>(scriptFunc);
     if (impl->scriptData == nullptr) {
         return nullptr;
     }
-
     asUINT bcLen = 0;
     asDWORD* bc = impl->GetByteCode(&bcLen);
     if (bc == nullptr || bcLen == 0) {
@@ -76,7 +93,7 @@ asJITFunction AsmJitCompiler::CompileFunctionImpl(asIScriptFunction* scriptFunc,
     }
 
     asmjit::x86::Compiler cc(&code);
-    JitEmitter emitter(cc, scriptFunc, bc, analysis, m_config, m_caps, m_stats);
+    JitEmitter emitter(cc, scriptFunc, bc, analysis, m_config, m_caps, m_stats, osrSlot);
     if (!emitter.Emit()) {
         return nullptr;
     }
@@ -96,6 +113,104 @@ asJITFunction AsmJitCompiler::CompileFunctionImpl(asIScriptFunction* scriptFunc,
 
     outCodeSize = code.code_size();
     return nativeFn;
+}
+
+asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize) {
+    outCodeSize = 0;
+    if (!m_caps.hasSse2 || scriptFunc == nullptr) {
+        return nullptr;
+    }
+    auto* impl = static_cast<asCScriptFunction*>(scriptFunc);
+    if (impl->scriptData == nullptr) {
+        return nullptr;
+    }
+    asUINT bcLen = 0;
+    asDWORD* bc = impl->GetByteCode(&bcLen);
+    if (bc == nullptr || bcLen == 0) {
+        return nullptr;
+    }
+
+    FunctionAnalysis analysis;
+    if (!AnalyzeBytecode(scriptFunc, m_config, analysis) || analysis.jitEntries.empty()) {
+        return nullptr;
+    }
+
+    asmjit::CodeHolder code;
+    if (code.init(m_runtime.environment(), m_runtime.cpu_features()) != asmjit::Error::kOk) {
+        return nullptr;
+    }
+
+    asmjit::x86::Compiler cc(&code);
+    if (!EmitTier2Function(cc, scriptFunc, bc, analysis, m_config, m_caps, m_stats)) {
+        return nullptr;
+    }
+    if (cc.finalize() != asmjit::Error::kOk) {
+        return nullptr;
+    }
+
+    asJITFunction nativeFn = nullptr;
+    const asmjit::Error err = m_runtime.add(&nativeFn, &code);
+    if (err != asmjit::Error::kOk || nativeFn == nullptr) {
+        return nullptr;
+    }
+
+    for (const auto& entry : analysis.jitEntries) {
+        WriteBcPtrArg(bc + entry.wordOffset, entry.jitArg, 1);
+    }
+
+    outCodeSize = code.code_size();
+    return nativeFn;
+}
+
+asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot, asPWORD targetJitArg) {
+    if (slot == nullptr || slot->func == nullptr) {
+        return 0u;
+    }
+    asJITFunction tier2 = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        auto it = m_osrSlots.find(slot->func);
+        if (it == m_osrSlots.end() || it->second != slot) {
+            return 0u;
+        }
+        std::atomic_ref<std::int32_t> failedRef(slot->failed);
+        if (slot->tier2Fn != nullptr) {
+            tier2 = slot->tier2Fn;
+        } else if (failedRef.load(std::memory_order_acquire) != 0) {
+            return 0u;
+        } else {
+            auto* impl = static_cast<asCScriptFunction*>(slot->func);
+            std::size_t codeSize = 0;
+            tier2 = CompileTier2Locked(slot->func, codeSize);
+            if (tier2 != nullptr) {
+                asJITFunction oldFn = impl->scriptData != nullptr ? impl->scriptData->jitFunction : nullptr;
+                if (oldFn != nullptr && oldFn != &LazyCompileTrampoline && oldFn != tier2) {
+                    m_retiredByFunc[slot->func].push_back(oldFn);
+                }
+                m_entries[tier2] = CompiledEntry{slot->func, tier2, codeSize, true};
+                ++m_stats.compiledFunctions;
+                ++m_stats.tier2Functions;
+                ++m_stats.osrUpgrades;
+                m_stats.totalCodeBytes += codeSize;
+                m_stats.activeCodeBytes += codeSize;
+                slot->tier2Fn = tier2;
+                if (impl->scriptData != nullptr) {
+                    impl->scriptData->jitFunction = tier2;
+                }
+            } else {
+                std::atomic_ref<std::int32_t> hotRef(slot->hotCounter);
+                hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
+                failedRef.store(1, std::memory_order_release);
+                return 0u;
+            }
+        }
+    }
+
+    if (tier2 != nullptr && targetJitArg != 0) {
+        tier2(regs, targetJitArg);
+        return 1u;
+    }
+    return 0u;
 }
 
 void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg) {
@@ -130,15 +245,29 @@ void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg)
             asJITFunction existing = impl->scriptData != nullptr ? impl->scriptData->jitFunction : nullptr;
             compiled = (existing != &LazyCompileTrampoline) ? existing : nullptr;
         } else {
+            Tier1OsrSlot* osrSlot = nullptr;
+            if (owner->m_config.enableTieredOsr) {
+                osrSlot = new Tier1OsrSlot();
+                osrSlot->owner = owner;
+                osrSlot->func = func;
+                osrSlot->hotCounter = static_cast<std::int32_t>(
+                    owner->m_config.tier2EntryThreshold > 0 ? owner->m_config.tier2EntryThreshold : 16);
+                owner->m_osrSlots[func] = osrSlot;
+            }
             std::size_t codeSize = 0;
-            compiled = owner->CompileFunctionImpl(func, codeSize);
+            compiled = owner->CompileTier1Locked(func, codeSize, osrSlot);
             if (compiled != nullptr) {
                 owner->m_entries[compiled] = CompiledEntry{func, compiled, codeSize, false};
                 ++owner->m_stats.compiledFunctions;
+                ++owner->m_stats.tier1Functions;
                 owner->m_stats.totalCodeBytes += codeSize;
                 owner->m_stats.activeCodeBytes += codeSize;
                 impl->scriptData->jitFunction = compiled;
             } else {
+                if (osrSlot != nullptr) {
+                    owner->m_osrSlots.erase(func);
+                    delete osrSlot;
+                }
                 asUINT bcLen = 0;
                 asDWORD* bc = impl->GetByteCode(&bcLen);
                 if (bc != nullptr) {
@@ -174,19 +303,30 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
         return;
     }
 
-    if (m_config.eager || m_config.hitsBeforeCompile == 0) {
+    if (m_config.eagerTier2) {
         std::lock_guard<std::mutex> lock(m_mutex);
         std::size_t codeSize = 0;
-        asJITFunction compiled = CompileFunctionImpl(scriptFunc, codeSize);
-        if (compiled == nullptr) {
-            ++m_stats.fallbackFunctions;
+        asJITFunction compiled = CompileTier2Locked(scriptFunc, codeSize);
+        if (compiled != nullptr) {
+            impl->scriptData->jitFunction = compiled;
+            m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, true};
+            ++m_stats.compiledFunctions;
+            ++m_stats.tier2Functions;
+            m_stats.totalCodeBytes += codeSize;
+            m_stats.activeCodeBytes += codeSize;
             return;
         }
-        impl->scriptData->jitFunction = compiled;
-        m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, false};
-        ++m_stats.compiledFunctions;
-        m_stats.totalCodeBytes += codeSize;
-        m_stats.activeCodeBytes += codeSize;
+        compiled = CompileTier1Locked(scriptFunc, codeSize, nullptr);
+        if (compiled != nullptr) {
+            impl->scriptData->jitFunction = compiled;
+            m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, false};
+            ++m_stats.compiledFunctions;
+            ++m_stats.tier1Functions;
+            m_stats.totalCodeBytes += codeSize;
+            m_stats.activeCodeBytes += codeSize;
+            return;
+        }
+        ++m_stats.fallbackFunctions;
         return;
     }
 
@@ -194,6 +334,37 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
     if (!AnalyzeBytecode(scriptFunc, m_config, analysis) || analysis.jitEntries.empty()) {
         std::lock_guard<std::mutex> lock(m_mutex);
         ++m_stats.fallbackFunctions;
+        return;
+    }
+
+    if (m_config.eager || m_config.hitsBeforeCompile == 0 || analysis.hasBackedges) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Tier1OsrSlot* osrSlot = nullptr;
+        if (m_config.enableTieredOsr) {
+            osrSlot = new Tier1OsrSlot();
+            osrSlot->owner = this;
+            osrSlot->func = scriptFunc;
+            const std::size_t thresh =
+                analysis.hasBackedges ? m_config.tier2BackedgeThreshold : m_config.tier2EntryThreshold;
+            osrSlot->hotCounter = static_cast<std::int32_t>(thresh > 0 ? thresh : 64);
+            m_osrSlots[scriptFunc] = osrSlot;
+        }
+        std::size_t codeSize = 0;
+        asJITFunction compiled = CompileTier1Locked(scriptFunc, codeSize, osrSlot);
+        if (compiled == nullptr) {
+            if (osrSlot != nullptr) {
+                m_osrSlots.erase(scriptFunc);
+                delete osrSlot;
+            }
+            ++m_stats.fallbackFunctions;
+            return;
+        }
+        impl->scriptData->jitFunction = compiled;
+        m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, false};
+        ++m_stats.compiledFunctions;
+        ++m_stats.tier1Functions;
+        m_stats.totalCodeBytes += codeSize;
+        m_stats.activeCodeBytes += codeSize;
         return;
     }
 
@@ -224,7 +395,7 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
     if (it == m_entries.end()) {
         return;
     }
-    if (!it->second.isLazyStub && it->second.code != nullptr) {
+    if (it->second.code != nullptr) {
         if (m_stats.activeCodeBytes >= it->second.codeSize) {
             m_stats.activeCodeBytes -= it->second.codeSize;
         } else {
@@ -242,6 +413,18 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     if (slotIt != m_lazySlots.end()) {
         delete slotIt->second;
         m_lazySlots.erase(slotIt);
+    }
+    auto osrIt = m_osrSlots.find(scriptFunc);
+    if (osrIt != m_osrSlots.end()) {
+        delete osrIt->second;
+        m_osrSlots.erase(osrIt);
+    }
+    auto retIt = m_retiredByFunc.find(scriptFunc);
+    if (retIt != m_retiredByFunc.end()) {
+        for (asJITFunction oldFn : retIt->second) {
+            ReleaseEntryLocked(oldFn);
+        }
+        m_retiredByFunc.erase(retIt);
     }
     if (jitFunc != nullptr && jitFunc != &LazyCompileTrampoline) {
         ReleaseEntryLocked(jitFunc);

@@ -3,6 +3,8 @@
 #include <chrono>
 #include <sstream>
 
+#include "scripting/core/ScriptMathBindings.h"
+#include "scripting/hl1/EntityHandle.h"
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/hl1/ScriptAiBindings.h"
 #include "scripting/hl1/ScriptBindings.h"
@@ -61,13 +63,56 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
 
     const int rawJitMode = m_host->GetJitMode();
     const JitMode jitMode = (rawJitMode <= 0) ? JitMode::Off : (rawJitMode >= 2 ? JitMode::MaxPerf : JitMode::SafeFast);
+    JitIntrinsicDescriptors jitDescs;
+    FillVec3JitDescriptors(jitDescs.vec3, jitDescs.podCtors);
+    FillMathJitDescriptors(jitDescs.mathIntrinsics);
+    jitDescs.podCtors.push_back(
+        {"EHANDLE", jit::PodCtorKind::FirstWordAndZero, static_cast<std::uint32_t>(sizeof(EntityHandle)), -1});
+    jitDescs.podCtors.push_back({"Task", jit::PodCtorKind::ZeroInit, static_cast<std::uint32_t>(sizeof(TaskValue)), 0});
+    jitDescs.podCtors.push_back({"Task", jit::PodCtorKind::IntFloat, static_cast<std::uint32_t>(sizeof(TaskValue)), 0});
+    jitDescs.directNativeNoThrow = true;
+    if (const EntVarsLayoutDesc* evLayout = m_host->GetEntVarsLayoutDesc(); evLayout != nullptr && evLayout->valid) {
+        using FK = jit::EntVarsFieldKind;
+        auto& ev = jitDescs.entVars;
+        ev.typeName = evLayout->typeName != nullptr ? evLayout->typeName : "entvars_t";
+        ev.rawPtrOffset = evLayout->rawPtrOffset;
+        ev.liveEpochPtrOffset = evLayout->liveEpochPtrOffset;
+        ev.cachedEpochOffset = evLayout->cachedEpochOffset;
+        ev.liveFreePtrOffset = evLayout->liveFreePtrOffset;
+        ev.liveSerialPtrOffset = evLayout->liveSerialPtrOffset;
+        ev.cachedSerialOffset = evLayout->cachedSerialOffset;
+        ev.isLoadingPtrOffset = evLayout->isLoadingPtrOffset;
+        ev.refCountOffset = evLayout->refCountOffset;
+        ev.fields.reserve(evLayout->fields.size() * 2);
+        for (const auto& f : evLayout->fields) {
+            if (f.name == nullptr) {
+                continue;
+            }
+            const std::string base(f.name);
+            switch (f.kind) {
+            case EntVarsIntrinsicKind::Float:
+                ev.fields.push_back({"get_" + base, FK::FloatGet, f.rawOffset});
+                ev.fields.push_back({"set_" + base, FK::FloatSet, f.rawOffset});
+                break;
+            case EntVarsIntrinsicKind::Int:
+                ev.fields.push_back({"get_" + base, FK::IntGet, f.rawOffset});
+                ev.fields.push_back({"set_" + base, FK::IntSet, f.rawOffset});
+                break;
+            case EntVarsIntrinsicKind::Vec:
+                ev.fields.push_back({"get_" + base, FK::VecGet, f.rawOffset});
+                ev.fields.push_back({"set_" + base, FK::VecSet, f.rawOffset});
+                break;
+            }
+        }
+    }
     std::string jitErr;
-    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jitMode), jitErr, m_host->GetEntVarsLayoutDesc())) {
+    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jitMode), jitErr, &jitDescs)) {
         m_host->LogError("[hl_as][jit] Attach failed (continuing with interpreter): " + jitErr);
     } else if (!jitErr.empty()) {
         m_host->LogWarning("[hl_as][jit] " + jitErr);
     }
 
+    m_pool.SetFastJitPolicy(m_jit.IsAttached() && jitMode != JitMode::Off, jitMode == JitMode::SafeFast);
     m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit, &m_entityReplacements,
                      &m_schedules, &m_gameRules);
     if (!m_modules.LoadBaseModule(outError)) {

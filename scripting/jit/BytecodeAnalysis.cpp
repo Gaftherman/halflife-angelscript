@@ -155,6 +155,8 @@ bool AnalyzeBytecode(asIScriptFunction* func, const JitConfig& config, FunctionA
         case asBC_PshV4:
         case asBC_CpyRtoV4:
         case asBC_CpyVtoR4:
+            jit_analysis_detail::RecordLocal(out.locals, ReadBcSWordArg0(bc + pos), LocalKind::Unknown, false);
+            break;
         case asBC_IncVi:
         case asBC_DecVi:
         case asBC_CMPIi:

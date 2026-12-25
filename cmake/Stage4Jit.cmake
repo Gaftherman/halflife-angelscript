@@ -73,7 +73,9 @@ set(HL_AS_JIT_SOURCES
   "${CMAKE_SOURCE_DIR}/scripting/jit/EmitHl1Intrinsics.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/jit/EmitNumeric.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/jit/EmitStackMemory.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/EmitTier2.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/jit/Emitter.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/FastCallBridge.cpp"
 )
 
 add_library(hl_as_jit STATIC ${HL_AS_JIT_SOURCES})
@@ -88,6 +90,7 @@ set_target_properties(hl_as_jit PROPERTIES
   CXX_STANDARD_REQUIRED ON
 )
 if(MSVC)
+  target_compile_definitions(hl_as_jit PRIVATE NOMINMAX)
   set_target_properties(hl_as_jit PROPERTIES
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
   )
@@ -169,6 +172,34 @@ if(HL_BUILD_STAGE4_TESTS)
     )
   endif()
   add_test(NAME stage14_jit_tests COMMAND stage14_jit_tests)
+
+  add_executable(stage15_jit_opt_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage15JitOptTests.cpp")
+  target_compile_features(stage15_jit_opt_tests PRIVATE cxx_std_20)
+  target_link_libraries(stage15_jit_opt_tests PRIVATE hl_script_runtime hl_as_jit)
+  target_compile_definitions(stage15_jit_opt_tests PRIVATE HL_ENABLE_JIT=1)
+  set_target_properties(stage15_jit_opt_tests PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage15_jit_opt_tests PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage15_jit_opt_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage15_jit_opt_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage15_jit_opt_tests COMMAND stage15_jit_opt_tests)
 
   file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tfj_manifest_text)
   string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tfj_match "${_hl_tfj_manifest_text}")
@@ -260,7 +291,7 @@ if(HL_BUILD_STAGE4_TESTS)
   )
 
   if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests stage14_jit_tests test_feature_jit PROPERTIES
+    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

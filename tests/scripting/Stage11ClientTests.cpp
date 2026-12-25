@@ -522,6 +522,9 @@ void BenchTick() {
         const int sinkIdx = mod->GetGlobalVarIndexByName("g_sink");
         Require(sinkIdx >= 0, "g_sink missing");
         outSink = *static_cast<const float*>(mod->GetAddressOfGlobalVar(static_cast<asUINT>(sinkIdx)));
+        if (mode >= 1) {
+            std::cout << "[stage11][jit_post] mode=" << mode << " " << rt.GetJitManager().FormatStatus() << "\n";
+        }
         Require(rt.Shutdown() == 0, "bench shutdown");
         return static_cast<double>(ns) / static_cast<double>(iters);
     };

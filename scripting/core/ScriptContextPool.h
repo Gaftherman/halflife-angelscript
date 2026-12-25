@@ -63,6 +63,7 @@ struct ActiveBudgetState {
     std::uint64_t stepsRemaining = 0;
     std::uint64_t stepsUsed = 0;
     std::uint32_t clockCheckTick = 0;
+    bool deadlineInitialized = false;
     bool timedOut = false;
     bool deadlineExceeded = false;
     bool stepLimitExceeded = false;
@@ -139,6 +140,10 @@ public:
     void AttachUserRuntime(void* runtime) noexcept {
         m_userRuntime = runtime;
     }
+    void SetFastJitPolicy(bool enabled, bool allowSuspendPoll) noexcept {
+        m_fastJitEnabled = enabled;
+        m_fastSuspendPoll = allowSuspendPoll;
+    }
     static void* GetActiveUserRuntime() noexcept;
     static void JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept;
 
@@ -158,22 +163,30 @@ private:
 
     asIScriptEngine* m_engine = nullptr;
     IGoldSrcHost* m_host = nullptr;
+    asIScriptContext* m_fastCtx = nullptr;
+    bool m_fastJitEnabled = false;
+    bool m_fastSuspendPoll = true;
     BudgetConfig m_config;
     PoolStats m_stats;
     std::vector<asIScriptContext*> m_pool;
-    std::vector<std::uint64_t> m_moduleStack;
-    std::vector<bool> m_loadingStack;
+    static constexpr std::size_t kMaxInlineStack = 32;
+    std::array<std::uint64_t, kMaxInlineStack> m_moduleStack{};
+    std::array<std::uint8_t, kMaxInlineStack> m_loadingStack{};
+    std::size_t m_stackDepth = 0;
     std::size_t m_depth = 0;
     ActiveBudgetState* m_activeBudget = nullptr;
     ActiveBudgetState m_ownedBudget;
     void RefreshLoadingByte() noexcept {
-        m_isLoadingByte = (m_loadingOverrideDepth > 0 || (!m_loadingStack.empty() && m_loadingStack.back())) ? 1u : 0u;
+        m_isLoadingByte =
+            (m_loadingOverrideDepth > 0 || (m_stackDepth > 0 && m_loadingStack[m_stackDepth - 1] != 0)) ? 1u : 0u;
     }
 
     std::size_t m_loadingOverrideDepth = 0;
     std::uint8_t m_isLoadingByte = 0;
     bool m_scriptMsgOpen = false;
     void* m_userRuntime = nullptr;
+    ScriptContextPool* m_internalPrevTlsPool = nullptr;
+    void* m_internalPrevTlsRuntime = nullptr;
     bool m_internalOwnsBudget = false;
     bool m_rejectContextRequests = false;
     bool m_callbacksInstalled = false;

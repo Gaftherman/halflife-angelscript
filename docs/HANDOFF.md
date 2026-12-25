@@ -259,6 +259,19 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
   - Track 4 (Linux x86 `server-stage4-linux-x86`): `16/16` CTest PASS (`89.96s`), `hl.so` (`ab15413b...`), `client.so` (`6703f2b0...`), `11/11` server + `5/5` client AOT (0 compiler `-W*` warnings, `fallbacks=0`), `stage11` AOT `vm=12939.7ns m1=568.309ns m2=229.255ns`, `3/3` codegen determinism, live Docker `hlds_linux` `/proc/61/maps` (`aot_funcs=2213 remaining_refs=0`, pre-existing `steamengine.cpp (3319)` exit `139`).
   - Track 5 (Linux x64 `stage4-linux-x64-jit-sanitizers`): `19/19` CTest PASS (`164.69s`), `0` ASan/LSan/UBSan findings (`stage11` MIR JIT `vm=54983ns m1=8151.42ns m2=8243.9ns`).
 
+## Stage 14 Published (`5d1c427ea6bd81fb0c24a2be91b43db4be5ce37e`)
+
+- **Scope:** Removed offline AOT (`external/angelscript-jit`, `angelscript-jit-hl1.patch`, `tools/hl_as_aot_compiler.cpp`, `tools/build_mod_aot.py`; preserved on `archive/hl1-aot-legacy` at `2ae24c82bca76d954e193a180735c3e8909cb336`), added pinned `external/asmjit` (`c5e044a02494a0f01c2399940b7cd50e59880d67`, Zlib), and delivered the clean-room `asIJITCompilerV2` backend under `scripting/jit/` with `test_feature_jit`.
+- **Published:** Fast-forwarded to `exp/angelscript-hl1`, 5/5 CI workflows `success`.
+
+## Stage 15 Checkpoint (In Progress, `codex/hl1-stage15-asmjit-optimizer`)
+
+- **Base SHA:** `5d1c427ea6bd81fb0c24a2be91b43db4be5ce37e` (Stage 14 published).
+- **Submodules (immutable):** `external/angelscript` `4857f0b48a3122967478417c1270ecef1f4fe590`, `external/asbind20` `345570625e978efc0fe1a6f1536f9450490708a4`, `external/asmjit` `c5e044a02494a0f01c2399940b7cd50e59880d67`.
+- **Scope:** Zero-hardcode `JitIntrinsicDescriptors` (`scripting/core/MathTypes.h`), `EmitTier2.{h,cpp}` (virtual stack elision, XMM `Vector` SRA, hoisted `entvars_t` guards with unified `statusReg` and BFS reachability, inline top-level `asBC_RET`), `EmitCalls.cpp` direct native calls, `FastCallBridge.{h,cpp}` (`ExecuteFastVoidNoArgJit`), unified `RegisterVectorAndMath`, `TlsPoolGuard` GC/teardown timeout handling, nested `JitCallSysFunc`/`JitCallThiscall1` timeout propagation, and `stage15_jit_opt_tests`.
+- **Pre-commit results:** Win32 Release (`19/19` PASS, default `/OPT:ICF`, `stage8` `6.10/3.75ns`, `stage9` `6.02-6.27/3.68-4.53ns`, `as_think_fast` `21.20-21.96ns`, `stage11` `359.3/245.1ns`), Linux x86 Release (`19/19` PASS, `stage8` `6.69/4.26ns`, `stage9` `6.59/4.16ns`, `as_think_fast` `20.67ns`, `stage11` `369.36/267.72ns`), Linux x64 ASan/LSan/UBSan (`22/22` PASS, `0` findings).
+- **Pending:** Clean commit, read-only Design Review, independent 5-track Pass 1 verification, `RELEASE.md`, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
+
 ## Candidate Record Template
 
 Fill out for every attempt retained as evidence, including blocked attempts.

@@ -3,12 +3,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <angelscript.h>
+
+#include "scripting/jit/JitConfig.h"
 
 namespace hl::scripting {
 
 struct EntVarsLayoutDesc;
+
+struct JitIntrinsicDescriptors {
+    jit::Vec3IntrinsicConfig vec3;
+    std::vector<jit::MathIntrinsicEntry> mathIntrinsics;
+    std::vector<jit::PodCtorEntry> podCtors;
+    jit::EntVarsIntrinsicConfig entVars;
+    bool directNativeNoThrow = false;
+};
 
 enum class JitMode { Off = 0, SafeFast = 1, MaxPerf = 2 };
 
@@ -16,6 +27,7 @@ struct JitOptions {
     JitMode mode = JitMode::SafeFast;
     bool registerLocals = true;
     bool directNativeCall = true;
+    bool directNativeNoThrow = false;
     bool fastScriptReturn = true;
     bool arrayAccessFastPath = false;
     bool stackElision = false;
@@ -30,12 +42,19 @@ struct JitOptions {
     bool hoistLoopGuards = false;
     bool inlineEntVarsRefcount = false;
     bool inlineSmallCallees = true;
+    bool enableTieredOsr = true;
     bool eager = false;
-    std::size_t hitsBeforeCompile = 250;
+    bool eagerTier2 = false;
+    std::size_t hitsBeforeCompile = 4;
+    std::size_t tier2EntryThreshold = 16;
+    std::size_t tier2BackedgeThreshold = 64;
 };
 
 struct JitStats {
     std::size_t compiledFunctions = 0;
+    std::size_t tier1Functions = 0;
+    std::size_t tier2Functions = 0;
+    std::size_t osrUpgrades = 0;
     std::size_t releasedFunctions = 0;
     std::size_t fallbackFunctions = 0;
     std::size_t totalCodeBytes = 0;
@@ -44,6 +63,7 @@ struct JitStats {
     std::size_t directNativeCalls = 0;
     std::size_t inlinedCallees = 0;
     std::size_t hoistedGuards = 0;
+    std::size_t fastEntries = 0;
 };
 
 class ScriptJitManager {
@@ -59,7 +79,7 @@ public:
     static bool HasNativeJitBackend() noexcept;
 
     bool Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError,
-                const EntVarsLayoutDesc* entVarsLayout = nullptr);
+                const JitIntrinsicDescriptors* descriptors = nullptr);
     void DetachBeforeEngineShutdown() noexcept;
     void ResetAfterEngineShutdown() noexcept;
 

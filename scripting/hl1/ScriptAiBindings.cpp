@@ -1286,25 +1286,6 @@ void HlMessageEnd() {
     rt->GetHost().MessageEnd();
 }
 
-float HlDotProduct(const Vec3Value& a, const Vec3Value& b) noexcept {
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-float HlSqrtf(float x) noexcept {
-    return std::sqrt(x);
-}
-float HlSinf(float x) noexcept {
-    return std::sin(x);
-}
-float HlCosf(float x) noexcept {
-    return std::cos(x);
-}
-float HlFabsf(float x) noexcept {
-    return std::fabs(x);
-}
-float HlAtan2f(float y, float x) noexcept {
-    return std::atan2(y, x);
-}
-
 bool NativeEntityIsBSPModel(const void* h) {
     return EngineIsEntityBSPModel(h);
 }
@@ -2035,13 +2016,7 @@ int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
         !reg("void WRITE_COORD(float)", asFUNCTION(HlWriteCoord), "WRITE_COORD") ||
         !reg("void WRITE_STRING(const string &in)", asFUNCTION(HlWriteString), "WRITE_STRING") ||
         !reg("void WRITE_ENTITY(int)", asFUNCTION(HlWriteEntity), "WRITE_ENTITY") ||
-        !reg("void MESSAGE_END()", asFUNCTION(HlMessageEnd), "MESSAGE_END") ||
-        !reg("float DotProduct(const Vector &in, const Vector &in)", asFUNCTION(HlDotProduct), "DotProduct") ||
-        !reg("float sqrtf(float)", asFUNCTION(HlSqrtf), "sqrtf") ||
-        !reg("float sinf(float)", asFUNCTION(HlSinf), "sinf") ||
-        !reg("float cosf(float)", asFUNCTION(HlCosf), "cosf") ||
-        !reg("float fabsf(float)", asFUNCTION(HlFabsf), "fabsf") ||
-        !reg("float atan2f(float, float)", asFUNCTION(HlAtan2f), "atan2f")) {
+        !reg("void MESSAGE_END()", asFUNCTION(HlMessageEnd), "MESSAGE_END")) {
         return rc;
     }
 

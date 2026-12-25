@@ -15,7 +15,14 @@ bool JitEmitter::EmitControlFlow(std::size_t index, const DecodedInst& inst, boo
         const int rel = ReadBcIntArg(ip, 1);
         const std::int64_t targetWord = static_cast<std::int64_t>(inst.wordOffset) + inst.sizeWords + rel;
         if (inst.isBackedge) {
-            EmitBackedgePoll(ip);
+            asPWORD osrArg = 0;
+            if (targetWord >= 0) {
+                const auto tgtIt = m_analysis.wordOffsetToInst.find(static_cast<std::size_t>(targetWord));
+                if (tgtIt != m_analysis.wordOffsetToInst.end()) {
+                    osrArg = FindLoopHeaderJitArg(tgtIt->second);
+                }
+            }
+            EmitBackedgePoll(ip, osrArg);
         }
         if (targetWord >= 0) {
             m_cc.jmp(LabelForWordOffset(static_cast<std::size_t>(targetWord)));
@@ -41,7 +48,12 @@ bool JitEmitter::EmitControlFlow(std::size_t index, const DecodedInst& inst, boo
         asmjit::x86::Gp v = m_cc.new_gp32("vr_cmp");
         m_cc.mov(v, RegPtr(kRegValueRegister, 4));
         m_cc.test(v, v);
-        if (inst.isBackedge && !m_config.ignoreSuspend && m_config.backedgeSuspendPoll) {
+        if (inst.isBackedge && (!m_config.ignoreSuspend && m_config.backedgeSuspendPoll || m_osrSlot != nullptr)) {
+            asPWORD osrArg = 0;
+            const auto tgtIt = m_analysis.wordOffsetToInst.find(static_cast<std::size_t>(targetWord));
+            if (tgtIt != m_analysis.wordOffsetToInst.end()) {
+                osrArg = FindLoopHeaderJitArg(tgtIt->second);
+            }
             asmjit::Label fallthrough = m_cc.new_label();
             switch (inst.opcode) {
             case asBC_JZ:
@@ -65,7 +77,7 @@ bool JitEmitter::EmitControlFlow(std::size_t index, const DecodedInst& inst, boo
             default:
                 break;
             }
-            EmitBackedgePoll(ip);
+            EmitBackedgePoll(ip, osrArg);
             m_cc.jmp(target);
             m_cc.bind(fallthrough);
         } else {
@@ -106,14 +118,19 @@ bool JitEmitter::EmitControlFlow(std::size_t index, const DecodedInst& inst, boo
         asmjit::x86::Gp v = m_cc.new_gp32("vr_low");
         m_cc.movzx(v, RegPtr(kRegValueRegister, 1));
         m_cc.test(v, v);
-        if (inst.isBackedge && !m_config.ignoreSuspend && m_config.backedgeSuspendPoll) {
+        if (inst.isBackedge && (!m_config.ignoreSuspend && m_config.backedgeSuspendPoll || m_osrSlot != nullptr)) {
+            asPWORD osrArg = 0;
+            const auto tgtIt = m_analysis.wordOffsetToInst.find(static_cast<std::size_t>(targetWord));
+            if (tgtIt != m_analysis.wordOffsetToInst.end()) {
+                osrArg = FindLoopHeaderJitArg(tgtIt->second);
+            }
             asmjit::Label fallthrough = m_cc.new_label();
             if (inst.opcode == asBC_JLowZ) {
                 m_cc.jnz(fallthrough);
             } else {
                 m_cc.jz(fallthrough);
             }
-            EmitBackedgePoll(ip);
+            EmitBackedgePoll(ip, osrArg);
             m_cc.jmp(target);
             m_cc.bind(fallthrough);
         } else {
@@ -226,6 +243,14 @@ bool JitEmitter::EmitControlFlow(std::size_t index, const DecodedInst& inst, boo
         return true;
     }
     case asBC_RET: {
+        asmjit::Label slowRet = m_cc.new_label();
+        asmjit::x86::Gp ctx = m_cc.new_gp_ptr("ret_ctx");
+        m_cc.mov(ctx, RegPtr(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
+        m_cc.cmp(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxCallStackLen)), asmjit::imm(0));
+        m_cc.jne(slowRet);
+        m_cc.mov(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_FINISHED));
+        m_cc.jmp(m_exitLabel);
+        m_cc.bind(slowRet);
         EmitFlushSp();
         asmjit::InvokeNode* call = nullptr;
         m_cc.invoke(asmjit::Out(call), asmjit::imm(&JitRet),
@@ -250,7 +275,7 @@ bool JitEmitter::TryEmitFusedCmpBranch(std::size_t cmpIndex, const DecodedInst& 
     if (jmpInst.isJumpTarget || jmpInst.hasJitEntry) {
         return false;
     }
-    if (jmpInst.isBackedge && !m_config.ignoreSuspend && m_config.backedgeSuspendPoll) {
+    if (jmpInst.isBackedge && ((!m_config.ignoreSuspend && m_config.backedgeSuspendPoll) || m_osrSlot != nullptr)) {
         return false;
     }
 

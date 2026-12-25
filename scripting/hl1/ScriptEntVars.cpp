@@ -246,6 +246,7 @@ void ScriptEntVars::RefreshRawBinding() noexcept {
 }
 
 void ScriptEntVars::FillIntrinsicLayout(EntVarsLayoutDesc& out) noexcept {
+    out.typeName = "entvars_t";
     out.rawPtrOffset = offsetof(ScriptEntVars, m_rawEntVars);
     out.liveEpochPtrOffset = offsetof(ScriptEntVars, m_liveEpochPtr);
     out.cachedEpochOffset = offsetof(ScriptEntVars, m_cachedEpoch);
@@ -497,7 +498,7 @@ Vec3Value ScriptGlobalVars::GetVUp() const noexcept {
 }
 
 int RegisterGoldSrcTypes(asIScriptEngine& engine, ScriptRuntime& runtime, std::string& outError) {
-    int rc = RegisterVectorType(engine, outError);
+    int rc = RegisterVectorAndMath(engine, outError);
     if (rc < 0)
         return rc;
 

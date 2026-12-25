@@ -54,7 +54,7 @@ asQWORD JitPowU64(asQWORD a, asQWORD b, asSVMRegisters* regs, asDWORD* curIp);
 float JitPowF(float a, float b);
 double JitPowD(double a, double b);
 
-void JitEntVarsDestroy(void* obj);
+asDWORD JitTriggerTier2Osr(asSVMRegisters* regs, asPWORD slotPtr, asPWORD targetJitArg);
 
 // Safe C++ exception boundary wrappers for direct native calls.
 asDWORD JitDirectCdecl0(asSVMRegisters* regs, asDWORD* curIp, asPWORD fnPtr);

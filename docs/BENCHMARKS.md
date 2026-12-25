@@ -254,3 +254,38 @@ Note: In Stage 14, `stage7`/`stage8`/`stage9` invoke the timed loop function onl
 | `stage11_client_tests` | Linux x86 `asmjit-x86` | client HUD/event | `12,563.0 ns` | `8,077.7 ns` (`1.56x`) | `7,328.2 ns` | **`1.71x`** |
 
 `stage9_jit009_bench` fast `Think()` (`ExecuteVoidNoArgFast`): Win32 `110.25 ns` (vs C++ `0.42 ns`), Linux x86 `123.33 ns` (vs C++ `0.63 ns`).
+
+## Stage 15 Update: Tiered Tier 2 Optimizer, Vector SRA, Hoisted Guards, and Fast-Call Bridge
+
+All numbers below come directly from the Stage 15 pre-commit verification runs (Win32 Release `/MT` with default `/OPT:ICF`, Linux x86-32 Release GCC 13 `-m32`, Linux x64 `RelWithDebInfo` with strict ASan/LSan/UBSan and `0` findings). Note that on Linux x64, `cpp_inlined` and `cpp_virtual_hl1` are sanitizer-instrumented while JIT-emitted machine code is not, so x64 ratios vs C++ are not directly comparable to uninstrumented x86 Release builds.
+
+### Server & Client Benchmarks (Stage 15 vs Stage 14)
+
+| Suite | Platform | C++ Inlined / Virtual (ns) | Mode 0 VM (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M1 / M2 vs VM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `stage8_universal_api_bench` | **Win32 `asmjit-x86`** | `2.36 / 3.22` | `632.38` | **`6.10`** | **`3.75`** | **`103.67x / 168.64x`** (`1.16x` vs C++ virt) |
+| `stage8_universal_api_bench` | **Linux x86 `asmjit-x86`** | `1.28 / 2.94` | `739.50` | **`6.69`** | **`4.26`** | **`110.51x / 173.41x`** (`1.45x` vs C++ virt) |
+| `stage8_universal_api_bench` | **Linux x64 `asmjit-x64`** (ASan/UBSan) | `3.92 / 17.30` | `3226.23` | **`5.19`** | **`3.89`** | **`621.67x / 830.40x`** |
+| `stage9_jit009_bench` | **Win32 `asmjit-x86`** (5/5 runs) | `1.68-1.71 / 3.14-3.22` | `593.51-611.78` | **`6.02-6.27`** | **`3.68-4.53`** | **`94.66-100.60x / 132.56-166.25x`** (`1.17-1.44x` vs C++ virt) |
+| `stage9_jit009_bench` | **Linux x86 `asmjit-x86`** | `1.27 / 2.97` | `717.49` | **`6.59`** | **`4.16`** | **`108.81x / 172.44x`** (`1.40x` vs C++ virt) |
+| `stage9_jit009_bench` | **Linux x64 `asmjit-x64`** (ASan/UBSan) | `4.18 / 36.87` | `3131.41` | **`16.25`** | **`3.93`** | **`192.72x / 797.73x`** |
+| `stage11_client_tests` | **Win32 `asmjit-x86`** | client HUD/event | `10043.6` | **`359.3`** | **`245.1`** | **`27.95x / 40.98x`** |
+| `stage11_client_tests` | **Linux x86 `asmjit-x86`** | client HUD/event | `12692.0` | **`369.36`** | **`267.72`** | **`34.36x / 47.41x`** |
+| `stage11_client_tests` | **Linux x64 `asmjit-x64`** (ASan/UBSan) | client HUD/event | `202132.0` | **`3034.22`** | **`2426.84`** | **`66.62x / 83.29x`** |
+| `stage7_weapon_perf_tests --bench` | **Win32 `asmjit-x86`** | `6.50` | `573.56` | `232.69` | `196.41` | `2.47x / 2.92x` |
+| `stage7_weapon_perf_tests --bench` | **Linux x86 `asmjit-x86`** | `1.17` | `652.49` | `272.75` | `241.54` | `2.39x / 2.70x` |
+| `stage7_weapon_perf_tests --bench` | **Linux x64 `asmjit-x64`** (ASan/UBSan) | `22.45` | `3422.62` | `1372.38` | `1416.97` | `2.49x / 2.42x` |
+
+### `stage4_jit_tests` (20x `ComputeSum(40)` + `CScriptArray::opIndex` + `MathSqrt`)
+
+| Platform & Backend | Mode 0 VM (`total_us` / `inv_p50`) | Mode 1 `SafeFast` (`total_us` / `inv_p50` / `inv_p99`) | Mode 2 `MaxPerf` (`total_us` / `inv_p50` / `inv_p99`) |
+| --- | ---: | ---: | ---: |
+| **Win32 `asmjit-x86`** | `4,103 / 200` | `604 / 14 / 91` | `152 / 7 / 8` |
+| **Linux x86 `asmjit-x86`** | `2,650 / 127` | `265 / 6 / 29` | `128 / 4 / 12` |
+| **Linux x64 `asmjit-x64`** (ASan/UBSan) | `15,334 / 727` | `1,199 / 10 / 227` | `211 / 8 / 19` |
+
+### Fast-Call Bridge (`ExecuteVoidNoArgFast` `Think()`) & Tier 2 Telemetry
+
+- `stage9_jit009_bench` `as_think_fast`: **Win32 `21.20-21.96 ns`** (5/5 runs, down from `110.25 ns`), **Linux x86 `20.67 ns`** (down from `123.33 ns`), **Linux x64 ASan `80.03 ns`**.
+- `stage9_jit009_bench` JIT counters: Mode 1 `osr_upgrades=1`, `hoisted_guards=1`, `fallback_funcs=0`; Mode 2 `compiled_funcs=599`, `tier2_funcs=14`, `direct_native=507`, `hoisted_guards=3`, `fast_entries=50295`, `fallback_funcs=0`.
+- `stage15_jit_opt_tests` `ev_hoist`: `hoisted_guards=4`, `tier2=3` in both Mode 1 and Mode 2 across all 3 platforms.

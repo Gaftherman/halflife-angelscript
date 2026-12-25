@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 
+#include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/ContextLayout.h"
 
@@ -10,13 +11,23 @@ namespace hl::scripting::jit {
 
 JitEmitter::JitEmitter(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
                        const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
-                       JitCompilerStats& stats)
+                       JitCompilerStats& stats, Tier1OsrSlot* osrSlot)
     : m_cc(cc), m_func(func), m_bc(bc), m_analysis(analysis), m_config(config), m_caps(caps), m_stats(stats),
-      m_engine(static_cast<asCScriptEngine*>(func->GetEngine())), m_useAvx(config.allowAvx2 && caps.hasAvx2) {
+      m_osrSlot(osrSlot), m_engine(static_cast<asCScriptEngine*>(func->GetEngine())),
+      m_useAvx(config.allowAvx2 && caps.hasAvx2), m_useSse41(caps.hasSse41) {
     if (m_config.entVars.IsValid()) {
         m_entVarsFieldMap.reserve(m_config.entVars.fields.size());
         for (std::size_t i = 0; i < m_config.entVars.fields.size(); ++i) {
             m_entVarsFieldMap[m_config.entVars.fields[i].methodName] = i;
+        }
+    }
+    if (!m_config.mathIntrinsics.empty()) {
+        m_mathIntrinsicMap.reserve(m_config.mathIntrinsics.size());
+        for (std::size_t i = 0; i < m_config.mathIntrinsics.size(); ++i) {
+            const auto& entry = m_config.mathIntrinsics[i];
+            if (!entry.name.empty() && entry.funcPtr != 0) {
+                m_mathIntrinsicMap[entry.name] = i;
+            }
         }
     }
 }
@@ -46,6 +57,25 @@ asmjit::Label JitEmitter::LabelForWordOffset(std::size_t wordOffset) const {
     return m_instLabels[it->second];
 }
 
+asPWORD JitEmitter::FindLoopHeaderJitArg(std::size_t instIndex) const noexcept {
+    if (instIndex >= m_analysis.insts.size()) {
+        return 0;
+    }
+    if (m_analysis.insts[instIndex].hasJitEntry) {
+        return m_analysis.insts[instIndex].jitEntryArg;
+    }
+    for (std::size_t k = instIndex; k < std::min(instIndex + 8, m_analysis.insts.size()); ++k) {
+        const auto& ins = m_analysis.insts[k];
+        if (ins.hasJitEntry) {
+            return ins.jitEntryArg;
+        }
+        if (ins.opcode != asBC_LABEL && ins.opcode != asBC_Block && ins.opcode != asBC_SUSPEND) {
+            break;
+        }
+    }
+    return 0;
+}
+
 void JitEmitter::EmitFlushSp() {
     m_cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), m_spPtr);
     m_cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), m_fpPtr);
@@ -70,7 +100,31 @@ void JitEmitter::EmitReturnIfNonZero(const asmjit::x86::Gp& flag) {
     m_cc.jnz(m_exitLabel);
 }
 
-void JitEmitter::EmitBackedgePoll(const asDWORD* nextIp) {
+void JitEmitter::EmitBackedgePoll(const asDWORD* nextIp, asPWORD osrTargetJitArg) {
+    if (m_osrSlot != nullptr) {
+        asmjit::x86::Gp slotReg = m_cc.new_gp_ptr("osr_slot");
+        asmjit::Label skipOsr = m_cc.new_label();
+        m_cc.mov(slotReg, asmjit::imm(m_osrSlot));
+        m_cc.cmp(asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, failed))),
+                 asmjit::imm(0));
+        m_cc.jne(skipOsr);
+        m_cc.lock().sub(asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, hotCounter))),
+                        asmjit::imm(1));
+        m_cc.jg(skipOsr);
+        EmitFlushSp();
+        asmjit::x86::Gp osrStop = m_cc.new_gp32("osr_stop");
+        asmjit::InvokeNode* osrCall = nullptr;
+        m_cc.invoke(asmjit::Out(osrCall), asmjit::imm(&JitTriggerTier2Osr),
+                    asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asPWORD, asPWORD>());
+        osrCall->set_arg(0, m_regsPtr);
+        osrCall->set_arg(1, asmjit::imm(m_osrSlot));
+        osrCall->set_arg(2, asmjit::imm(osrTargetJitArg));
+        osrCall->set_ret(0, osrStop);
+        EmitReturnIfNonZero(osrStop);
+        EmitReloadRegs();
+        m_cc.bind(skipOsr);
+    }
+
     if (m_config.ignoreSuspend || !m_config.backedgeSuspendPoll) {
         return;
     }
@@ -195,9 +249,34 @@ bool JitEmitter::EmitInstruction(std::size_t index, bool& consumedNext) {
     consumedNext = false;
 
     if (inst.opcode == asBC_JitEntry) {
-        if (index == m_analysis.jitEntries[0].instIndex && m_analysis.hasCallsOrAllocs && !m_config.ignoreSuspend &&
-            m_config.backedgeSuspendPoll) {
-            EmitEntryPoll(m_bc + inst.wordOffset + inst.sizeWords);
+        if (index == m_analysis.jitEntries[0].instIndex) {
+            if (m_osrSlot != nullptr) {
+                asmjit::x86::Gp slotReg = m_cc.new_gp_ptr("eosr_slot");
+                asmjit::Label skipOsr = m_cc.new_label();
+                m_cc.mov(slotReg, asmjit::imm(m_osrSlot));
+                m_cc.cmp(asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, failed))),
+                         asmjit::imm(0));
+                m_cc.jne(skipOsr);
+                m_cc.lock().sub(
+                    asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, hotCounter))),
+                    asmjit::imm(1));
+                m_cc.jg(skipOsr);
+                EmitFlushSp();
+                asmjit::x86::Gp osrStop = m_cc.new_gp32("eosr_stop");
+                asmjit::InvokeNode* osrCall = nullptr;
+                m_cc.invoke(asmjit::Out(osrCall), asmjit::imm(&JitTriggerTier2Osr),
+                            asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asPWORD, asPWORD>());
+                osrCall->set_arg(0, m_regsPtr);
+                osrCall->set_arg(1, asmjit::imm(m_osrSlot));
+                osrCall->set_arg(2, asmjit::imm(inst.jitEntryArg));
+                osrCall->set_ret(0, osrStop);
+                EmitReturnIfNonZero(osrStop);
+                EmitReloadRegs();
+                m_cc.bind(skipOsr);
+            }
+            if (m_analysis.hasCallsOrAllocs && !m_config.ignoreSuspend && m_config.backedgeSuspendPoll) {
+                EmitEntryPoll(m_bc + inst.wordOffset + inst.sizeWords);
+            }
         }
         return true;
     }

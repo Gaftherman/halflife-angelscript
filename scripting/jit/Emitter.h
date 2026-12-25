@@ -17,10 +17,13 @@ class asCScriptFunction;
 
 namespace hl::scripting::jit {
 
+struct Tier1OsrSlot;
+
 class JitEmitter {
 public:
     JitEmitter(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc, const FunctionAnalysis& analysis,
-               const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats);
+               const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats,
+               Tier1OsrSlot* osrSlot = nullptr);
 
     bool Emit();
 
@@ -31,12 +34,17 @@ private:
     bool EmitStackMemory(std::size_t index, const DecodedInst& inst);
     bool EmitCalls(std::size_t index, const DecodedInst& inst);
     bool TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst, asCScriptFunction* callee);
+    bool TryEmitDirectNativeCall(std::size_t index, const DecodedInst& inst, asCScriptFunction* callee);
+
+    void EmitEntVarsValidate(const asmjit::x86::Gp& wrapper, const asmjit::x86::Gp& raw, bool forWrite,
+                             const asmjit::Label& slowPath);
+    void EmitSysFuncSlowPath(const asDWORD* ip, asDWORD funcId, const asmjit::Label& done);
 
     void EmitBailToVm(const asDWORD* ip);
     void EmitReturnIfNonZero(const asmjit::x86::Gp& flag);
     void EmitFlushSp();
     void EmitReloadRegs();
-    void EmitBackedgePoll(const asDWORD* nextIp);
+    void EmitBackedgePoll(const asDWORD* nextIp, asPWORD osrTargetJitArg = 0);
     void EmitEntryPoll(const asDWORD* entryIp);
     void EmitFloatCmpToValueReg(bool isDouble, short var0, short var1);
     bool TryEmitFusedCmpBranch(std::size_t cmpIndex, const DecodedInst& cmpInst, const DecodedInst& jmpInst);
@@ -47,6 +55,7 @@ private:
 
     asmjit::Label LabelForInst(std::size_t index) const noexcept;
     asmjit::Label LabelForWordOffset(std::size_t wordOffset) const;
+    asPWORD FindLoopHeaderJitArg(std::size_t instIndex) const noexcept;
 
     asmjit::x86::Compiler& m_cc;
     asIScriptFunction* m_func = nullptr;
@@ -55,6 +64,7 @@ private:
     const JitConfig& m_config;
     const CpuCapabilities& m_caps;
     JitCompilerStats& m_stats;
+    Tier1OsrSlot* m_osrSlot = nullptr;
 
     asmjit::x86::Gp m_regsPtr;
     asmjit::x86::Gp m_jitArg;
@@ -68,8 +78,10 @@ private:
     bool m_lastWasExit = false;
 
     std::unordered_map<std::string, std::size_t> m_entVarsFieldMap;
+    std::unordered_map<std::string, std::size_t> m_mathIntrinsicMap;
     asCScriptEngine* m_engine = nullptr;
     bool m_useAvx = false;
+    bool m_useSse41 = false;
 };
 
 } // namespace hl::scripting::jit

@@ -9,10 +9,10 @@
 
 #include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/BytecodeHelpers.h"
+#include "scripting/jit/FastCallBridge.h"
 #include "scripting/jit/JitCpuFeatures.h"
 #endif
 #include "scripting/core/ScriptContextPool.h"
-#include "scripting/hl1/IGoldSrcHost.h"
 
 namespace hl::scripting {
 
@@ -82,6 +82,9 @@ const jit::ArrayAccessLayout& CachedArrayLayout() {
 JitStats CopyStats(const jit::JitCompilerStats& src) noexcept {
     JitStats dst;
     dst.compiledFunctions = src.compiledFunctions;
+    dst.tier1Functions = src.tier1Functions;
+    dst.tier2Functions = src.tier2Functions;
+    dst.osrUpgrades = src.osrUpgrades;
     dst.releasedFunctions = src.releasedFunctions;
     dst.fallbackFunctions = src.fallbackFunctions;
     dst.totalCodeBytes = src.totalCodeBytes;
@@ -90,6 +93,7 @@ JitStats CopyStats(const jit::JitCompilerStats& src) noexcept {
     dst.directNativeCalls = src.directNativeCalls;
     dst.inlinedCallees = src.inlinedCallees;
     dst.hoistedGuards = src.hoistedGuards;
+    dst.fastEntries = static_cast<std::size_t>(jit::GetFastEntryCount());
     return dst;
 }
 
@@ -108,6 +112,7 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
     if (mode == JitMode::Off) {
         opts.registerLocals = false;
         opts.directNativeCall = false;
+        opts.directNativeNoThrow = false;
         opts.fastScriptReturn = false;
         opts.arrayAccessFastPath = false;
         opts.stackElision = false;
@@ -117,12 +122,21 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.vec3Intrinsic = false;
         opts.mathIntrinsic = false;
         opts.entVarsUnchecked = false;
+        opts.podCtorIntrinsic = false;
+        opts.scalarReplaceVec3 = false;
+        opts.hoistLoopGuards = false;
+        opts.inlineEntVarsRefcount = false;
         opts.inlineSmallCallees = false;
+        opts.enableTieredOsr = false;
         opts.eager = false;
+        opts.eagerTier2 = false;
         opts.hitsBeforeCompile = 0;
+        opts.tier2EntryThreshold = 0;
+        opts.tier2BackedgeThreshold = 0;
     } else if (mode == JitMode::SafeFast) {
         opts.registerLocals = true;
         opts.directNativeCall = true;
+        opts.directNativeNoThrow = true;
         opts.fastScriptReturn = true;
         opts.arrayAccessFastPath = true;
         opts.stackElision = true;
@@ -137,11 +151,16 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
         opts.inlineSmallCallees = true;
+        opts.enableTieredOsr = true;
         opts.eager = false;
-        opts.hitsBeforeCompile = 8;
+        opts.eagerTier2 = false;
+        opts.hitsBeforeCompile = 4;
+        opts.tier2EntryThreshold = 16;
+        opts.tier2BackedgeThreshold = 64;
     } else {
         opts.registerLocals = true;
         opts.directNativeCall = true;
+        opts.directNativeNoThrow = true;
         opts.fastScriptReturn = true;
         opts.arrayAccessFastPath = true;
         opts.stackElision = true;
@@ -156,8 +175,12 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
         opts.inlineSmallCallees = true;
+        opts.enableTieredOsr = false;
         opts.eager = true;
+        opts.eagerTier2 = true;
         opts.hitsBeforeCompile = 0;
+        opts.tier2EntryThreshold = 0;
+        opts.tier2BackedgeThreshold = 0;
     }
     return opts;
 }
@@ -183,7 +206,7 @@ bool ScriptJitManager::HasNativeJitBackend() noexcept {
 }
 
 bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options, std::string& outError,
-                              const EntVarsLayoutDesc* entVarsLayout) {
+                              const JitIntrinsicDescriptors* descriptors) {
     outError.clear();
     if (m_jitHandle != nullptr || m_engine != nullptr) {
         DetachBeforeEngineShutdown();
@@ -227,68 +250,48 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         }
     }
 
+    const bool fastPathsAllowed = (options.ignoreSuspend || options.backedgeSuspendPoll);
+
     jit::JitConfig cfg;
     cfg.eager = options.eager;
+    cfg.eagerTier2 = options.eagerTier2;
     cfg.hitsBeforeCompile = options.hitsBeforeCompile;
+    cfg.tier2EntryThreshold = options.tier2EntryThreshold;
+    cfg.tier2BackedgeThreshold = options.tier2BackedgeThreshold;
+    cfg.enableTieredOsr = options.enableTieredOsr;
     cfg.registerLocals = options.registerLocals;
     cfg.directNativeCall = options.directNativeCall;
+    cfg.directNativeNoThrow =
+        options.directNativeNoThrow || (descriptors != nullptr && descriptors->directNativeNoThrow);
     cfg.fastScriptReturn = options.fastScriptReturn;
     cfg.backedgeSuspendPoll = options.backedgeSuspendPoll;
     cfg.ignoreSuspend = options.ignoreSuspend;
-    cfg.vec3Intrinsic = options.vec3Intrinsic;
-    cfg.mathIntrinsic = options.mathIntrinsic;
-    cfg.podCtorIntrinsic = options.podCtorIntrinsic;
-    cfg.scalarReplaceVec3 = options.scalarReplaceVec3;
-    cfg.hoistLoopGuards = options.hoistLoopGuards;
-    cfg.inlineEntVarsRefcount = options.inlineEntVarsRefcount;
+    cfg.vec3Intrinsic = options.vec3Intrinsic && fastPathsAllowed;
+    cfg.mathIntrinsic = options.mathIntrinsic && fastPathsAllowed;
+    cfg.podCtorIntrinsic = options.podCtorIntrinsic && fastPathsAllowed;
+    cfg.scalarReplaceVec3 = options.scalarReplaceVec3 && fastPathsAllowed;
+    cfg.hoistLoopGuards = options.hoistLoopGuards && fastPathsAllowed;
+    cfg.inlineEntVarsRefcount = options.inlineEntVarsRefcount && fastPathsAllowed;
     cfg.entVarsUnchecked = options.entVarsUnchecked;
-    cfg.inlineSmallCallees = options.inlineSmallCallees;
-    cfg.arrayAccessFastPath = options.arrayAccessFastPath && (options.ignoreSuspend || options.backedgeSuspendPoll);
+    cfg.inlineSmallCallees = options.inlineSmallCallees && fastPathsAllowed;
+    cfg.arrayAccessFastPath = options.arrayAccessFastPath && fastPathsAllowed;
     if (cfg.arrayAccessFastPath) {
         cfg.arrayAccess = CachedArrayLayout();
     }
-    if (options.podCtorIntrinsic && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
-        using PK = jit::PodCtorKind;
-        cfg.podCtors = {
-            {"Vector", PK::ZeroInit, 12, 0}, {"Vector", PK::Vec3XYZ, 12, 0}, {"EHANDLE", PK::FillInt32, 20, -1},
-            {"Task", PK::ZeroInit, 8, 0},    {"Task", PK::IntFloat, 8, 0},
-        };
-    }
-    if (entVarsLayout != nullptr && entVarsLayout->valid && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
-        using FK = jit::EntVarsFieldKind;
-        auto& ev = cfg.entVars;
-        ev.typeName = "entvars_t";
-        ev.unchecked = options.entVarsUnchecked;
-        ev.inlineRefcount = options.inlineEntVarsRefcount;
-        ev.rawPtrOffset = entVarsLayout->rawPtrOffset;
-        ev.liveEpochPtrOffset = entVarsLayout->liveEpochPtrOffset;
-        ev.cachedEpochOffset = entVarsLayout->cachedEpochOffset;
-        ev.liveFreePtrOffset = entVarsLayout->liveFreePtrOffset;
-        ev.liveSerialPtrOffset = entVarsLayout->liveSerialPtrOffset;
-        ev.cachedSerialOffset = entVarsLayout->cachedSerialOffset;
-        ev.isLoadingPtrOffset = entVarsLayout->isLoadingPtrOffset;
-        ev.refCountOffset = entVarsLayout->refCountOffset;
-        ev.fields.clear();
-        ev.fields.reserve(entVarsLayout->fields.size() * 2);
-        for (const auto& f : entVarsLayout->fields) {
-            if (f.name == nullptr) {
-                continue;
-            }
-            const std::string base(f.name);
-            switch (f.kind) {
-            case EntVarsIntrinsicKind::Float:
-                ev.fields.push_back({"get_" + base, FK::FloatGet, f.rawOffset});
-                ev.fields.push_back({"set_" + base, FK::FloatSet, f.rawOffset});
-                break;
-            case EntVarsIntrinsicKind::Int:
-                ev.fields.push_back({"get_" + base, FK::IntGet, f.rawOffset});
-                ev.fields.push_back({"set_" + base, FK::IntSet, f.rawOffset});
-                break;
-            case EntVarsIntrinsicKind::Vec:
-                ev.fields.push_back({"get_" + base, FK::VecGet, f.rawOffset});
-                ev.fields.push_back({"set_" + base, FK::VecSet, f.rawOffset});
-                break;
-            }
+    if (descriptors != nullptr && fastPathsAllowed) {
+        if (cfg.vec3Intrinsic) {
+            cfg.vec3 = descriptors->vec3;
+        }
+        if (cfg.mathIntrinsic) {
+            cfg.mathIntrinsics = descriptors->mathIntrinsics;
+        }
+        if (cfg.podCtorIntrinsic) {
+            cfg.podCtors = descriptors->podCtors;
+        }
+        if (descriptors->entVars.IsValid()) {
+            cfg.entVars = descriptors->entVars;
+            cfg.entVars.unchecked = options.entVarsUnchecked;
+            cfg.entVars.inlineRefcount = options.inlineEntVarsRefcount;
         }
     }
 
@@ -319,7 +322,6 @@ void ScriptJitManager::DetachBeforeEngineShutdown() noexcept {
             if (m_options.backedgeSuspendPoll && !m_options.ignoreSuspend) {
                 jit::SetPollStepsCallback(nullptr);
             }
-            // Keep jitCompiler set until ShutDownAndRelease finishes invoking CleanFunction.
         }
 #endif
     }
@@ -379,9 +381,12 @@ std::string ScriptJitManager::FormatStatus() const {
     oss << "[hl_as] jit"
         << " backend=" << BackendName() << " isa=" << CpuIsaSummary() << " attached=" << (IsAttached() ? 1 : 0)
         << " mode=" << static_cast<int>(m_options.mode) << " compiled_funcs=" << s.compiledFunctions
-        << " released_funcs=" << s.releasedFunctions << " fallback_funcs=" << s.fallbackFunctions
-        << " code_bytes=" << s.totalCodeBytes << " active_code_bytes=" << s.activeCodeBytes
-        << " intrinsics=" << s.intrinsicHits << " direct_native=" << s.directNativeCalls;
+        << " tier1_funcs=" << s.tier1Functions << " tier2_funcs=" << s.tier2Functions
+        << " osr_upgrades=" << s.osrUpgrades << " released_funcs=" << s.releasedFunctions
+        << " fallback_funcs=" << s.fallbackFunctions << " code_bytes=" << s.totalCodeBytes
+        << " active_code_bytes=" << s.activeCodeBytes << " intrinsics=" << s.intrinsicHits
+        << " direct_native=" << s.directNativeCalls << " inlined_callees=" << s.inlinedCallees
+        << " hoisted_guards=" << s.hoistedGuards << " fast_entries=" << s.fastEntries;
     return oss.str();
 }
 

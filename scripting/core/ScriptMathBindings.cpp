@@ -1,10 +1,12 @@
 #include "scripting/core/ScriptMathBindings.h"
 
 #include <cmath>
+#include <cstddef>
 #include <new>
 #include <type_traits>
 
-#include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/core/MathTypes.h"
+#include "scripting/jit/JitConfig.h"
 
 namespace hl::scripting {
 
@@ -244,6 +246,34 @@ int RegisterVectorAndMath(asIScriptEngine& engine, std::string& outError) {
     if (rc < 0)
         return rc;
     return RegisterMathHelpers(engine, outError);
+}
+
+void FillVec3JitDescriptors(jit::Vec3IntrinsicConfig& outVec3, std::vector<jit::PodCtorEntry>& outPodCtors) {
+    outVec3.typeName = "Vector";
+    outVec3.sizeBytes = static_cast<std::uint32_t>(sizeof(Vec3Value));
+    outVec3.xOffset = offsetof(Vec3Value, x);
+    outVec3.yOffset = offsetof(Vec3Value, y);
+    outVec3.zOffset = offsetof(Vec3Value, z);
+
+    outPodCtors.push_back({"Vector", jit::PodCtorKind::ZeroInit, static_cast<std::uint32_t>(sizeof(Vec3Value)), 0});
+    outPodCtors.push_back({"Vector", jit::PodCtorKind::Vec3XYZ, static_cast<std::uint32_t>(sizeof(Vec3Value)), 0});
+}
+
+void FillMathJitDescriptors(std::vector<jit::MathIntrinsicEntry>& outMath) {
+    auto toPtr = [](auto fn) noexcept -> asPWORD { return static_cast<asPWORD>(reinterpret_cast<std::uintptr_t>(fn)); };
+    using MK = jit::MathIntrinsicKind;
+    outMath.push_back({"sqrt", toPtr(&MathSqrt), MK::SqrtClampZeroF32});
+    outMath.push_back({"sqrtf", toPtr(&MathSqrt), MK::SqrtClampZeroF32});
+    outMath.push_back({"fabs", toPtr(&MathFabs), MK::FabsF32});
+    outMath.push_back({"fabsf", toPtr(&MathFabs), MK::FabsF32});
+    outMath.push_back({"sin", toPtr(&MathSin), MK::SinF32});
+    outMath.push_back({"sinf", toPtr(&MathSin), MK::SinF32});
+    outMath.push_back({"cos", toPtr(&MathCos), MK::CosF32});
+    outMath.push_back({"cosf", toPtr(&MathCos), MK::CosF32});
+    outMath.push_back({"atan2", toPtr(&MathAtan2), MK::Atan2F32});
+    outMath.push_back({"atan2f", toPtr(&MathAtan2), MK::Atan2F32});
+    outMath.push_back({"floor", toPtr(&MathFloor), MK::FloorF32});
+    outMath.push_back({"ceil", toPtr(&MathCeil), MK::CeilF32});
 }
 
 } // namespace hl::scripting

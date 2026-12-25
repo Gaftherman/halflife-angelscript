@@ -4,13 +4,9 @@
 #include <string>
 #include <vector>
 
-namespace hl::scripting {
+#include "scripting/core/MathTypes.h"
 
-struct Vec3Value {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
+namespace hl::scripting {
 
 struct TaskValue {
     int iTask = 0;
@@ -79,6 +75,7 @@ struct EntVarsIntrinsicFieldDesc {
 };
 
 struct EntVarsLayoutDesc {
+    const char* typeName = nullptr;
     std::size_t rawPtrOffset = 0;
     std::size_t liveEpochPtrOffset = 0;
     std::size_t cachedEpochOffset = 0;

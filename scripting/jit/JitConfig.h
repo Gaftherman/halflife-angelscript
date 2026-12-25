@@ -24,7 +24,36 @@ struct ArrayAccessLayout {
     }
 };
 
-enum class PodCtorKind { ZeroInit, Vec3XYZ, FillInt32, IntFloat };
+struct Vec3IntrinsicConfig {
+    std::string typeName;
+    std::uint32_t sizeBytes = 0;
+    std::size_t xOffset = 0;
+    std::size_t yOffset = 4;
+    std::size_t zOffset = 8;
+
+    bool IsValid() const noexcept {
+        return !typeName.empty() && sizeBytes >= 12;
+    }
+};
+
+enum class MathIntrinsicKind : std::uint8_t {
+    SqrtClampZeroF32 = 0,
+    SqrtF64,
+    FabsF32,
+    SinF32,
+    CosF32,
+    Atan2F32,
+    FloorF32,
+    CeilF32
+};
+
+struct MathIntrinsicEntry {
+    std::string name;
+    asPWORD funcPtr = 0;
+    MathIntrinsicKind kind = MathIntrinsicKind::SqrtClampZeroF32;
+};
+
+enum class PodCtorKind : std::uint8_t { ZeroInit = 0, Vec3XYZ, FillInt32, FirstWordAndZero, IntFloat };
 
 struct PodCtorEntry {
     std::string typeName;
@@ -33,7 +62,7 @@ struct PodCtorEntry {
     std::int32_t fillValue = 0;
 };
 
-enum class EntVarsFieldKind { FloatGet, FloatSet, IntGet, IntSet, VecGet, VecSet };
+enum class EntVarsFieldKind : std::uint8_t { FloatGet = 0, FloatSet, IntGet, IntSet, VecGet, VecSet };
 
 struct EntVarsFieldEntry {
     std::string methodName;
@@ -62,9 +91,14 @@ struct EntVarsIntrinsicConfig {
 
 struct JitConfig {
     bool eager = false;
-    std::size_t hitsBeforeCompile = 250;
+    bool eagerTier2 = false;
+    std::size_t hitsBeforeCompile = 4;
+    std::size_t tier2EntryThreshold = 16;
+    std::size_t tier2BackedgeThreshold = 64;
+    bool enableTieredOsr = true;
     bool registerLocals = true;
     bool directNativeCall = true;
+    bool directNativeNoThrow = false;
     bool fastScriptReturn = true;
     bool arrayAccessFastPath = true;
     bool backedgeSuspendPoll = true;
@@ -81,12 +115,17 @@ struct JitConfig {
     std::uint32_t backedgePollStride = 256;
     std::uint32_t entryPollSteps = 64;
     ArrayAccessLayout arrayAccess;
+    Vec3IntrinsicConfig vec3;
+    std::vector<MathIntrinsicEntry> mathIntrinsics;
     std::vector<PodCtorEntry> podCtors;
     EntVarsIntrinsicConfig entVars;
 };
 
 struct JitCompilerStats {
     std::size_t compiledFunctions = 0;
+    std::size_t tier1Functions = 0;
+    std::size_t tier2Functions = 0;
+    std::size_t osrUpgrades = 0;
     std::size_t releasedFunctions = 0;
     std::size_t fallbackFunctions = 0;
     std::size_t totalCodeBytes = 0;
@@ -95,6 +134,7 @@ struct JitCompilerStats {
     std::size_t directNativeCalls = 0;
     std::size_t inlinedCallees = 0;
     std::size_t hoistedGuards = 0;
+    std::size_t fastEntries = 0;
 };
 
 } // namespace hl::scripting::jit

@@ -644,6 +644,9 @@ float BenchTick(entvars_t@ pev, int iters) {
             Require(std::fabs(out - refAcc) < 1e-1f, "BenchTick parity mismatch mode=" + std::to_string(mode));
         }
         nsMode[mode] = std::chrono::duration<double, std::nano>(b1 - b0).count() / kIters;
+        if (mode >= 1) {
+            std::cout << "[stage9][jit_post] mode=" << mode << " " << rt.GetJitManager().FormatStatus() << "\n";
+        }
 
         // Benchmark 2: individual ExecuteVoidNoArgFast Think() callbacks (Mode 1)
         if (mode == 1) {

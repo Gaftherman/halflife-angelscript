@@ -1895,11 +1895,16 @@ bool ClientScriptRuntime::EnsureInitialized(std::string& outError) {
 
     const int rawMode = m_host->GetJitMode();
     const JitMode jmode = (rawMode <= 0) ? JitMode::Off : (rawMode >= 2 ? JitMode::MaxPerf : JitMode::SafeFast);
+    JitIntrinsicDescriptors jitDescs;
+    FillVec3JitDescriptors(jitDescs.vec3, jitDescs.podCtors);
+    FillMathJitDescriptors(jitDescs.mathIntrinsics);
+    jitDescs.directNativeNoThrow = true;
     std::string jitErr;
-    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jmode), jitErr)) {
+    if (!m_jit.Attach(m_engine.Ref(), ScriptJitManager::MakePreset(jmode), jitErr, &jitDescs)) {
         m_host->LogError("[cl_as][jit] Attach failed (using interpreter): " + jitErr);
     }
 
+    m_pool.SetFastJitPolicy(m_jit.IsAttached() && jmode != JitMode::Off, jmode == JitMode::SafeFast);
     m_initialized = true;
     m_pluginsLoaded = false;
     if (m_autoLoadPlugins) {
@@ -2551,8 +2556,12 @@ std::string ClientScriptRuntime::FormatJitStatus() const {
     std::ostringstream oss;
     oss << "[cl_as] jit backend=" << ScriptJitManager::BackendName() << " isa=" << m_jit.CpuIsaSummary()
         << " attached=" << (m_jit.IsAttached() ? 1 : 0) << " mode=" << static_cast<int>(m_jit.GetMode())
-        << " compiled_funcs=" << s.compiledFunctions << " released_funcs=" << s.releasedFunctions
-        << " code_bytes=" << s.totalCodeBytes << " intrinsics=" << s.intrinsicHits;
+        << " compiled_funcs=" << s.compiledFunctions << " tier1_funcs=" << s.tier1Functions
+        << " tier2_funcs=" << s.tier2Functions << " osr_upgrades=" << s.osrUpgrades
+        << " released_funcs=" << s.releasedFunctions << " code_bytes=" << s.totalCodeBytes
+        << " intrinsics=" << s.intrinsicHits << " direct_native=" << s.directNativeCalls
+        << " inlined_callees=" << s.inlinedCallees << " hoisted_guards=" << s.hoistedGuards
+        << " fast_entries=" << s.fastEntries;
     return oss.str();
 }
 
