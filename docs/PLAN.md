@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 13 are finished, verified, and published on `exp/angelscript-hl1` at `2ae24c82bca76d954e193a180735c3e8909cb336` (with `archive/hl1-aot-legacy` frozen at the same commit). Stage 14 (clean-room unified `asmjit/asmjit` in-process JIT across Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers, with complete removal of offline AOT and `external/angelscript-jit`) is in verification.
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 13 are finished, verified, and published on `exp/angelscript-hl1` at `2ae24c82bca76d954e193a180735c3e8909cb336` (with `archive/hl1-aot-legacy` frozen at the same commit). Stage 14 passed Design Review Pass 2 (`NO BLOCKERS`) and Independent Pass 1 Verification (`PASS`) at `1d6174d903aec38a3dd087e4640c16120f306862` and is publishing to `exp/angelscript-hl1`.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ This project prepares a mod on Valve's original Half-Life 1 SDK with official An
 | 11. Client 1:1 scripting | 10 | Finished, published, and verified at `d621dea57c9e8f56441b851e8a3812c3872e3363`; 5/5 workflows green; shared math, `cl_dll` hooks, `hud_health_1to1.as`, `ev_glock_1to1.as`, client AOT |
 | 12. Showcase & `CGameRules` | 11 | Finished, published, and verified at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`; 5/5 workflows green; `CScriptedGameRulesProxy`, `[SaveField]` hot-reload migration, 5 showcase scripts, `--build-aot` |
 | 13. Named namespaces, 1:1 client API, docs | 12 | Finished, published, and verified at `2ae24c82bca76d954e193a180735c3e8909cb336`; 5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA |
-| 14. Clean-room unified AsmJit JIT | 13 | In verification on `codex/hl1-stage14-asmjit-x86-remove-aot`; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, clean-room `asIJITCompilerV2` backend for Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers, offline AOT and `external/angelscript-jit` removed |
+| 14. Clean-room unified AsmJit JIT | 13 | Verified (`1d6174d`), publishing; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, clean-room `asIJITCompilerV2` backend, offline AOT and `external/angelscript-jit` removed, Pass 1 **PASS** across all 5 tracks |
 
 See [Build](BUILD.md) for compilation paths, [Testing](TESTING.md) for required evidence, and [Handoff](HANDOFF.md) for roles, history, and closure records.
 
