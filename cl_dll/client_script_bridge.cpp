@@ -371,7 +371,7 @@ public:
     }
     ClientScreenInfo HudGetScreenInfo() const noexcept override {
         ClientScreenInfo info;
-        info.iSize = gHUD.m_scrinfo.iSize;
+        info.iSize = static_cast<int>(sizeof(ClientScreenInfo));
         info.iWidth = gHUD.m_scrinfo.iWidth;
         info.iHeight = gHUD.m_scrinfo.iHeight;
         info.iFlags = gHUD.m_scrinfo.iFlags;

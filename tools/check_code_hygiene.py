@@ -97,8 +97,12 @@ def check_clang_format(root: Path, require_tool: bool) -> list[str]:
     return issues
 
 
-ANON_NAMESPACE_RE = re.compile(r"^\s*namespace\s*\{")
-CLIENT_SHORTCUT_RE = re.compile(r"\b(gHUD_|pEfxAPI::|pEventAPI::|pTriAPI::|Client::|Hud::)")
+ANON_NAMESPACE_RE = re.compile(r"(^|[;{}])\s*namespace\s*(?:/\*.*?\*/\s*)?\{")
+CLIENT_SHORTCUT_RE = re.compile(
+    r"\b(gHUD_|pEfxAPI::|pEventAPI::|pTriAPI::|Client::|Hud::)"
+    r'|ScopedNs\s*\([^,]+,\s*"(?:Client|Hud|pEfxAPI|pEventAPI|pTriAPI)"\s*\)'
+    r'|SetDefaultNamespace\s*\(\s*"(?:Client|Hud|pEfxAPI|pEventAPI|pTriAPI)"\s*\)'
+)
 
 
 def check_namespaces_and_client_api(root: Path) -> list[str]:

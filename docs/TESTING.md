@@ -51,7 +51,7 @@ Stage 2 completed, published, and passed all 8/8 CI jobs at `a011f0faf0504cd81b0
 
 Stage 1 regressions on `16746d9ccaa75eeef3430410cbc5c9cacbb9ffc6` (`pass2`): `script-win32` `3/3` (`10.96s`) and `script-linux-x86` `3/3` (`4.21s`).
 
-## Stage 3. Code Generation, Override, and Parity (Candidate Verified - Pending Publish & CI)
+## Stage 3. Code Generation, Override, and Parity (Finished)
 
 Stage 3 candidate `29ac61d46db03d8a8e70521cc9f04c6d02bdf865` passed Neon High pass 2 review (`VERDICT: NO BLOCKERS`) and independent `pass1` verification (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage3-evidence/pass1/STATUS.md`, `VERDICT: PASS`) across all Stage 0-3 profiles, strict x64 sanitizers (`6/6` CTest, `0` findings), and live Win32 and Docker Linux x86 HLDS (`3A-3D`).
 
@@ -96,7 +96,7 @@ Independent `pass1` verifier (`E:/Proyecto Half-Life - Angelscript/halflife-ange
 - **Linux x86 `server-stage4-linux-x86`:** `hl.so` (`72e3ff81...`), `client.so`, CTest `9/9 PASS` (`stage6_generic_tests` verified separately post-fix), AOT Mode 0/1/2 benchmarks + `--expect-reject` PASS, live Docker `hlds_linux` smoke (`plugins=1`, `hooks=1`, `frame_avg_us=0`, `array_fast=1`, `ignore_suspend=0`, `remaining_refs=0`).
 - **Linux x64 `stage4-linux-x64-jit-sanitizers`:** `test_feature`, `script_smoke`, `script_native_abi`, and `stage6_generic_tests` (`TightLoop mode0=45149us mode1=156us timeout_status=5`, `0` ASan/LSan/UBSan findings) PASS.
 
-## Stage 6B Verification Scope (In Progress)
+## Stage 6B Verification Summary
 
 - **New test target (`stage6b_hgrunt_tests`):** Covers `ScriptScheduleRegistry` registration/staging/rollback/unload notifications, multi-hook `HookTable` slots, `JIT-006` weighted `budgetSteps` and loop-free mutual recursion timeout, AST enum + `hl1_constants.as` emissions, `monster_human_grunt.as` compilation, all `21` custom schedules, 26-slot cached vtable, `Spawn`, `Classify`, chest `TraceAttack` ricochet, `CheckRangeAttack2`, `GetSchedule`, and clean `remaining_refs=0` shutdown.
 - **Cross-ABI fix (`Task`, `TraceResult`, `SoundInfo`):** Switched `Engine::TraceLine`, `Engine::TraceHull`, `AI::GetBestSound`, and `__hl_native::Monster_GetCurrentTask` to `&out` parameters after Linux x64 SysV rejected mixed int+float POD return-by-value under native calling convention.
@@ -208,6 +208,6 @@ Independent Pass 1 verification executed in isolated clone `halflife-angelscript
 
 ## Stage 13 Verification Scope (In Progress)
 
-- **Code hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` enforces zero anonymous C++ `namespace {` blocks across all 30 first-party C++ files and zero legacy client shortcuts (`gHUD_*`, `pEfxAPI::`, `pEventAPI::`, `pTriAPI::`, `Client::`, `Hud::`) in `.as` scripts, `scripting/client/`, and `cl_dll/client_script_bridge.cpp`.
+- **Code hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` enforces zero anonymous C++ `namespace {` blocks across all 63 first-party C++ files (32 blocks converted across 30 files) and zero legacy client shortcuts (`gHUD_*`, `pEfxAPI::`, `pEventAPI::`, `pTriAPI::`, `Client::`, `Hud::`) in `.as` scripts, `scripting/client/`, and `cl_dll/client_script_bridge.cpp`.
 - **1:1 client API parity (`stage11_client_tests` and `client_runtime_tests`):** Exercises `gHUD.m_scrinfo`, `ScreenWidth`/`ScreenHeight`, `gEngfuncs.pfnGetScreenInfo`, `gEngfuncs.GetClientTime`, `gHUD.GetSpriteRect`, `UnpackRGB`/`RGB_YELLOWISH`, `gEngfuncs.pTriAPI.*`, `gEngfuncs.pEventAPI.*`, `gEngfuncs.pEfxAPI.*`, and negative compile tests confirming removed shortcuts (`gHUD_DrawHudNumber`, `Client::GetTime`, `Hud::FillRGBA`, `pEfxAPI::R_SparkShower`, `pEventAPI::EV_PushPMStates`, `pTriAPI::End`) fail to compile.
 - **Matrix results:** Pending independent Stage 13 Pass 1 verification across hygiene, Stage 0 `scout`, Win32 (`16/16`), Linux x86 (`16/16`), and Linux x64 strict sanitizers (`19/19`).

@@ -516,7 +516,11 @@ void EngPlaySoundByName(ClientScriptRuntime* rt, const std::string& path, float 
         rt->GetHost().PlaySound(path, vol);
 }
 std::string EngGetLevelName(const ClientScriptRuntime* rt) {
-    return rt ? rt->GetCurrentMap() : "";
+    if (!rt) {
+        return "";
+    }
+    const std::string& cur = rt->GetCurrentMap();
+    return cur.empty() ? rt->GetHost().GetMapName() : cur;
 }
 int EngGetScreenInfo(const ClientScriptRuntime* rt, ClientScreenInfo& outInfo) {
     if (!rt) {
