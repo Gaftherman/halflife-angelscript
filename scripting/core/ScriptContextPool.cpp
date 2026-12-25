@@ -303,15 +303,6 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
         prepareArgs(*ctx);
     }
 
-    const int lineRc = ctx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL);
-    if (lineRc < 0) {
-        result.status = ExecutionStatus::EngineError;
-        result.asResult = lineRc;
-        result.diagnostic = "ctx->SetLineCallback failed with code " + std::to_string(lineRc);
-        ReturnRawContext(ctx, true);
-        return result;
-    }
-
     const bool hadPriorTimeout = m_activeBudget->timedOut;
     const bool hadOpenMsg = m_scriptMsgOpen;
     const int execRc = ctx->Execute();
@@ -374,6 +365,66 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
     return result;
 }
 
+ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj,
+                                                        std::uint64_t moduleId) {
+    if (m_engine == nullptr) {
+        return ExecutionStatus::EngineError;
+    }
+    if (m_depth >= m_config.maxReentryDepth) {
+        return ExecutionStatus::DepthExceeded;
+    }
+
+    FrameGuard guard(this, moduleId, false);
+    asIScriptContext* ctx = BorrowRawContext(false);
+    if (ctx == nullptr) {
+        return ExecutionStatus::PoolExhausted;
+    }
+
+    if (ctx->Prepare(&function) < 0) {
+        ReturnRawContext(ctx, false);
+        return ExecutionStatus::PrepareFailed;
+    }
+    if (obj != nullptr && ctx->SetObject(obj) < 0) {
+        ReturnRawContext(ctx, false);
+        return ExecutionStatus::PrepareFailed;
+    }
+
+    const bool hadPriorTimeout = m_activeBudget->timedOut;
+    const bool hadOpenMsg = m_scriptMsgOpen;
+    const int execRc = ctx->Execute();
+
+    ExecutionStatus status = ExecutionStatus::Ok;
+    bool forceDestroy = false;
+    if (execRc == asEXECUTION_FINISHED) {
+        status = ExecutionStatus::Ok;
+    } else if (execRc == asEXECUTION_ABORTED || (!hadPriorTimeout && m_activeBudget->timedOut)) {
+        status = ExecutionStatus::Timeout;
+        ++m_stats.timeoutCount;
+        forceDestroy = true;
+    } else if (execRc == asEXECUTION_EXCEPTION) {
+        status = ExecutionStatus::Exception;
+        ++m_stats.exceptionCount;
+    } else if (execRc == asEXECUTION_SUSPENDED) {
+        status = ExecutionStatus::Timeout;
+        ++m_stats.timeoutCount;
+        ctx->Abort();
+        forceDestroy = true;
+    } else {
+        status = ExecutionStatus::EngineError;
+        forceDestroy = true;
+    }
+
+    if (m_scriptMsgOpen && !hadOpenMsg && m_host != nullptr) {
+        if (status == ExecutionStatus::Ok) {
+            m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
+        }
+        m_scriptMsgOpen = false;
+        m_host->MessageAbort();
+    }
+    ReturnRawContext(ctx, forceDestroy);
+    return status;
+}
+
 ExecutionResult ScriptContextPool::ResetGlobalVars(asIScriptModule& module, std::uint64_t moduleId, bool isLoading) {
     ExecutionResult result;
     if (m_engine == nullptr) {
@@ -388,15 +439,6 @@ ExecutionResult ScriptContextPool::ResetGlobalVars(asIScriptModule& module, std:
         result.status = ExecutionStatus::PoolExhausted;
         result.asResult = asOUT_OF_MEMORY;
         result.diagnostic = "Failed to allocate context for ResetGlobalVars";
-        return result;
-    }
-
-    const int lineRc = ctx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL);
-    if (lineRc < 0) {
-        result.status = ExecutionStatus::EngineError;
-        result.asResult = lineRc;
-        result.diagnostic = "SetLineCallback failed for ResetGlobalVars: " + std::to_string(lineRc);
-        ReturnRawContext(ctx, true);
         return result;
     }
 
@@ -563,6 +605,10 @@ asIScriptContext* ScriptContextPool::BorrowRawContext(bool isInternal) {
         if (ctx == nullptr) {
             return nullptr;
         }
+        if (ctx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL) < 0) {
+            ctx->Release();
+            return nullptr;
+        }
         ++m_stats.totalCreated;
     }
 
@@ -583,7 +629,6 @@ void ScriptContextPool::ReturnRawContext(asIScriptContext* ctx, bool forceDestro
     }
 
     const bool wasAborted = (ctx->GetState() == asEXECUTION_ABORTED);
-    ctx->ClearLineCallback();
     ctx->Unprepare();
 
     if (m_stats.activeContexts > 0) {
@@ -594,6 +639,7 @@ void ScriptContextPool::ReturnRawContext(asIScriptContext* ctx, bool forceDestro
         m_pool.push_back(ctx);
         m_stats.pooledContexts = m_pool.size();
     } else {
+        ctx->ClearLineCallback();
         ctx->Release();
         ++m_stats.totalDestroyed;
     }
@@ -608,7 +654,7 @@ void ScriptContextPool::ReturnRawContext(asIScriptContext* ctx, bool forceDestro
     }
 }
 
-void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext* ctx, bool) noexcept {
+void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext*, bool) noexcept {
     if (m_activeBudget == nullptr) {
         ActiveBudgetState& b = m_ownedBudget;
         b.stepsRemaining = m_config.budgetSteps;
@@ -621,7 +667,6 @@ void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext* ctx, bool
         m_activeBudget = &b;
         m_internalOwnsBudget = true;
     }
-    ctx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL);
 }
 
 void* ScriptContextPool::GetActiveUserRuntime() noexcept {

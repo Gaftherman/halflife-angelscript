@@ -30,6 +30,10 @@ struct JitOptions {
     bool vec3Intrinsic = false;
     bool mathIntrinsic = false;
     bool entVarsUnchecked = false;
+    bool podCtorIntrinsic = false;
+    bool scalarReplaceVec3 = false;
+    bool hoistLoopGuards = false;
+    bool inlineEntVarsRefcount = false;
     bool eager = false;
     bool useBuiltinExpect = true;
     std::size_t hitsBeforeCompile = 1000;

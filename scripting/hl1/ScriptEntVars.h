@@ -1,6 +1,6 @@
 #pragma once
 
-#include <atomic>
+#include <cstdint>
 #include <string>
 
 #include <angelscript.h>
@@ -19,13 +19,13 @@ public:
     void AddRef() noexcept;
     void Release() noexcept;
     bool HasUniqueRef() const noexcept {
-        return m_refCount.load(std::memory_order_acquire) == 1;
+        return m_refCount == 1;
     }
     void ResetForPool(ScriptRuntime* runtime, EntityHandle handle) noexcept {
         m_runtime = runtime;
         m_handle = handle;
         RefreshRawBinding();
-        m_refCount.store(1, std::memory_order_release);
+        m_refCount = 1;
     }
 
     bool IsValid() const noexcept;
@@ -51,7 +51,7 @@ private:
     int Resolve() const noexcept;
     void RefreshRawBinding() noexcept;
 
-    std::atomic<int> m_refCount{1};
+    int m_refCount = 1;
     ScriptRuntime* m_runtime = nullptr;
     EntityHandle m_handle;
     void* m_rawEntVars = nullptr;

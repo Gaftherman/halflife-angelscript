@@ -77,6 +77,7 @@ struct EntVarsLayoutDesc {
     std::size_t liveSerialPtrOffset = 0;
     std::size_t cachedSerialOffset = 0;
     std::size_t isLoadingPtrOffset = 0;
+    std::size_t refCountOffset = 0;
     std::size_t fieldHealth = 0;
     std::size_t fieldMaxHealth = 0;
     std::size_t fieldYawSpeed = 0;

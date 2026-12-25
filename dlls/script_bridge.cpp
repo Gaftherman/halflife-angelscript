@@ -3092,6 +3092,17 @@ void Cmd_AsProfile() {
             ServerPrintLine("[hl_as] profile reset");
             return;
         }
+        if (sub != nullptr && std::strcmp(sub, "entities") == 0) {
+            const std::size_t n = g_runtime.GetEntityRegistry().GetInstanceCount();
+            const std::size_t r = g_runtime.GetEntityReplacements().GetCount();
+            std::ostringstream oss;
+            oss << "[hl_as] profile entities active_instances=" << n << " replaced_classes=" << r
+                << " aot_mods=" << g_runtime.GetJitManager().GetStats().aotModulesLoaded
+                << " aot_funcs=" << g_runtime.GetJitManager().GetStats().aotFunctionsLoaded
+                << " aot_fallbacks=" << g_runtime.GetJitManager().GetStats().aotFallbacks;
+            ServerPrintLine(oss.str());
+            return;
+        }
     }
     ServerPrintLine(g_runtime.FormatProfileReport());
 }
@@ -3413,8 +3424,32 @@ public:
         return res.status == hl::scripting::ExecutionStatus::Ok;
     }
 
+    bool InvokeVoidFast(hl::scripting::EntityVirtualSlot slot) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = ResolveCallable(slot, fn);
+        if (entry == nullptr || fn == nullptr) {
+            return false;
+        }
+        EnsureValidHandle();
+        asIScriptObject* obj = m_cache.AcquireInstance(m_mapClassname, m_scriptHandle);
+        if (obj == nullptr) {
+            return false;
+        }
+        const std::uint64_t modId = entry->moduleId;
+        g_runtime.GetModuleManager().EnterModuleInvocation(modId);
+        hl::scripting::ExecutionStatus status;
+        {
+            ScopedVirtualBit guard(&m_activeVirtualMask, slot);
+            status = g_runtime.GetContextPool().ExecuteVoidNoArgFast(*fn, obj, modId);
+        }
+        g_runtime.GetModuleManager().ExitModuleInvocation(modId);
+        obj->Release();
+        g_runtime.GetModuleManager().FlushPendingUnloads();
+        return status == hl::scripting::ExecutionStatus::Ok;
+    }
+
     void InvokeVoid(hl::scripting::EntityVirtualSlot slot) {
-        if (!InvokeSlot(slot, [](asIScriptContext&) {}, [](asIScriptContext&) {})) {
+        if (!InvokeVoidFast(slot)) {
             switch (slot) {
             case hl::scripting::EntityVirtualSlot::Spawn:
                 CSquadMonster::Spawn();

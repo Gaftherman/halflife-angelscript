@@ -1,5 +1,5 @@
 diff --git a/include/angelsea/config.hpp b/include/angelsea/config.hpp
-index d33b785..3263bb9 100644
+index d33b785..3f83eb7 100644
 --- a/include/angelsea/config.hpp
 +++ b/include/angelsea/config.hpp
 @@ -4,6 +4,7 @@
@@ -71,7 +71,7 @@ index d33b785..3263bb9 100644
  #elif defined(__APPLE__) && defined(__x86_64__)
  		AbiMask abi = AbiMask::MACOS_X86_64;
  #elif defined(__linux__) && defined(__GNUC__) && defined(__aarch64__)
-@@ -263,6 +272,37 @@ struct JitConfig {
+@@ -263,6 +272,54 @@ struct JitConfig {
  	};
  	/// Opt in only when the registered index method returns the element address without side effects for valid indices.
  	ArrayAccess array_access = {};
@@ -103,17 +103,62 @@ index d33b785..3263bb9 100644
 +		std::size_t             live_serial_ptr_offset = 0;
 +		std::size_t             cached_serial_offset   = 0;
 +		std::size_t             is_loading_ptr_offset  = 0;
++		std::size_t             refcount_offset        = 0;
++		bool                    inline_refcount        = false;
 +		std::vector<FieldEntry> fields;
 +	};
 +	EntVarsIntrinsic entvars_intrinsic = {};
++
++	struct PodCtorIntrinsic {
++		enum class Kind : std::uint8_t { ZeroInit, FillInt32, Vec3XYZ, IntFloat };
++		struct Entry {
++			std::string  type_name;
++			Kind         kind       = Kind::ZeroInit;
++			std::size_t  size_bytes = 0;
++			std::int32_t fill_word0 = 0;
++		};
++		std::vector<Entry> entries;
++	};
++	PodCtorIntrinsic pod_ctor_intrinsic = {};
++
++	bool scalar_replace_vec3 = false;
++	bool hoist_loop_guards   = false;
  };
  
  } // namespace angelsea
 diff --git a/include/angelsea/detail/bytecode2c.hpp b/include/angelsea/detail/bytecode2c.hpp
-index e2052f3..b8765a5 100644
+index e2052f3..b3c58ed 100644
 --- a/include/angelsea/detail/bytecode2c.hpp
 +++ b/include/angelsea/detail/bytecode2c.hpp
-@@ -195,11 +195,13 @@ class BytecodeToC {
+@@ -169,6 +169,27 @@ class BytecodeToC {
+ 		/// Promoted frame offsets mapped to their scalar C local metadata (ordered by offset for deterministic codegen).
+ 		std::map<int, PromotedLocal> promoted_locals;
+ 
++		/// Non-escaping 12-byte Vector frame offsets promoted to C stack structs.
++		std::unordered_set<int> promoted_vec3_locals;
++
++		struct HoistedEntVarsLoop {
++			int         id;
++			int         self_offset;
++			std::size_t target_offset;
++			std::size_t backedge_offset;
++			bool        has_setter;
++		};
++		std::vector<HoistedEntVarsLoop> hoisted_ev_loops;
++		std::unordered_map<std::size_t, int> ins_to_hoisted_ev;
++
++		struct VSpEntry {
++			VarType     type;
++			std::string expr;
++			bool        is_var_idx = false;
++			int         var_idx    = 0;
++		};
++		std::vector<VSpEntry> vsp;
++
+ 		bool has_direct_generic_call;
+ 		bool in_system_call = false;
+ 
+@@ -195,11 +216,13 @@ class BytecodeToC {
  	    fmt::format_string<Ts...> format,
  	    Ts&&... format_args
  	) {
@@ -129,7 +174,27 @@ index e2052f3..b8765a5 100644
  		return true;
  	}
  
-@@ -439,6 +441,7 @@ class BytecodeToC {
+@@ -243,6 +266,19 @@ class BytecodeToC {
+ 
+ 	/// Scans the function's variables and bytecode to determine which frame offsets can be promoted to C locals.
+ 	void discover_register_locals(FnState& state);
++	void discover_promoted_vec3_locals(FnState& state);
++	void discover_hoisted_ev_loops(FnState& state);
++
++	std::string vec3_local_name(int offset) const;
++	bool        is_promoted_vec3_local(const FnState& state, int offset) const;
++	std::string frame_ptr_for_state(const FnState& state, int offset);
++	void        emit_hoisted_ev_reset_for_jump(const FnState& state, std::size_t from_offset, std::size_t target_offset);
++	bool        vsp_enabled() const;
++	void        flush_vsp(FnState& state);
++	void        emit_vsp_cold_flush(const FnState& state);
++	static bool vsp_is_ptr(const FnState::VSpEntry& e);
++	static bool vsp_is_dword(const FnState::VSpEntry& e);
++	bool        try_emit_vsp_intrinsic(FnState& state, std::size_t ins_off, int kind, std::size_t idx);
+ 
+ 	void emit_register_local_declarations(const FnState& state);
+ 	void emit_spill_all(const FnState& state);
+@@ -439,6 +475,7 @@ class BytecodeToC {
  		std::size_t      type_info_idx       = 0;
  		std::size_t      fn_idx              = 0;
  		std::unordered_map<const asIScriptFunction*, std::string> function_names;
@@ -137,6 +202,15 @@ index e2052f3..b8765a5 100644
  		std::vector<std::string>* direct_callees = nullptr;
  		std::string      fn_name;
  		std::string      fn_bytecode_ptr;
+@@ -492,7 +529,7 @@ inline VarType BytecodeToC::make_local_from_operand(FnState& state, std::string_
+ 		    return v.type;
+ 	    },
+ 	    [&](const operands::FrameVariablePointer& v) {
+-		    emit("\t\tvoid* {NAME} = {VAR};\n", fmt::arg("NAME", name), fmt::arg("VAR", frame_ptr(v.idx)));
++		    emit("\t\tvoid* {NAME} = {VAR};\n", fmt::arg("NAME", name), fmt::arg("VAR", frame_ptr_for_state(state, v.idx)));
+ 		    return var_types::void_ptr;
+ 	    },
+ 	    [&](const operands::GlobalVariable& v) {
 diff --git a/include/angelsea/detail/bytecodeinstruction.hpp b/include/angelsea/detail/bytecodeinstruction.hpp
 index 518c0a5..4174ef8 100644
 --- a/include/angelsea/detail/bytecodeinstruction.hpp
@@ -278,10 +352,27 @@ index 66aeedb..c434c58 100644
  
  int   asea_alloc_list(void* slot, asDWORD size);
 diff --git a/include/angelsea/detail/runtimeheader.hpp b/include/angelsea/detail/runtimeheader.hpp
-index 63db496..60c2530 100644
+index 63db496..872844d 100644
 --- a/include/angelsea/detail/runtimeheader.hpp
 +++ b/include/angelsea/detail/runtimeheader.hpp
-@@ -171,6 +171,9 @@ static asea_i2f64 asea_i2f64_inst;
+@@ -103,6 +103,16 @@ union asea_var_u {
+ typedef union asea_var_u asea_var;
+ 
+ typedef struct asSVMRegisters_t asSVMRegisters;
++
++#if defined(_MSC_VER)
++#define ASEA_RESTRICT __restrict
++#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__MIRC__)
++#define ASEA_RESTRICT __restrict__
++#else
++#define ASEA_RESTRICT
++#endif
++
++typedef struct { float x, y, z; } asea_vec3;
+ typedef struct asIScriptContext_t asIScriptContext;
+ typedef struct asITypeInfo_t asITypeInfo;
+ typedef struct asCScriptFunction_t asCScriptFunction;
+@@ -171,6 +181,9 @@ static asea_i2f64 asea_i2f64_inst;
  
      R"___(
  void asea_call_script_function(asSVMRegisters* vm_registers, void* function);
@@ -291,7 +382,7 @@ index 63db496..60c2530 100644
  int asea_prepare_script_stack(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  int asea_prepare_script_stack_and_vars(asSVMRegisters* vm_registers, void* function, void* pc, void* sp, void *fp);
  void asea_debug_message(asSVMRegisters* vm_registers, const char* text);
-@@ -180,6 +183,11 @@ float fmodf(float a, float b);
+@@ -180,6 +193,11 @@ float fmodf(float a, float b);
  double fmod(double a, double b);
  float powf(float a, float b);
  double pow(double a, double b);
@@ -304,10 +395,10 @@ index 63db496..60c2530 100644
  asDWORD asea_powu(asDWORD base, asDWORD exponent, int* overflow);
  asINT64 asea_powi64(asINT64 base, asINT64 exponent, int* overflow);
 diff --git a/src/angelsea/detail/bytecode2c.cpp b/src/angelsea/detail/bytecode2c.cpp
-index f4720b6..9445efa 100644
+index f4720b6..2c45336 100644
 --- a/src/angelsea/detail/bytecode2c.cpp
 +++ b/src/angelsea/detail/bytecode2c.cpp
-@@ -41,9 +41,111 @@ namespace angelsea::detail {
+@@ -41,9 +41,175 @@ namespace angelsea::detail {
  // JitConfig::experimental_direct_continue). A native frame of generated code is a few hundred bytes at most.
  constexpr std::size_t MAX_DIRECT_SCRIPT_CALL_DEPTH = 256;
  
@@ -330,11 +421,14 @@ index f4720b6..9445efa 100644
 +	MathFabsf,
 +	MathAtan2f,
 +	EntVarsField,
++	PodCtor,
++	EntVarsAddRef,
++	EntVarsRelease,
 +};
 +
 +struct CustomIntrinsicMatch {
-+	CustomIntrinsicKind kind         = CustomIntrinsicKind::None;
-+	std::size_t         entvars_idx  = 0;
++	CustomIntrinsicKind kind = CustomIntrinsicKind::None;
++	std::size_t         idx  = 0;
 +};
 +
 +CustomIntrinsicMatch match_custom_intrinsic(const JitConfig& config, const asCScriptEngine& engine, InsRef ins) {
@@ -364,6 +458,7 @@ index f4720b6..9445efa 100644
 +
 +	if (config.vec3_intrinsic.enabled) {
 +		if (fn->objectType != nullptr && sys.callConv == ICC_CDECL_OBJFIRST
++		    && std::string_view(fn->objectType->GetNamespace()).empty()
 +		    && fn->objectType->GetName() == config.vec3_intrinsic.type_name
 +		    && fn->objectType->GetSize() == 12) {
 +			const std::string_view name = fn->GetName();
@@ -399,11 +494,71 @@ index f4720b6..9445efa 100644
 +	}
 +
 +	if (!config.entvars_intrinsic.fields.empty() && fn->objectType != nullptr && sys.callConv == ICC_CDECL_OBJFIRST
++	    && std::string_view(fn->objectType->GetNamespace()).empty()
 +	    && fn->objectType->GetName() == config.entvars_intrinsic.type_name) {
 +		const std::string_view name = fn->GetName();
 +		for (std::size_t i = 0; i < config.entvars_intrinsic.fields.size(); ++i) {
-+			if (config.entvars_intrinsic.fields[i].method_name == name) {
++			const auto& f = config.entvars_intrinsic.fields[i];
++			if (f.method_name != name) {
++				continue;
++			}
++			using FK = JitConfig::EntVarsIntrinsic::FieldKind;
++			const bool ok
++			    = (f.kind == FK::FloatGet && fn->GetParamCount() == 0 && fn->GetReturnTypeId() == asTYPEID_FLOAT)
++			   || (f.kind == FK::IntGet && fn->GetParamCount() == 0 && fn->GetReturnTypeId() == asTYPEID_INT32)
++			   || (f.kind == FK::VecGet && fn->GetParamCount() == 0
++			       && fn->returnType.GetTypeInfo() != nullptr
++			       && fn->returnType.GetTypeInfo()->GetName() == config.vec3_intrinsic.type_name)
++			   || (f.kind == FK::FloatSet && fn->GetParamCount() == 1
++			       && fn->parameterTypes[0].GetTokenType() == ttFloat)
++			   || (f.kind == FK::IntSet && fn->GetParamCount() == 1
++			       && fn->parameterTypes[0].GetTokenType() == ttInt)
++			   || (f.kind == FK::VecSet && fn->GetParamCount() == 1
++			       && fn->parameterTypes[0].GetTypeInfo() != nullptr
++			       && fn->parameterTypes[0].GetTypeInfo()->GetName() == config.vec3_intrinsic.type_name);
++			if (ok) {
 +				return {CustomIntrinsicKind::EntVarsField, i};
++			}
++		}
++	}
++
++	if (config.entvars_intrinsic.inline_refcount && fn->objectType != nullptr
++	    && std::string_view(fn->objectType->GetNamespace()).empty()
++	    && fn->objectType->GetName() == config.entvars_intrinsic.type_name
++	    && fn->GetParamCount() == 0
++	    && (sys.callConv == ICC_CDECL_OBJFIRST || sys.callConv == ICC_CDECL_OBJLAST
++	        || sys.callConv == ICC_THISCALL)) {
++		if (fn->id == fn->objectType->beh.addref) {
++			return {CustomIntrinsicKind::EntVarsAddRef, 0};
++		}
++		if (fn->id == fn->objectType->beh.release) {
++			return {CustomIntrinsicKind::EntVarsRelease, 0};
++		}
++	}
++
++	if (!config.pod_ctor_intrinsic.entries.empty() && fn->objectType != nullptr
++	    && std::string_view(fn->objectType->GetNamespace()).empty()
++	    && (sys.callConv == ICC_CDECL_OBJLAST || sys.callConv == ICC_CDECL_OBJFIRST
++	        || sys.callConv == ICC_THISCALL)
++	    && fn->objectType->beh.constructors.Exists(fn->id)) {
++		const std::string_view type_name = fn->objectType->GetName();
++		for (std::size_t i = 0; i < config.pod_ctor_intrinsic.entries.size(); ++i) {
++			const auto& e = config.pod_ctor_intrinsic.entries[i];
++			if (e.type_name != type_name || static_cast<std::size_t>(fn->objectType->GetSize()) != e.size_bytes) {
++				continue;
++			}
++			using PK = JitConfig::PodCtorIntrinsic::Kind;
++			const bool ok
++			    = ((e.kind == PK::ZeroInit || e.kind == PK::FillInt32) && fn->GetParamCount() == 0)
++			   || (e.kind == PK::Vec3XYZ && fn->GetParamCount() == 3 && e.size_bytes == 12
++			       && fn->parameterTypes[0].GetTokenType() == ttFloat
++			       && fn->parameterTypes[1].GetTokenType() == ttFloat
++			       && fn->parameterTypes[2].GetTokenType() == ttFloat)
++			   || (e.kind == PK::IntFloat && fn->GetParamCount() == 2 && e.size_bytes == 8
++			       && fn->parameterTypes[0].GetTokenType() == ttInt
++			       && fn->parameterTypes[1].GetTokenType() == ttFloat);
++			if (ok) {
++				return {CustomIntrinsicKind::PodCtor, i};
 +			}
 +		}
 +	}
@@ -420,7 +575,7 @@ index f4720b6..9445efa 100644
  	    || (ins.opcode() != asBC_CALLSYS && ins.opcode() != asBC_Thiscall1)) {
  		return 0;
  	}
-@@ -199,7 +301,9 @@ std::string BytecodeToC::translate_function(
+@@ -199,7 +365,9 @@ std::string BytecodeToC::translate_function(
  	    "\tasea_var* sp = regs->sp;\n"
  	    "\tasea_var *const fp = regs->fp;\n"
  	    "\tasQWORD value_reg = regs->value;\n"
@@ -431,7 +586,7 @@ index f4720b6..9445efa 100644
  	    fmt::arg("BASE_PC", m_module_state.fn_bytecode_ptr)
  	);
  
-@@ -223,7 +327,7 @@ std::string BytecodeToC::translate_function(
+@@ -223,11 +391,13 @@ std::string BytecodeToC::translate_function(
  	discover_branch_targets(state);
  	discover_function_calls(state);
  	// Strict system calls hand their original arguments directly to the VM.
@@ -440,7 +595,13 @@ index f4720b6..9445efa 100644
  		discover_function_call_pushes(state);
  	}
  	discover_peephole(state);
-@@ -261,6 +365,18 @@ std::string BytecodeToC::translate_function(
+ 	discover_register_locals(state);
++	discover_promoted_vec3_locals(state);
++	discover_hoisted_ev_loops(state);
+ 
+ 	m_active_fn_state = &state;
+ 	emit_register_local_declarations(state);
+@@ -261,6 +431,18 @@ std::string BytecodeToC::translate_function(
  		);
  	}
  
@@ -459,7 +620,7 @@ index f4720b6..9445efa 100644
  	emit_reload_all(state);
  	emit_entry_dispatch(state);
  
-@@ -300,11 +416,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -300,11 +482,11 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  
  		if (ins.opcode() == asBC_JitEntry) {
  			if (it == bytecode.begin() || !is_trace_supported) {
@@ -473,7 +634,7 @@ index f4720b6..9445efa 100644
  			}
  
  			is_trace_supported = true;
-@@ -325,7 +441,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
+@@ -325,7 +507,7 @@ void BytecodeToC::configure_jit_entries(FnState& state) {
  		case asBC_SUSPEND: // TODO: falls back as of writing, remove when fixed
  		case asBC_CALLSYS:
  		case asBC_Thiscall1:
@@ -482,7 +643,7 @@ index f4720b6..9445efa 100644
  			break;
  
  			// assume script calls can always fallback
-@@ -408,8 +524,9 @@ void BytecodeToC::discover_function_call_pushes(FnState& state) {
+@@ -408,8 +590,9 @@ void BytecodeToC::discover_function_call_pushes(FnState& state) {
  		    || state.branch_targets.contains(ins.offset)) {
  			current_pushes.clear();
  		} else if (auto call = bcins::try_as<bcins::CallSystemDirect>(ins); call.has_value()) {
@@ -494,7 +655,866 @@ index f4720b6..9445efa 100644
  				current_pushes.clear();
  				continue;
  			}
-@@ -1149,20 +1266,11 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -953,6 +1136,805 @@ void BytecodeToC::emit_register_local_declarations(const FnState& state) {
+ 		}
+ 		emit("\t{} {};\n", type_name, promoted_local_name(offset));
+ 	}
++	for (const int offset : state.promoted_vec3_locals) {
++		emit("\tasea_vec3 {} = {{0.0f, 0.0f, 0.0f}};\n", vec3_local_name(offset));
++	}
++	for (const auto& hl : state.hoisted_ev_loops) {
++		emit(
++		    "\tchar *_hev_raw_{0} = 0;\n"
++		    "\tint _hev_rok_{0} = 0;\n"
++		    "\tint _hev_wok_{0} = 0;\n"
++		    "\tint _hev_init_{0} = 0;\n",
++		    hl.id
++		);
++	}
++	if (vsp_enabled()) {
++		for (InsRef ins : get_bytecode(*state.fn)) {
++			if (state.stack_push_infos.contains(ins.offset)) {
++				continue;
++			}
++			const auto op = ins.opcode();
++			if (op == asBC_PshV4) {
++				const auto* pr = find_promoted_local(ins.sword0());
++				emit("\t{} vsp_t{};\n", (pr != nullptr && pr->kind == PromotedLocalKind::F32) ? "float" : "asDWORD", ins.offset);
++			} else if (op == asBC_PshVPtr) {
++				emit("\tasPWORD vsp_t{};\n", ins.offset);
++			}
++		}
++	}
++}
++
++void BytecodeToC::discover_promoted_vec3_locals(FnState& state) {
++	if (!m_config->scalar_replace_vec3 || !m_config->vec3_intrinsic.enabled) {
++		return;
++	}
++	for (InsRef ins : get_bytecode(*state.fn)) {
++		const auto op = ins.opcode();
++		if (op == asBC_CALLINTF || op == asBC_CALLBND || op == asBC_CallPtr) {
++			return;
++		}
++	}
++
++	std::unordered_set<int> candidates;
++	std::unordered_set<int> disqualified;
++	std::unordered_set<int> scalar_used;
++	auto mark_scalar = [&](int off) {
++		scalar_used.insert(off);
++		disqualified.insert(off);
++	};
++	auto overlaps_scalar = [&](int base) {
++		for (int d = 0; d < 3; ++d) {
++			if (scalar_used.contains(base - d) || state.promoted_locals.contains(base - d)) {
++				return true;
++			}
++		}
++		return false;
++	};
++
++	std::vector<int>        pushed_vec_slots;
++	std::unordered_set<int> r_loaded_slots;
++	bool                    copy_left_dst = false;
++	auto disqualify_pushed = [&]() {
++		for (int s : pushed_vec_slots) {
++			disqualified.insert(s);
++		}
++		pushed_vec_slots.clear();
++		copy_left_dst = false;
++	};
++	for (InsRef ins : get_bytecode(*state.fn)) {
++		const auto op = ins.opcode();
++		if (state.branch_targets.contains(ins.offset)) {
++			disqualify_pushed();
++			for (int s : r_loaded_slots) {
++				disqualified.insert(s);
++			}
++			r_loaded_slots.clear();
++		}
++		switch (op) {
++		case asBC_PSF:
++			copy_left_dst = false;
++			candidates.insert(ins.sword0());
++			pushed_vec_slots.push_back(ins.sword0());
++			break;
++		case asBC_VAR:
++			copy_left_dst = false;
++			candidates.insert(ins.sword0());
++			pushed_vec_slots.push_back(ins.sword0());
++			break;
++		case asBC_LoadVObjR:
++			candidates.insert(ins.sword0());
++			r_loaded_slots.insert(ins.sword0());
++			if (ins.sword1() != 0 && ins.sword1() != 4 && ins.sword1() != 8) {
++				disqualified.insert(ins.sword0());
++			}
++			break;
++		case asBC_GETREF:
++			break;
++		case asBC_COPY:
++			if (ins.word0() != 3) {
++				disqualify_pushed();
++			} else if (pushed_vec_slots.size() >= 2) {
++				pushed_vec_slots.erase(pushed_vec_slots.end() - 2);
++				copy_left_dst = true;
++			} else {
++				copy_left_dst = !pushed_vec_slots.empty();
++			}
++			break;
++		case asBC_CALLSYS:
++		case asBC_Thiscall1: {
++			const auto intr = match_custom_intrinsic(*m_config, *m_script_engine, ins);
++			bool       safe = false;
++			switch (intr.kind) {
++			case CustomIntrinsicKind::VecAdd:
++			case CustomIntrinsicKind::VecSub:
++			case CustomIntrinsicKind::VecMul:
++			case CustomIntrinsicKind::VecNeg:
++			case CustomIntrinsicKind::VecEquals:
++			case CustomIntrinsicKind::VecLength:
++			case CustomIntrinsicKind::VecLength2D:
++			case CustomIntrinsicKind::VecDot:
++			case CustomIntrinsicKind::VecNormalize: safe = true; break;
++			case CustomIntrinsicKind::PodCtor:
++				safe = m_config->pod_ctor_intrinsic.entries[intr.idx].type_name == m_config->vec3_intrinsic.type_name;
++				break;
++			case CustomIntrinsicKind::EntVarsField: {
++				using FK = JitConfig::EntVarsIntrinsic::FieldKind;
++				const auto fk = m_config->entvars_intrinsic.fields[intr.idx].kind;
++				safe = (fk == FK::VecGet || fk == FK::VecSet);
++				break;
++			}
++			default: break;
++			}
++			if (!safe) {
++				disqualify_pushed();
++			} else {
++				pushed_vec_slots.clear();
++				copy_left_dst = false;
++			}
++			break;
++		}
++		case asBC_PshC4:
++		case asBC_PshV4:
++		case asBC_PshG4:
++		case asBC_PshC8:
++		case asBC_PshV8:
++		case asBC_PshNull:
++		case asBC_PshVPtr:
++		case asBC_PshGPtr:
++		case asBC_PshRPtr:
++		case asBC_TYPEID:
++		case asBC_OBJTYPE:
++			if (op == asBC_PshRPtr) {
++				for (int s : r_loaded_slots) {
++					disqualified.insert(s);
++				}
++				r_loaded_slots.clear();
++			} else if (op == asBC_PshV4 || op == asBC_PshVPtr) {
++				mark_scalar(ins.sword0());
++			} else if (op == asBC_PshV8) {
++				mark_scalar(ins.sword0());
++				mark_scalar(ins.sword0() - 1);
++			}
++			break;
++		case asBC_PopPtr:
++			if (copy_left_dst && !pushed_vec_slots.empty()) {
++				pushed_vec_slots.pop_back();
++				copy_left_dst = false;
++			}
++			break;
++		case asBC_PopRPtr:
++			disqualify_pushed();
++			break;
++		case asBC_CALL:
++		case asBC_CALLINTF:
++		case asBC_CALLBND:
++		case asBC_CallPtr:
++		case asBC_ALLOC:
++		case asBC_FREE:
++		case asBC_AllocMem:
++		case asBC_SetListSize:
++		case asBC_PshListElmnt:
++		case asBC_SetListType:
++		case asBC_LDV:
++		case asBC_RefCpyV:
++		case asBC_ChkRefS:
++		case asBC_ObjInfo:
++			disqualify_pushed();
++			if (op == asBC_LDV || op == asBC_FREE || op == asBC_RefCpyV) {
++				disqualified.insert(ins.sword0());
++			}
++			break;
++		case asBC_JitEntry:
++		case asBC_SUSPEND:
++			break;
++		case asBC_SetV1:
++		case asBC_SetV2:
++		case asBC_SetV4:
++		case asBC_CpyVtoR4:
++		case asBC_CpyRtoV4:
++		case asBC_CpyGtoV4:
++		case asBC_CpyVtoG4:
++		case asBC_STOREOBJ:
++		case asBC_LoadRObjR:
++		case asBC_ClrVPtr:
++		case asBC_IncVi:
++		case asBC_DecVi:
++		case asBC_RDR1:
++		case asBC_RDR2:
++		case asBC_RDR4:
++		case asBC_WRTV1:
++		case asBC_WRTV2:
++		case asBC_WRTV4:
++		case asBC_iTOf:
++		case asBC_fTOi:
++		case asBC_dTOi:
++		case asBC_iTOd:
++		case asBC_fTOd:
++		case asBC_dTOf:
++		case asBC_uTOf:
++		case asBC_fTOu:
++		case asBC_uTOd:
++		case asBC_dTOu:
++		case asBC_sbTOi:
++		case asBC_swTOi:
++		case asBC_ubTOi:
++		case asBC_uwTOi:
++		case asBC_NEGi:
++		case asBC_NEGf:
++		case asBC_NOT:
++		case asBC_JMPP:
++		case asBC_TZ:
++		case asBC_TNZ:
++		case asBC_TS:
++		case asBC_TNS:
++		case asBC_TP:
++		case asBC_TNP:
++		case asBC_CMPIi:
++		case asBC_CMPIf:
++			mark_scalar(ins.sword0());
++			break;
++		case asBC_CpyVtoV4:
++		case asBC_CMPi:
++		case asBC_CMPf:
++			mark_scalar(ins.sword0());
++			mark_scalar(ins.sword1());
++			break;
++		case asBC_ADDi:
++		case asBC_SUBi:
++		case asBC_MULi:
++		case asBC_DIVi:
++		case asBC_MODi:
++		case asBC_ADDf:
++		case asBC_SUBf:
++		case asBC_MULf:
++		case asBC_DIVf:
++		case asBC_MODf:
++			mark_scalar(ins.sword0());
++			mark_scalar(ins.sword1());
++			mark_scalar(ins.sword2());
++			break;
++		case asBC_SetV8:
++		case asBC_CpyVtoR8:
++		case asBC_CpyRtoV8:
++		case asBC_RDR8:
++		case asBC_WRTV8:
++			mark_scalar(ins.sword0());
++			mark_scalar(ins.sword0() - 1);
++			break;
++		case asBC_CpyVtoV8:
++			mark_scalar(ins.sword0());
++			mark_scalar(ins.sword0() - 1);
++			mark_scalar(ins.sword1());
++			mark_scalar(ins.sword1() - 1);
++			break;
++		default:
++			disqualify_pushed();
++			break;
++		}
++	}
++
++	std::vector<int> ordered(candidates.begin(), candidates.end());
++	std::sort(ordered.begin(), ordered.end());
++	std::unordered_set<int> claimed;
++	for (int s : ordered) {
++		if (s <= 2 || disqualified.contains(s) || overlaps_scalar(s)) {
++			continue;
++		}
++		if (claimed.contains(s) || claimed.contains(s - 1) || claimed.contains(s - 2)) {
++			continue;
++		}
++		state.promoted_vec3_locals.insert(s);
++		claimed.insert(s);
++		claimed.insert(s - 1);
++		claimed.insert(s - 2);
++	}
++}
++
++void BytecodeToC::discover_hoisted_ev_loops(FnState& state) {
++	if (!m_config->hoist_loop_guards || m_config->entvars_intrinsic.fields.empty()) {
++		return;
++	}
++	struct LoopSpan {
++		std::size_t target;
++		std::size_t backedge;
++	};
++	std::vector<LoopSpan> loops;
++	for (InsRef ins : get_bytecode(*state.fn)) {
++		if (auto jmp = bcins::try_as<bcins::Jump>(ins); jmp.has_value()) {
++			const std::size_t target = jmp->target_offset();
++			if (target < ins.offset) {
++				loops.push_back({target, ins.offset});
++			}
++		}
++	}
++	if (loops.empty()) {
++		return;
++	}
++
++	int next_id = 0;
++	for (const LoopSpan& lp : loops) {
++		bool                                  pure = true;
++		std::unordered_set<int>               written_slots;
++		std::vector<std::pair<std::size_t, int>> ev_uses;
++		std::unordered_map<int, bool>         slot_has_setter;
++		int                                   prev_psh_vptr = -999999;
++
++		for (InsRef ins : get_bytecode(*state.fn)) {
++			if (ins.offset < lp.target || ins.offset > lp.backedge) {
++				continue;
++			}
++			const auto op = ins.opcode();
++			if (op == asBC_CALL || op == asBC_CALLINTF || op == asBC_CALLBND || op == asBC_CallPtr
++			    || op == asBC_ALLOC || op == asBC_FREE || op == asBC_Cast || op == asBC_REFCPY) {
++				pure = false;
++				break;
++			}
++			if (op == asBC_CALLSYS || op == asBC_Thiscall1) {
++				const auto intr = match_custom_intrinsic(*m_config, *m_script_engine, ins);
++				bool       is_pure_intr = false;
++				switch (intr.kind) {
++				case CustomIntrinsicKind::VecAdd:
++				case CustomIntrinsicKind::VecSub:
++				case CustomIntrinsicKind::VecMul:
++				case CustomIntrinsicKind::VecNeg:
++				case CustomIntrinsicKind::VecEquals:
++				case CustomIntrinsicKind::VecLength:
++				case CustomIntrinsicKind::VecLength2D:
++				case CustomIntrinsicKind::VecDot:
++				case CustomIntrinsicKind::VecNormalize:
++				case CustomIntrinsicKind::MathSqrtf:
++				case CustomIntrinsicKind::MathSinf:
++				case CustomIntrinsicKind::MathCosf:
++				case CustomIntrinsicKind::MathFabsf:
++				case CustomIntrinsicKind::MathAtan2f:
++				case CustomIntrinsicKind::EntVarsField:
++				case CustomIntrinsicKind::PodCtor: is_pure_intr = true; break;
++				default: break;
++				}
++				if (!is_pure_intr && array_index_element_size(*m_config, *m_script_engine, ins) == 0) {
++					pure = false;
++					break;
++				}
++				if (intr.kind == CustomIntrinsicKind::EntVarsField && prev_psh_vptr != -999999) {
++					ev_uses.push_back({ins.offset, prev_psh_vptr});
++					using FK = JitConfig::EntVarsIntrinsic::FieldKind;
++					const auto fk = m_config->entvars_intrinsic.fields[intr.idx].kind;
++					if (fk == FK::FloatSet || fk == FK::IntSet || fk == FK::VecSet) {
++						slot_has_setter[prev_psh_vptr] = true;
++					}
++				}
++				prev_psh_vptr = -999999;
++				continue;
++			}
++			if (op == asBC_PshVPtr) {
++				prev_psh_vptr = ins.sword0();
++				continue;
++			}
++			if (op == asBC_RefCpyV || op == asBC_ClrVPtr || op == asBC_CpyRtoV4 || op == asBC_SetV1
++			    || op == asBC_SetV2 || op == asBC_SetV4 || op == asBC_RDR1 || op == asBC_RDR2
++			    || op == asBC_RDR4 || op == asBC_CpyVtoV4 || op == asBC_CpyGtoV4 || op == asBC_STOREOBJ
++			    || op == asBC_PSF || op == asBC_VAR || op == asBC_LoadVObjR || op == asBC_LoadRObjR
++			    || op == asBC_WRTV1 || op == asBC_WRTV2 || op == asBC_WRTV4) {
++				written_slots.insert(ins.sword0());
++			} else if (op == asBC_CpyRtoV8 || op == asBC_SetV8 || op == asBC_RDR8 || op == asBC_CpyVtoV8
++			           || op == asBC_WRTV8) {
++				written_slots.insert(ins.sword0());
++				written_slots.insert(ins.sword0() - 1);
++			}
++			prev_psh_vptr = -999999;
++		}
++		if (!pure || ev_uses.empty()) {
++			continue;
++		}
++		std::unordered_map<int, int> slot_to_id;
++		for (const auto& [ins_off, self_off] : ev_uses) {
++			if (written_slots.contains(self_off)
++			    || (AS_PTR_SIZE == 2 && written_slots.contains(self_off - 1))) {
++				continue;
++			}
++			auto [it, inserted] = slot_to_id.emplace(self_off, next_id);
++			if (inserted) {
++				state.hoisted_ev_loops.push_back(FnState::HoistedEntVarsLoop{
++				    .id              = next_id,
++				    .self_offset     = self_off,
++				    .target_offset   = lp.target,
++				    .backedge_offset = lp.backedge,
++				    .has_setter      = slot_has_setter[self_off],
++				});
++				++next_id;
++			}
++			state.ins_to_hoisted_ev[ins_off] = it->second;
++		}
++	}
++}
++
++std::string BytecodeToC::vec3_local_name(int offset) const {
++	return offset < 0 ? fmt::format("asea_vec_m{}", -offset) : fmt::format("asea_vec_{}", offset);
++}
++
++bool BytecodeToC::is_promoted_vec3_local(const FnState& state, int offset) const {
++	return state.promoted_vec3_locals.contains(offset);
++}
++
++std::string BytecodeToC::frame_ptr_for_state(const FnState& state, int offset) {
++	if (is_promoted_vec3_local(state, offset)) {
++		return fmt::format("(&{})", vec3_local_name(offset));
++	}
++	return frame_ptr(offset);
++}
++
++void BytecodeToC::emit_hoisted_ev_reset_for_jump(
++    const FnState& state,
++    std::size_t    from_offset,
++    std::size_t    target_offset
++) {
++	for (const auto& hl : state.hoisted_ev_loops) {
++		const bool from_inside   = (from_offset >= hl.target_offset && from_offset <= hl.backedge_offset);
++		const bool target_inside = (target_offset >= hl.target_offset && target_offset <= hl.backedge_offset);
++		if (!from_inside && target_inside) {
++			emit("\t\t_hev_init_{} = 0;\n", hl.id);
++		}
++	}
++}
++
++bool BytecodeToC::vsp_enabled() const {
++	return m_config->scalar_replace_vec3 && (m_config->hack_ignore_suspend || m_config->backedge_suspend_poll);
++}
++
++bool BytecodeToC::vsp_is_ptr(const FnState::VSpEntry& e) {
++	return e.type == var_types::pword || e.type == var_types::void_ptr;
++}
++
++bool BytecodeToC::vsp_is_dword(const FnState::VSpEntry& e) {
++	return !e.is_var_idx && (e.type == var_types::u32 || e.type == var_types::f32);
++}
++
++void BytecodeToC::emit_vsp_cold_flush(const FnState& state) {
++	for (const auto& e : state.vsp) {
++		if (vsp_is_ptr(e)) {
++			emit("\t\t\tsp = (asea_var*)((char*)sp - sizeof(asPWORD));\n\t\t\tsp->as_asPWORD = (asPWORD)({});\n", e.expr);
++		} else {
++			emit("\t\t\tsp = (asea_var*)((char*)sp - 4);\n\t\t\tsp->as_{} = {};\n", e.type.var_accessor, e.expr);
++		}
++	}
++}
++
++void BytecodeToC::flush_vsp(FnState& state) {
++	if (state.vsp.empty()) {
++		return;
++	}
++	for (const auto& e : state.vsp) {
++		emit_stack_push(state, e.expr, e.type);
++	}
++	state.vsp.clear();
++}
++
++bool BytecodeToC::try_emit_vsp_intrinsic(FnState& state, std::size_t, int kind_int, std::size_t idx) {
++	if (!vsp_enabled() || state.vsp.empty()) {
++		return false;
++	}
++	const auto   kind   = static_cast<CustomIntrinsicKind>(kind_int);
++	const auto&  ev_cfg = m_config->entvars_intrinsic;
++	const std::size_t n = state.vsp.size();
++	auto emit_cold_vm = [&]() {
++		emit_vsp_cold_flush(state);
++		emit("\t\t\tregs->sp = sp;\n\t\t\tregs->value = value_reg;\n\t\t\t{RETRY}\n",
++		     fmt::arg("RETRY", jump_to_error_handler_code(state, ErrorHandler::VM_FALLBACK)));
++	};
++	auto dword_to_float = [&](const FnState::VSpEntry& e, const char* dst) {
++		if (e.type == var_types::f32) {
++			emit("\t\tfloat {D} = {E};\n", fmt::arg("D", dst), fmt::arg("E", e.expr));
++		} else {
++			emit("\t\tasDWORD {D}_b = {E}; float {D}; memcpy(&{D}, &{D}_b, 4);\n", fmt::arg("D", dst), fmt::arg("E", e.expr));
++		}
++	};
++
++	switch (kind) {
++	case CustomIntrinsicKind::PodCtor: {
++		const auto& e = m_config->pod_ctor_intrinsic.entries[idx];
++		using PK      = JitConfig::PodCtorIntrinsic::Kind;
++		if ((e.kind == PK::ZeroInit || e.kind == PK::FillInt32) && n >= 1 && vsp_is_ptr(state.vsp[n - 1])) {
++			const std::string obj = state.vsp.back().expr;
++			state.vsp.pop_back();
++			const std::size_t nw = (e.size_bytes + 3) / 4;
++			if (e.kind == PK::ZeroInit) {
++				emit("\t\t{{ asDWORD _z[{N}] = {{0}}; memcpy((void*)({O}), _z, {SZ}); }}\n",
++				     fmt::arg("N", nw), fmt::arg("O", obj), fmt::arg("SZ", e.size_bytes));
++			} else {
++				emit("\t\t{{ asDWORD _z[{N}] = {{0}}; _z[0] = (asDWORD){W0}u; memcpy((void*)({O}), _z, {SZ}); }}\n",
++				     fmt::arg("N", nw), fmt::arg("W0", static_cast<std::uint32_t>(e.fill_word0)),
++				     fmt::arg("O", obj), fmt::arg("SZ", e.size_bytes));
++			}
++			return true;
++		}
++		if (e.kind == PK::Vec3XYZ && n >= 4 && vsp_is_ptr(state.vsp[n - 1])
++		    && vsp_is_dword(state.vsp[n - 2]) && vsp_is_dword(state.vsp[n - 3]) && vsp_is_dword(state.vsp[n - 4])) {
++			const auto obj = state.vsp[n - 1];
++			const auto vx  = state.vsp[n - 2];
++			const auto vy  = state.vsp[n - 3];
++			const auto vz  = state.vsp[n - 4];
++			state.vsp.resize(n - 4);
++			emit("\t\t{{\n");
++			dword_to_float(vx, "_vx");
++			dword_to_float(vy, "_vy");
++			dword_to_float(vz, "_vz");
++			emit("\t\tchar* _co = (char*)({O}); memcpy(_co, &_vx, 4); memcpy(_co + 4, &_vy, 4); memcpy(_co + 8, &_vz, 4);\n\t\t}}\n",
++			     fmt::arg("O", obj.expr));
++			return true;
++		}
++		if (e.kind == PK::IntFloat && n >= 3 && vsp_is_ptr(state.vsp[n - 1])
++		    && vsp_is_dword(state.vsp[n - 2]) && vsp_is_dword(state.vsp[n - 3])) {
++			const auto obj = state.vsp[n - 1];
++			const auto vi  = state.vsp[n - 2];
++			const auto vf  = state.vsp[n - 3];
++			state.vsp.resize(n - 3);
++			emit("\t\t{{\n");
++			if (vi.type == var_types::f32) {
++				emit("\t\tfloat _ti_f = {I}; asDWORD _ti; memcpy(&_ti, &_ti_f, 4);\n", fmt::arg("I", vi.expr));
++			} else {
++				emit("\t\tasDWORD _ti = (asDWORD)({I});\n", fmt::arg("I", vi.expr));
++			}
++			dword_to_float(vf, "_tf");
++			emit("\t\tchar* _co = (char*)({O}); memcpy(_co, &_ti, 4); memcpy(_co + 4, &_tf, 4);\n\t\t}}\n",
++			     fmt::arg("O", obj.expr));
++			return true;
++		}
++		return false;
++	}
++	case CustomIntrinsicKind::VecAdd:
++	case CustomIntrinsicKind::VecSub:
++		if (n >= 3 && vsp_is_ptr(state.vsp[n - 1]) && vsp_is_ptr(state.vsp[n - 2]) && vsp_is_ptr(state.vsp[n - 3])) {
++			const auto a = state.vsp[n - 1].expr, r = state.vsp[n - 2].expr, b = state.vsp[n - 3].expr;
++			state.vsp.resize(n - 3);
++			const char op = kind == CustomIntrinsicKind::VecAdd ? '+' : '-';
++			emit("\t\t{{\n"
++			     "\t\tconst char* _va = (const char*)({A}); const char* _vb = (const char*)({B}); char* _vr = (char*)({R});\n"
++			     "\t\tfloat _ax, _ay, _az, _bx, _by, _bz, _rx, _ry, _rz;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\tmemcpy(&_bx, _vb, 4); memcpy(&_by, _vb + 4, 4); memcpy(&_bz, _vb + 8, 4);\n"
++			     "\t\t_rx = _ax {OP} _bx; _ry = _ay {OP} _by; _rz = _az {OP} _bz;\n"
++			     "\t\tmemcpy(_vr, &_rx, 4); memcpy(_vr + 4, &_ry, 4); memcpy(_vr + 8, &_rz, 4);\n"
++			     "\t\t}}\n",
++			     fmt::arg("A", a), fmt::arg("B", b), fmt::arg("R", r), fmt::arg("OP", op));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecMul:
++		if (n >= 3 && vsp_is_ptr(state.vsp[n - 1]) && vsp_is_ptr(state.vsp[n - 2]) && vsp_is_dword(state.vsp[n - 3])) {
++			const auto a = state.vsp[n - 1].expr, r = state.vsp[n - 2].expr;
++			const auto s = state.vsp[n - 3];
++			state.vsp.resize(n - 3);
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); char* _vr = (char*)({R});\n",
++			     fmt::arg("A", a), fmt::arg("R", r));
++			dword_to_float(s, "_s");
++			emit("\t\tfloat _ax, _ay, _az, _rx, _ry, _rz;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\t_rx = _ax * _s; _ry = _ay * _s; _rz = _az * _s;\n"
++			     "\t\tmemcpy(_vr, &_rx, 4); memcpy(_vr + 4, &_ry, 4); memcpy(_vr + 8, &_rz, 4);\n"
++			     "\t\t}}\n");
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecNeg:
++		if (n >= 2 && vsp_is_ptr(state.vsp[n - 1]) && vsp_is_ptr(state.vsp[n - 2])) {
++			const auto a = state.vsp[n - 1].expr, r = state.vsp[n - 2].expr;
++			state.vsp.resize(n - 2);
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); char* _vr = (char*)({R});\n"
++			     "\t\tfloat _ax, _ay, _az; memcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\t_ax = -_ax; _ay = -_ay; _az = -_az;\n"
++			     "\t\tmemcpy(_vr, &_ax, 4); memcpy(_vr + 4, &_ay, 4); memcpy(_vr + 8, &_az, 4);\n\t\t}}\n",
++			     fmt::arg("A", a), fmt::arg("R", r));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecNormalize:
++		if (n >= 2 && vsp_is_ptr(state.vsp[n - 1]) && vsp_is_ptr(state.vsp[n - 2])) {
++			const auto a = state.vsp[n - 1].expr, r = state.vsp[n - 2].expr;
++			state.vsp.resize(n - 2);
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); char* _vr = (char*)({R});\n"
++			     "\t\tfloat _ax, _ay, _az, _len, _inv, _rx, _ry, _rz;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\t_len = sqrtf(_ax * _ax + _ay * _ay + _az * _az);\n"
++			     "\t\tif (_len > 0.0f) {{ _inv = 1.0f / _len; _rx = _ax * _inv; _ry = _ay * _inv; _rz = _az * _inv; }}\n"
++			     "\t\telse {{ _rx = 0.0f; _ry = 0.0f; _rz = 0.0f; }}\n"
++			     "\t\tmemcpy(_vr, &_rx, 4); memcpy(_vr + 4, &_ry, 4); memcpy(_vr + 8, &_rz, 4);\n\t\t}}\n",
++			     fmt::arg("A", a), fmt::arg("R", r));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecEquals:
++		if (n >= 2 && vsp_is_ptr(state.vsp[n - 1]) && vsp_is_ptr(state.vsp[n - 2])) {
++			const auto a = state.vsp[n - 1].expr, b = state.vsp[n - 2].expr;
++			state.vsp.resize(n - 2);
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); const char* _vb = (const char*)({B});\n"
++			     "\t\tfloat _ax, _ay, _az, _bx, _by, _bz;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\tmemcpy(&_bx, _vb, 4); memcpy(&_by, _vb + 4, 4); memcpy(&_bz, _vb + 8, 4);\n"
++			     "\t\tvalue_reg = (asQWORD)((_ax == _bx && _ay == _by && _az == _bz) ? 1 : 0);\n\t\t}}\n",
++			     fmt::arg("A", a), fmt::arg("B", b));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecDot:
++		if (n >= 2 && vsp_is_ptr(state.vsp[n - 1]) && vsp_is_ptr(state.vsp[n - 2])) {
++			const auto a = state.vsp[n - 1].expr, b = state.vsp[n - 2].expr;
++			state.vsp.resize(n - 2);
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); const char* _vb = (const char*)({B});\n"
++			     "\t\tfloat _ax, _ay, _az, _bx, _by, _bz, _res; asDWORD _bits;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\tmemcpy(&_bx, _vb, 4); memcpy(&_by, _vb + 4, 4); memcpy(&_bz, _vb + 8, 4);\n"
++			     "\t\t_res = _ax * _bx + _ay * _by + _az * _bz; memcpy(&_bits, &_res, 4); value_reg = (asQWORD)_bits;\n\t\t}}\n",
++			     fmt::arg("A", a), fmt::arg("B", b));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecLength:
++		if (n >= 1 && vsp_is_ptr(state.vsp[n - 1])) {
++			const auto a = state.vsp.back().expr;
++			state.vsp.pop_back();
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); float _ax, _ay, _az, _res; asDWORD _bits;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4); memcpy(&_az, _va + 8, 4);\n"
++			     "\t\t_res = sqrtf(_ax * _ax + _ay * _ay + _az * _az); memcpy(&_bits, &_res, 4); value_reg = (asQWORD)_bits;\n\t\t}}\n",
++			     fmt::arg("A", a));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::VecLength2D:
++		if (n >= 1 && vsp_is_ptr(state.vsp[n - 1])) {
++			const auto a = state.vsp.back().expr;
++			state.vsp.pop_back();
++			emit("\t\t{{\n\t\tconst char* _va = (const char*)({A}); float _ax, _ay, _res; asDWORD _bits;\n"
++			     "\t\tmemcpy(&_ax, _va, 4); memcpy(&_ay, _va + 4, 4);\n"
++			     "\t\t_res = sqrtf(_ax * _ax + _ay * _ay); memcpy(&_bits, &_res, 4); value_reg = (asQWORD)_bits;\n\t\t}}\n",
++			     fmt::arg("A", a));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::MathFabsf:
++		if (n >= 1 && vsp_is_dword(state.vsp[n - 1])) {
++			const auto x = state.vsp.back();
++			state.vsp.pop_back();
++			if (x.type == var_types::f32) {
++				emit("\t\t{{ asDWORD _bits; float _fx = {X}; memcpy(&_bits, &_fx, 4); _bits &= 0x7FFFFFFFu; value_reg = (asQWORD)_bits; }}\n",
++				     fmt::arg("X", x.expr));
++			} else {
++				emit("\t\t{{ asDWORD _bits = (asDWORD)({X}); _bits &= 0x7FFFFFFFu; value_reg = (asQWORD)_bits; }}\n",
++				     fmt::arg("X", x.expr));
++			}
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::MathSqrtf:
++	case CustomIntrinsicKind::MathSinf:
++	case CustomIntrinsicKind::MathCosf:
++		if (n >= 1 && vsp_is_dword(state.vsp[n - 1])) {
++			const auto  x   = state.vsp.back();
++			const char* mfn = kind == CustomIntrinsicKind::MathSqrtf ? "sqrtf"
++			                : kind == CustomIntrinsicKind::MathSinf  ? "sinf"
++			                                                         : "cosf";
++			state.vsp.pop_back();
++			emit("\t\t{{\n");
++			dword_to_float(x, "_mx");
++			emit("\t\tfloat _mr = {MFN}(_mx); asDWORD _bits; memcpy(&_bits, &_mr, 4); value_reg = (asQWORD)_bits;\n\t\t}}\n",
++			     fmt::arg("MFN", mfn));
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::MathAtan2f:
++		if (n >= 2 && vsp_is_dword(state.vsp[n - 1]) && vsp_is_dword(state.vsp[n - 2])) {
++			const auto y = state.vsp[n - 1], x = state.vsp[n - 2];
++			state.vsp.resize(n - 2);
++			emit("\t\t{{\n");
++			dword_to_float(y, "_my");
++			dword_to_float(x, "_mx");
++			emit("\t\tfloat _mr = atan2f(_my, _mx); asDWORD _bits; memcpy(&_bits, &_mr, 4); value_reg = (asQWORD)_bits;\n\t\t}}\n");
++			return true;
++		}
++		return false;
++	case CustomIntrinsicKind::EntVarsField: {
++		const auto& field = ev_cfg.fields[idx];
++		using FK          = JitConfig::EntVarsIntrinsic::FieldKind;
++		const bool is_setter = (field.kind == FK::FloatSet || field.kind == FK::IntSet || field.kind == FK::VecSet);
++		const bool is_vec    = (field.kind == FK::VecGet || field.kind == FK::VecSet);
++		const bool two_args  = is_vec || is_setter;
++		if (n < (two_args ? 2u : 1u) || !vsp_is_ptr(state.vsp[n - 1])) {
++			return false;
++		}
++		if (is_vec && !vsp_is_ptr(state.vsp[n - 2])) {
++			return false;
++		}
++		if (is_setter && !is_vec && !vsp_is_dword(state.vsp[n - 2])) {
++			return false;
++		}
++		const auto hoist_it = state.ins_to_hoisted_ev.find(state.ins.offset);
++		if (hoist_it == state.ins_to_hoisted_ev.end()) {
++			return false;
++		}
++		const int                          hid   = hoist_it->second;
++		const FnState::HoistedEntVarsLoop* hloop = nullptr;
++		for (const auto& hl : state.hoisted_ev_loops) {
++			if (hl.id == hid) { hloop = &hl; break; }
++		}
++		const bool  check_load = (hloop != nullptr && hloop->has_setter);
++		const auto  self_e     = state.vsp[n - 1];
++		const auto  arg_e      = two_args ? state.vsp[n - 2] : FnState::VSpEntry{};
++
++		emit("\t\t{{\n\t\tif (!_hev_init_{HID}) {{\n"
++		     "\t\t\tchar* _ev_self = (char*)({S});\n"
++		     "\t\t\tif (_ev_self == 0) {{\n",
++		     fmt::arg("HID", hid), fmt::arg("S", self_e.expr));
++		emit_cold_vm();
++		emit("\t\t\t}}\n"
++		     "\t\t\tchar* _ev_raw; memcpy(&_ev_raw, _ev_self + (asPWORD){RAW_OFF}, sizeof(asPWORD));\n"
++		     "\t\t\tif (_ev_raw == 0) {{\n",
++		     fmt::arg("RAW_OFF", ev_cfg.raw_ptr_offset));
++		emit_cold_vm();
++		emit("\t\t\t}}\n"
++		     "\t\t\t_hev_raw_{HID} = _ev_raw; _hev_rok_{HID} = 1; _hev_wok_{HID} = 1;\n",
++		     fmt::arg("HID", hid));
++		if (!ev_cfg.unchecked) {
++			emit("\t\t\tconst asQWORD *_ep; asQWORD _ce; const int *_fp, *_sp; int _cs;\n"
++			     "\t\t\tmemcpy(&_ep, _ev_self + (asPWORD){EP_OFF}, sizeof(asPWORD));\n"
++			     "\t\t\tmemcpy(&_ce, _ev_self + (asPWORD){CE_OFF}, sizeof(asQWORD));\n"
++			     "\t\t\tmemcpy(&_fp, _ev_self + (asPWORD){FP_OFF}, sizeof(asPWORD));\n"
++			     "\t\t\tmemcpy(&_sp, _ev_self + (asPWORD){SP_OFF}, sizeof(asPWORD));\n"
++			     "\t\t\tmemcpy(&_cs, _ev_self + (asPWORD){CS_OFF}, sizeof(int));\n"
++			     "\t\t\tif (*_ep != _ce || *_fp != 0 || *_sp != _cs) {{ _hev_rok_{HID} = 0; _hev_wok_{HID} = 0; }}\n",
++			     fmt::arg("HID", hid),
++			     fmt::arg("EP_OFF", ev_cfg.live_epoch_ptr_offset),
++			     fmt::arg("CE_OFF", ev_cfg.cached_epoch_offset),
++			     fmt::arg("FP_OFF", ev_cfg.live_free_ptr_offset),
++			     fmt::arg("SP_OFF", ev_cfg.live_serial_ptr_offset),
++			     fmt::arg("CS_OFF", ev_cfg.cached_serial_offset));
++			if (check_load) {
++				emit("\t\t\tconst asBYTE *_ld; memcpy(&_ld, _ev_self + (asPWORD){LD_OFF}, sizeof(asPWORD));\n"
++				     "\t\t\tif (*_ld != 0) {{ _hev_wok_{HID} = 0; }}\n",
++				     fmt::arg("HID", hid), fmt::arg("LD_OFF", ev_cfg.is_loading_ptr_offset));
++			}
++		}
++		emit("\t\t\t_hev_init_{HID} = 1;\n\t\t}}\n", fmt::arg("HID", hid));
++		if (!ev_cfg.unchecked) {
++			emit("\t\tif ({OK}_{HID}) {{\n", fmt::arg("OK", is_setter ? "_hev_wok" : "_hev_rok"), fmt::arg("HID", hid));
++		}
++		state.vsp.resize(n - (two_args ? 2u : 1u));
++		switch (field.kind) {
++		case FK::FloatGet:
++		case FK::IntGet:
++			emit("\t\tasDWORD _ev_v; memcpy(&_ev_v, _hev_raw_{HID} + (asPWORD){OFF}, 4); value_reg = (asQWORD)_ev_v;\n",
++			     fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++			if (!ev_cfg.unchecked) { emit("\t\t}} else {{ value_reg = 0; }}\n"); }
++			break;
++		case FK::FloatSet:
++		case FK::IntSet:
++			if (arg_e.type == var_types::f32) {
++				emit("\t\tfloat _ev_f = {A}; memcpy(_hev_raw_{HID} + (asPWORD){OFF}, &_ev_f, 4);\n",
++				     fmt::arg("A", arg_e.expr), fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++			} else {
++				emit("\t\tasDWORD _ev_v = (asDWORD)({A}); memcpy(_hev_raw_{HID} + (asPWORD){OFF}, &_ev_v, 4);\n",
++				     fmt::arg("A", arg_e.expr), fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++			}
++			if (!ev_cfg.unchecked) { emit("\t\t}}\n"); }
++			break;
++		case FK::VecGet:
++			emit("\t\tmemcpy((void*)({R}), _hev_raw_{HID} + (asPWORD){OFF}, 12);\n",
++			     fmt::arg("R", arg_e.expr), fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++			if (!ev_cfg.unchecked) {
++				emit("\t\t}} else {{ asDWORD _z[3] = {{0,0,0}}; memcpy((void*)({R}), _z, 12); }}\n",
++				     fmt::arg("R", arg_e.expr));
++			}
++			break;
++		case FK::VecSet:
++			emit("\t\tmemcpy(_hev_raw_{HID} + (asPWORD){OFF}, (const void*)({A}), 12);\n",
++			     fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset), fmt::arg("A", arg_e.expr));
++			if (!ev_cfg.unchecked) { emit("\t\t}}\n"); }
++			break;
++		}
++		emit("\t\t}}\n");
++		return true;
++	}
++	default:
++		return false;
++	}
+ }
+ 
+ void BytecodeToC::emit_spill_lines_to(std::string& target, const FnState& state, std::string_view indent) {
+@@ -971,6 +1953,9 @@ void BytecodeToC::emit_spill_lines_to(std::string& target, const FnState& state,
+ 		}
+ 		emit_to(target, "{}{} = {};\n", indent, frame_var_mem(offset, mem_type), promoted_local_name(offset));
+ 	}
++	for (const int offset : state.promoted_vec3_locals) {
++		emit_to(target, "{}memcpy({}, &{}, 12);\n", indent, frame_ptr(offset), vec3_local_name(offset));
++	}
+ }
+ 
+ void BytecodeToC::emit_spill_all(const FnState& state) {
+@@ -990,6 +1975,12 @@ void BytecodeToC::emit_reload_lines_to(std::string& target, const FnState& state
+ 		}
+ 		emit_to(target, "{}{} = {};\n", indent, promoted_local_name(offset), frame_var_mem(offset, mem_type));
+ 	}
++	for (const int offset : state.promoted_vec3_locals) {
++		emit_to(target, "{}memcpy(&{}, {}, 12);\n", indent, vec3_local_name(offset), frame_ptr(offset));
++	}
++	for (const auto& hl : state.hoisted_ev_loops) {
++		emit_to(target, "{}_hev_init_{} = 0;\n", indent, hl.id);
++	}
+ }
+ 
+ void BytecodeToC::emit_reload_all(const FnState& state) {
+@@ -1033,7 +2024,7 @@ void BytecodeToC::emit_error_handlers(FnState& state) {
+ 	const auto requires_handler = [&](ErrorHandler handler) {
+ 		return (std::uint64_t(state.error_handlers_mask) & std::uint64_t(handler)) != 0;
+ 	};
+-	const bool        has_promoted = !state.promoted_locals.empty();
++	const bool        has_promoted = !state.promoted_locals.empty() || !state.promoted_vec3_locals.empty();
+ 	const char* const vm_target    = has_promoted ? "vm_after_spill" : "vm";
+ 
+ 	if (requires_handler(ErrorHandler::ERR_NULL)) {
+@@ -1130,6 +2121,12 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	}
+ 
+ 	if (state.branch_targets.contains(ins.offset)) {
++		flush_vsp(state);
++		for (const auto& hl : state.hoisted_ev_loops) {
++			if (hl.target_offset == ins.offset) {
++				emit("\t_hev_init_{} = 0;\n", hl.id);
++			}
++		}
+ 		emit("\tbc{}: {{\n", ins.offset);
+ 	} else {
+ 		if (m_config->c.human_readable) {
+@@ -1140,6 +2137,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	}
+ 
+ 	if (is_instruction_blacklisted(ins.opcode())) {
++		flush_vsp(state);
+ 		emit_vm_fallback(state, "instruction blacklisted by config.debug, force fallback");
+ 		emit("\t}}\n");
+ 		return;
+@@ -1149,20 +2147,11 @@ void BytecodeToC::translate_instruction(FnState& state) {
  	    [&](virtins::FusedCompareJump& fused) {
  		    make_local_from_operand(state, "lhs", fused.compare.lhs);
  		    make_local_from_operand(state, "rhs", fused.compare.rhs);
@@ -520,7 +1540,39 @@ index f4720b6..9445efa 100644
  	    },
  	    [&](virtins::Nop&) {
  		    if (m_config->c.human_readable) {
-@@ -1192,7 +1300,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1172,6 +2161,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	};
+ 
+ 	if (auto virt_it = state.overriden_instructions.find(ins.offset); virt_it != state.overriden_instructions.end()) {
++		flush_vsp(state);
+ 		if (m_config->c.human_readable) {
+ 			emit("\t\t/* Virtual instruction injected by optimizer */\n");
+ 		}
+@@ -1187,12 +2177,31 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 		return;
+ 	}
+ 
++	if (!state.vsp.empty()) {
++		switch (ins.opcode()) {
++		case asBC_JitEntry:
++		case asBC_SUSPEND:
++		case asBC_PSF:
++		case asBC_VAR:
++		case asBC_PshC4:
++		case asBC_PshV4:
++		case asBC_PshVPtr:
++		case asBC_GETREF:
++		case asBC_COPY:
++		case asBC_PopPtr:
++		case asBC_PopRPtr:
++		case asBC_CALLSYS:
++		case asBC_Thiscall1: break;
++		default: flush_vsp(state); break;
++		}
++	}
++
+ 	switch (ins.opcode()) {
+ 	case asBC_JitEntry: break;
  	case asBC_STR:      emit_vm_fallback(state, "deprecated instruction"); break;
  
  	case asBC_SUSPEND:  {
@@ -529,7 +1581,192 @@ index f4720b6..9445efa 100644
  			break;
  		}
  		emit_vm_fallback(state, "SUSPEND is not implemented yet");
-@@ -1839,7 +1947,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1215,6 +2224,12 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	case asBC_OBJTYPE: emit_stack_push_ins(state, bcins::StackPush{ins}); break;
+ 
+ 	case asBC_PopRPtr: {
++		if (!state.vsp.empty() && vsp_is_ptr(state.vsp.back())) {
++			emit("\t\tvalue_reg = (asPWORD)({});\n", state.vsp.back().expr);
++			state.vsp.pop_back();
++			break;
++		}
++		flush_vsp(state);
+ 		emit(
+ 		    "\t\tvalue_reg = sp->as_asPWORD;\n"
+ 		    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n"
+@@ -1222,6 +2237,11 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 		break;
+ 	}
+ 	case asBC_PopPtr: {
++		if (!state.vsp.empty() && vsp_is_ptr(state.vsp.back())) {
++			state.vsp.pop_back();
++			break;
++		}
++		flush_vsp(state);
+ 		emit("\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n");
+ 		break;
+ 	}
+@@ -1442,6 +2462,31 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	}
+ 
+ 	case asBC_COPY: {
++		if (vsp_enabled() && state.vsp.size() >= 2 && vsp_is_ptr(state.vsp[state.vsp.size() - 1])
++		    && vsp_is_ptr(state.vsp[state.vsp.size() - 2])) {
++			const auto dst = state.vsp[state.vsp.size() - 1];
++			const auto src = state.vsp[state.vsp.size() - 2];
++			state.vsp.resize(state.vsp.size() - 2);
++			const bool dst_nonnull = dst.expr.starts_with("(&");
++			const bool src_nonnull = src.expr.starts_with("(&");
++			if (!dst_nonnull || !src_nonnull) {
++				emit("\t\tif (!({S}) || !({D})) {{\n", fmt::arg("S", src.expr), fmt::arg("D", dst.expr));
++				emit_vsp_cold_flush(state);
++				emit(
++				    "\t\t\tsp = (asea_var*)((char*)sp - sizeof(asPWORD));\n"
++				    "\t\t\tsp->as_asPWORD = (asPWORD)({S});\n"
++				    "\t\t\tregs->sp = sp;\n"
++				    "\t\t\t{ERR}\n\t\t}}\n",
++				    fmt::arg("S", src.expr),
++				    fmt::arg("ERR", jump_to_error_handler_code(state, ErrorHandler::ERR_NULL))
++				);
++			}
++			emit("\t\tmemcpy((void*)({D}), (const void*)({S}), {COUNT});\n",
++			     fmt::arg("D", dst.expr), fmt::arg("S", src.expr), fmt::arg("COUNT", ins.word0() * sizeof(asDWORD)));
++			state.vsp.push_back(FnState::VSpEntry{.type = var_types::void_ptr, .expr = dst.expr});
++			break;
++		}
++		flush_vsp(state);
+ 		emit(
+ 		    "\t\tvoid *dst = sp->as_ptr;\n"
+ 		    "\t\tsp = (asea_var*)((char*)sp + sizeof(void*));\n"
+@@ -1663,12 +2708,39 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	}
+ 
+ 	case asBC_GETREF: {
+-		emit(
+-		    "\t\tasPWORD *var_idx = &{VAR};\n"
+-		    "\t\t{VAR} = (asPWORD){VARDEREF};\n",
+-		    fmt::arg("VAR", stack_var(ins.word0(), pword)),
+-		    fmt::arg("VARDEREF", frame_ptr("(int)*var_idx"))
+-		);
++		if (vsp_enabled() && !state.vsp.empty()) {
++			std::size_t acc = 0;
++			const std::size_t want = ins.word0();
++			for (std::size_t i = state.vsp.size(); i > 0; --i) {
++				auto& e = state.vsp[i - 1];
++				if (acc == want && e.is_var_idx) {
++					e.type       = var_types::void_ptr;
++					e.expr       = frame_ptr_for_state(state, e.var_idx);
++					e.is_var_idx = false;
++					goto getref_vsp_done;
++				}
++				acc += vsp_is_ptr(e) ? AS_PTR_SIZE : 1;
++				if (acc > want) {
++					break;
++				}
++			}
++		}
++		flush_vsp(state);
++		if (state.promoted_vec3_locals.empty()) {
++			emit(
++			    "\t\tasPWORD *var_idx = &{VAR};\n"
++			    "\t\t{VAR} = (asPWORD){VARDEREF};\n",
++			    fmt::arg("VAR", stack_var(ins.word0(), pword)),
++			    fmt::arg("VARDEREF", frame_ptr("(int)*var_idx"))
++			);
++		} else {
++			emit("\t\tasPWORD *var_idx = &{VAR};\n\t\tswitch ((int)*var_idx) {{\n", fmt::arg("VAR", stack_var(ins.word0(), pword)));
++			for (const int offset : state.promoted_vec3_locals) {
++				emit("\t\tcase {0}: {VAR} = (asPWORD)&{1}; break;\n", offset, vec3_local_name(offset), fmt::arg("VAR", stack_var(ins.word0(), pword)));
++			}
++			emit("\t\tdefault: {VAR} = (asPWORD){VARDEREF}; break;\n\t\t}}\n", fmt::arg("VAR", stack_var(ins.word0(), pword)), fmt::arg("VARDEREF", frame_ptr("(int)*var_idx")));
++		}
++	getref_vsp_done:
+ 		break;
+ 	}
+ 
+@@ -1687,7 +2759,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	case asBC_LoadVObjR: {
+ 		emit(
+ 		    "\t\tvalue_reg = (asPWORD){BASE_PTR} + {OFF};\n",
+-		    fmt::arg("BASE_PTR", frame_ptr(ins.sword0())),
++		    fmt::arg("BASE_PTR", frame_ptr_for_state(state, ins.sword0())),
+ 		    fmt::arg("OFF", ins.sword1())
+ 		);
+ 		break;
+@@ -1706,25 +2778,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	}
+ 
+ 	// FIXME: strict aliasing
+-	case asBC_WRTV1: emit_assign_ins(state, "((asea_var*)value_reg)->as_asBYTE", frame_var(ins.sword0(), u8)); break;
+-	case asBC_WRTV2: emit_assign_ins(state, "((asea_var*)value_reg)->as_asWORD", frame_var(ins.sword0(), u16)); break;
++	case asBC_WRTV1: emit_assign_ins(state, "((asea_var*)(asPWORD)value_reg)->as_asBYTE", frame_var(ins.sword0(), u8)); break;
++	case asBC_WRTV2: emit_assign_ins(state, "((asea_var*)(asPWORD)value_reg)->as_asWORD", frame_var(ins.sword0(), u16)); break;
+ 	case asBC_WRTV4: {
+ 		if (const auto* promoted = find_promoted_local(ins.sword0());
+ 		    promoted != nullptr && promoted->kind == PromotedLocalKind::F32) {
+-			emit_assign_ins(state, "((asea_var*)value_reg)->as_float", promoted_local_name(ins.sword0()));
++			emit_assign_ins(state, "((asea_var*)(asPWORD)value_reg)->as_float", promoted_local_name(ins.sword0()));
+ 		} else {
+ 			const auto val = read_frame_var(state, ins.sword0(), u32, "wrt_val");
+-			emit_assign_ins(state, "((asea_var*)value_reg)->as_asDWORD", val);
++			emit_assign_ins(state, "((asea_var*)(asPWORD)value_reg)->as_asDWORD", val);
+ 		}
+ 		break;
+ 	}
+ 	case asBC_WRTV8: {
+ 		if (const auto* promoted = find_promoted_local(ins.sword0());
+ 		    promoted != nullptr && promoted->kind == PromotedLocalKind::F64) {
+-			emit_assign_ins(state, "((asea_var*)value_reg)->as_double", promoted_local_name(ins.sword0()));
++			emit_assign_ins(state, "((asea_var*)(asPWORD)value_reg)->as_double", promoted_local_name(ins.sword0()));
+ 		} else {
+ 			const auto val = read_frame_var(state, ins.sword0(), u64, "wrt_val");
+-			emit_assign_ins(state, "((asea_var*)value_reg)->as_asQWORD", val);
++			emit_assign_ins(state, "((asea_var*)(asPWORD)value_reg)->as_asQWORD", val);
+ 		}
+ 		break;
+ 	}
+@@ -1732,7 +2804,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	case asBC_RDR1:  {
+ 		emit(
+ 		    "\t\tasea_var* var = {VARPTR};\n"
+-		    "\t\tvar->as_asDWORD = ((asea_var*)value_reg)->as_asBYTE;\n",
++		    "\t\tvar->as_asDWORD = ((asea_var*)(asPWORD)value_reg)->as_asBYTE;\n",
+ 		    fmt::arg("VARPTR", frame_ptr(ins.sword0()))
+ 		);
+ 		break;
+@@ -1740,7 +2812,7 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	case asBC_RDR2: {
+ 		emit(
+ 		    "\t\tasea_var* var = {VARPTR};\n"
+-		    "\t\tvar->as_asDWORD = ((asea_var*)value_reg)->as_asWORD;\n",
++		    "\t\tvar->as_asDWORD = ((asea_var*)(asPWORD)value_reg)->as_asWORD;\n",
+ 		    fmt::arg("VARPTR", frame_ptr(ins.sword0()))
+ 		);
+ 		break;
+@@ -1748,18 +2820,18 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 	case asBC_RDR4: {
+ 		if (const auto* promoted = find_promoted_local(ins.sword0());
+ 		    promoted != nullptr && promoted->kind == PromotedLocalKind::F32) {
+-			emit_assign_ins(state, promoted_local_name(ins.sword0()), "((asea_var*)value_reg)->as_float");
++			emit_assign_ins(state, promoted_local_name(ins.sword0()), "((asea_var*)(asPWORD)value_reg)->as_float");
+ 		} else {
+-			emit_write_frame_var(state, ins.sword0(), u32, "((asea_var*)value_reg)->as_asDWORD");
++			emit_write_frame_var(state, ins.sword0(), u32, "((asea_var*)(asPWORD)value_reg)->as_asDWORD");
+ 		}
+ 		break;
+ 	}
+ 	case asBC_RDR8: {
+ 		if (const auto* promoted = find_promoted_local(ins.sword0());
+ 		    promoted != nullptr && promoted->kind == PromotedLocalKind::F64) {
+-			emit_assign_ins(state, promoted_local_name(ins.sword0()), "((asea_var*)value_reg)->as_double");
++			emit_assign_ins(state, promoted_local_name(ins.sword0()), "((asea_var*)(asPWORD)value_reg)->as_double");
+ 		} else {
+-			emit_write_frame_var(state, ins.sword0(), u64, "((asea_var*)value_reg)->as_asQWORD");
++			emit_write_frame_var(state, ins.sword0(), u64, "((asea_var*)(asPWORD)value_reg)->as_asQWORD");
+ 		}
+ 		break;
+ 	}
+@@ -1839,15 +2911,435 @@ void BytecodeToC::translate_instruction(FnState& state) {
  
  	case asBC_Thiscall1:
  	case asBC_CALLSYS:   {
@@ -538,12 +1775,18 @@ index f4720b6..9445efa 100644
  			// Let the VM handle the suspension check at the end of the call instruction.
  			emit_vm_fallback(state, "system call with strict suspension");
  			break;
-@@ -1848,6 +1956,255 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 		}
+ 		if (const int element_size = array_index_element_size(*m_config, *m_script_engine, ins); element_size != 0) {
++			flush_vsp(state);
  			emit_array_index(state, element_size);
  			break;
  		}
 +		if (const auto intr = match_custom_intrinsic(*m_config, *m_script_engine, ins);
 +		    intr.kind != CustomIntrinsicKind::None) {
++			if (try_emit_vsp_intrinsic(state, ins.offset, static_cast<int>(intr.kind), intr.idx)) {
++				break;
++			}
++			flush_vsp(state);
 +			const auto& ev_cfg = m_config->entvars_intrinsic;
 +			const auto  retry  = jump_to_error_handler_code(state, ErrorHandler::VM_FALLBACK);
 +			switch (intr.kind) {
@@ -699,12 +1942,177 @@ index f4720b6..9445efa 100644
 +				    "\t\t}}\n"
 +				);
 +				break;
++			case CustomIntrinsicKind::PodCtor: {
++				const auto& e = m_config->pod_ctor_intrinsic.entries[intr.idx];
++				using PK      = JitConfig::PodCtorIntrinsic::Kind;
++				if (e.kind == PK::ZeroInit) {
++					const std::size_t n = (e.size_bytes + 3) / 4;
++					emit(
++					    "\t\t{{\n"
++					    "\t\tvoid *_co; asDWORD _z[{N}] = {{0}};\n"
++					    "\t\tmemcpy(&_co, (char*)sp, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(_co, _z, {SZ});\n"
++					    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n"
++					    "\t\t}}\n",
++					    fmt::arg("N", n),
++					    fmt::arg("SZ", e.size_bytes)
++					);
++				} else if (e.kind == PK::FillInt32) {
++					const std::size_t n = (e.size_bytes + 3) / 4;
++					emit(
++					    "\t\t{{\n"
++					    "\t\tvoid *_co; asDWORD _z[{N}] = {{0}};\n"
++					    "\t\t_z[0] = (asDWORD){W0}u;\n"
++					    "\t\tmemcpy(&_co, (char*)sp, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(_co, _z, {SZ});\n"
++					    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n"
++					    "\t\t}}\n",
++					    fmt::arg("N", n),
++					    fmt::arg("W0", static_cast<std::uint32_t>(e.fill_word0)),
++					    fmt::arg("SZ", e.size_bytes)
++					);
++				} else if (e.kind == PK::Vec3XYZ) {
++					emit(
++					    "\t\t{{\n"
++					    "\t\tchar *_co; asDWORD _vx, _vy, _vz;\n"
++					    "\t\tmemcpy(&_co, (char*)sp, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(&_vx, (char*)sp + sizeof(asPWORD), 4);\n"
++					    "\t\tmemcpy(&_vy, (char*)sp + sizeof(asPWORD) + 4, 4);\n"
++					    "\t\tmemcpy(&_vz, (char*)sp + sizeof(asPWORD) + 8, 4);\n"
++					    "\t\tmemcpy(_co, &_vx, 4); memcpy(_co + 4, &_vy, 4); memcpy(_co + 8, &_vz, 4);\n"
++					    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD) + 3 * sizeof(asDWORD));\n"
++					    "\t\t}}\n"
++					);
++				} else if (e.kind == PK::IntFloat) {
++					emit(
++					    "\t\t{{\n"
++					    "\t\tchar *_co; asDWORD _ti, _tf;\n"
++					    "\t\tmemcpy(&_co, (char*)sp, sizeof(asPWORD));\n"
++					    "\t\tmemcpy(&_ti, (char*)sp + sizeof(asPWORD), 4);\n"
++					    "\t\tmemcpy(&_tf, (char*)sp + sizeof(asPWORD) + 4, 4);\n"
++					    "\t\tmemcpy(_co, &_ti, 4); memcpy(_co + 4, &_tf, 4);\n"
++					    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD) + 2 * sizeof(asDWORD));\n"
++					    "\t\t}}\n"
++					);
++				}
++				break;
++			}
++			case CustomIntrinsicKind::EntVarsAddRef: {
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_rc_obj; int _rc;\n"
++				    "\t\tmemcpy(&_rc_obj, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tif (_rc_obj != 0) {{ memcpy(&_rc, _rc_obj + (asPWORD){OFF}, 4); ++_rc; memcpy(_rc_obj + (asPWORD){OFF}, &_rc, 4); }}\n"
++				    "\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n"
++				    "\t\t}}\n",
++				    fmt::arg("OFF", ev_cfg.refcount_offset)
++				);
++				break;
++			}
++			case CustomIntrinsicKind::EntVarsRelease: {
++				emit(
++				    "\t\t{{\n"
++				    "\t\tchar *_rc_obj; int _rc;\n"
++				    "\t\tmemcpy(&_rc_obj, (char*)sp, sizeof(asPWORD));\n"
++				    "\t\tif (_rc_obj == 0) {{ sp = (asea_var*)((char*)sp + sizeof(asPWORD)); }}\n"
++				    "\t\telse {{\n"
++				    "\t\t\tmemcpy(&_rc, _rc_obj + (asPWORD){OFF}, 4);\n"
++				    "\t\t\tif (_rc > 1) {{ --_rc; memcpy(_rc_obj + (asPWORD){OFF}, &_rc, 4); sp = (asea_var*)((char*)sp + sizeof(asPWORD)); }}\n"
++				    "\t\t\telse {{ regs->value = value_reg; {RETRY} }}\n"
++				    "\t\t}}\n"
++				    "\t\t}}\n",
++				    fmt::arg("OFF", ev_cfg.refcount_offset),
++				    fmt::arg("RETRY", retry)
++				);
++				break;
++			}
 +			case CustomIntrinsicKind::EntVarsField: {
-+				const auto& field = ev_cfg.fields[intr.entvars_idx];
++				const auto& field = ev_cfg.fields[intr.idx];
 +				const bool  is_setter
 +				    = field.kind == JitConfig::EntVarsIntrinsic::FieldKind::FloatSet
 +				   || field.kind == JitConfig::EntVarsIntrinsic::FieldKind::IntSet
 +				   || field.kind == JitConfig::EntVarsIntrinsic::FieldKind::VecSet;
++				const auto  hoist_it = state.ins_to_hoisted_ev.find(ins.offset);
++				if (hoist_it != state.ins_to_hoisted_ev.end()) {
++					const int hid = hoist_it->second;
++					const FnState::HoistedEntVarsLoop* hloop = nullptr;
++					for (const auto& hl : state.hoisted_ev_loops) {
++						if (hl.id == hid) { hloop = &hl; break; }
++					}
++					const bool check_load = (hloop != nullptr && hloop->has_setter);
++					emit(
++					    "\t\t{{\n"
++					    "\t\tif (!_hev_init_{HID}) {{\n"
++					    "\t\t\tchar *_ev_self, *_ev_raw;\n"
++					    "\t\t\tmemcpy(&_ev_self, (char*)sp, sizeof(asPWORD));\n"
++					    "\t\t\tif (_ev_self == 0) {{ regs->value = value_reg; {RETRY} }}\n"
++					    "\t\t\tmemcpy(&_ev_raw, _ev_self + (asPWORD){RAW_OFF}, sizeof(asPWORD));\n"
++					    "\t\t\tif (_ev_raw == 0) {{ regs->value = value_reg; {RETRY} }}\n"
++					    "\t\t\t_hev_raw_{HID} = _ev_raw;\n"
++					    "\t\t\t_hev_rok_{HID} = 1;\n"
++					    "\t\t\t_hev_wok_{HID} = 1;\n",
++					    fmt::arg("HID", hid),
++					    fmt::arg("RAW_OFF", ev_cfg.raw_ptr_offset),
++					    fmt::arg("RETRY", retry)
++					);
++					if (!ev_cfg.unchecked) {
++						emit(
++						    "\t\t\tconst asQWORD *_ep; asQWORD _ce; const int *_fp, *_sp; int _cs;\n"
++						    "\t\t\tmemcpy(&_ep, _ev_self + (asPWORD){EP_OFF}, sizeof(asPWORD));\n"
++						    "\t\t\tmemcpy(&_ce, _ev_self + (asPWORD){CE_OFF}, sizeof(asQWORD));\n"
++						    "\t\t\tmemcpy(&_fp, _ev_self + (asPWORD){FP_OFF}, sizeof(asPWORD));\n"
++						    "\t\t\tmemcpy(&_sp, _ev_self + (asPWORD){SP_OFF}, sizeof(asPWORD));\n"
++						    "\t\t\tmemcpy(&_cs, _ev_self + (asPWORD){CS_OFF}, sizeof(int));\n"
++						    "\t\t\tif (*_ep != _ce || *_fp != 0 || *_sp != _cs) {{ _hev_rok_{HID} = 0; _hev_wok_{HID} = 0; }}\n",
++						    fmt::arg("HID", hid),
++						    fmt::arg("EP_OFF", ev_cfg.live_epoch_ptr_offset),
++						    fmt::arg("CE_OFF", ev_cfg.cached_epoch_offset),
++						    fmt::arg("FP_OFF", ev_cfg.live_free_ptr_offset),
++						    fmt::arg("SP_OFF", ev_cfg.live_serial_ptr_offset),
++						    fmt::arg("CS_OFF", ev_cfg.cached_serial_offset)
++						);
++						if (check_load) {
++							emit(
++							    "\t\t\tconst asBYTE *_ld; memcpy(&_ld, _ev_self + (asPWORD){LD_OFF}, sizeof(asPWORD));\n"
++							    "\t\t\tif (*_ld != 0) {{ _hev_wok_{HID} = 0; }}\n",
++							    fmt::arg("HID", hid),
++							    fmt::arg("LD_OFF", ev_cfg.is_loading_ptr_offset)
++							);
++						}
++					}
++					emit("\t\t\t_hev_init_{HID} = 1;\n\t\t}}\n", fmt::arg("HID", hid));
++					if (!ev_cfg.unchecked) {
++						emit("\t\tif ({OK_VAR}_{HID}) {{\n", fmt::arg("OK_VAR", is_setter ? "_hev_wok" : "_hev_rok"), fmt::arg("HID", hid));
++					}
++					switch (field.kind) {
++					case JitConfig::EntVarsIntrinsic::FieldKind::FloatGet:
++					case JitConfig::EntVarsIntrinsic::FieldKind::IntGet:
++						emit("\t\tasDWORD _ev_v; memcpy(&_ev_v, _hev_raw_{HID} + (asPWORD){OFF}, 4); value_reg = (asQWORD)_ev_v;\n", fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++						if (!ev_cfg.unchecked) { emit("\t\t}} else {{ value_reg = 0; }}\n"); }
++						emit("\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD));\n");
++						break;
++					case JitConfig::EntVarsIntrinsic::FieldKind::FloatSet:
++					case JitConfig::EntVarsIntrinsic::FieldKind::IntSet:
++						emit("\t\tasDWORD _ev_v; memcpy(&_ev_v, (char*)sp + sizeof(asPWORD), 4); memcpy(_hev_raw_{HID} + (asPWORD){OFF}, &_ev_v, 4);\n", fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++						if (!ev_cfg.unchecked) { emit("\t\t}}\n"); }
++						emit("\t\tsp = (asea_var*)((char*)sp + sizeof(asPWORD) + sizeof(asDWORD));\n");
++						break;
++					case JitConfig::EntVarsIntrinsic::FieldKind::VecGet:
++						emit("\t\tvoid *_ev_ret; memcpy(&_ev_ret, (char*)sp + sizeof(asPWORD), sizeof(asPWORD)); memcpy(_ev_ret, _hev_raw_{HID} + (asPWORD){OFF}, 12);\n", fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++						if (!ev_cfg.unchecked) {
++							emit("\t\t}} else {{ void *_ev_ret; asDWORD _z[3] = {{0,0,0}}; memcpy(&_ev_ret, (char*)sp + sizeof(asPWORD), sizeof(asPWORD)); memcpy(_ev_ret, _z, 12); }}\n");
++						}
++						emit("\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n");
++						break;
++					case JitConfig::EntVarsIntrinsic::FieldKind::VecSet:
++						emit("\t\tconst void *_ev_src; memcpy(&_ev_src, (char*)sp + sizeof(asPWORD), sizeof(asPWORD)); memcpy(_hev_raw_{HID} + (asPWORD){OFF}, _ev_src, 12);\n", fmt::arg("HID", hid), fmt::arg("OFF", field.raw_offset));
++						if (!ev_cfg.unchecked) { emit("\t\t}}\n"); }
++						emit("\t\tsp = (asea_var*)((char*)sp + 2 * sizeof(asPWORD));\n");
++						break;
++					}
++					emit("\t\t}}\n");
++					break;
++				}
 +				emit(
 +				    "\t\t{{\n"
 +				    "\t\tchar *_ev_self, *_ev_raw;\n"
@@ -791,10 +2199,11 @@ index f4720b6..9445efa 100644
 +			}
 +			break;
 +		}
++		flush_vsp(state);
  		emit_system_call(
  		    state,
  		    SystemCall{.fn_idx = ins.int0(), .object_pointer_override = {}, .is_internal_call = false}
-@@ -1889,7 +2246,25 @@ void BytecodeToC::translate_instruction(FnState& state) {
+@@ -1889,7 +3381,26 @@ void BytecodeToC::translate_instruction(FnState& state) {
  		break;
  	}
  
@@ -815,13 +2224,25 @@ index f4720b6..9445efa 100644
 +			emit_reload_all(state);
 +			emit("\t\t}}\n");
 +		}
++		emit_hoisted_ev_reset_for_jump(state, state.ins.offset, target);
 +		emit("\t\tgoto bc{};\n", target);
 +		break;
 +	}
  
  	case asBC_JMPP: {
  		emit("\t\tswitch({}) {{\n", frame_var(ins.sword0(), s32));
-@@ -2460,7 +2835,7 @@ static std::string clear_dynamic_heap_objects() {
+@@ -1898,7 +3409,9 @@ void BytecodeToC::translate_instruction(FnState& state) {
+ 		std::size_t i = 0;
+ 		// TODO: also investigate label as values for this
+ 		for (const std::size_t target : mapping_it->second) {
+-			emit("\t\tcase {}: goto bc{};\n", i, target);
++			emit("\t\tcase {}: {{\n", i);
++			emit_hoisted_ev_reset_for_jump(state, state.ins.offset, target);
++			emit("\t\tgoto bc{};\n\t\t}}\n", target);
+ 			++i;
+ 		}
+ 		emit("\t\t}}\n");
+@@ -2460,7 +3973,7 @@ static std::string clear_dynamic_heap_objects() {
  #endif
  
  void BytecodeToC::emit_direct_script_call_ins(FnState& state, std::variant<ScriptCallByIdx, ScriptCallByExpr> call) {
@@ -830,7 +2251,7 @@ index f4720b6..9445efa 100644
  
  	std::string        fn_expr;
  	asCScriptFunction* known_fn = nullptr; // actual fn, null if unknown
-@@ -2815,6 +3190,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
+@@ -2815,6 +4328,8 @@ void BytecodeToC::emit_system_call(FnState& state, SystemCall call) {
  	emit_for_abi(AbiMask::WINDOWS_MINGW_X86_64);
  	emit("#elif defined(_WIN32) && defined(_MSC_VER) && defined(_M_IX86)\n");
  	emit_for_abi(AbiMask::WINDOWS_MSVC_X86);
@@ -839,7 +2260,7 @@ index f4720b6..9445efa 100644
  	emit("#elif defined(__APPLE__) && defined(__x86_64__)\n");
  	emit_for_abi(AbiMask::MACOS_X86_64);
  	emit("#elif defined(__linux__) && (defined(__GNUC__) || defined(__MIRC__)) && defined(__aarch64__)\n");
-@@ -2865,7 +3242,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
+@@ -2865,7 +4380,7 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call(FnState&
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_exceptions == false"};
  	}
  
@@ -848,7 +2269,7 @@ index f4720b6..9445efa 100644
  		return {.ok = false, .fail_reason = "Direct system call failed: hack_ignore_suspend == false"};
  	}
  
-@@ -3149,8 +3526,15 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call_native(
+@@ -3149,8 +4664,15 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call_native(
  			push_abi_argument(var_types::void_ptr, "ret_ptr");
  		}
  	} else {
@@ -865,7 +2286,58 @@ index f4720b6..9445efa 100644
  		}
  
  		if (is_thiscall_objfirst) {
-@@ -3666,6 +4050,20 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
+@@ -3591,6 +5113,50 @@ BytecodeToC::SystemCallEmitResult BytecodeToC::emit_direct_system_call_generic(
+ }
+ 
+ void BytecodeToC::emit_stack_push_ins(FnState& state, const bcins::StackPush& push) {
++	if (vsp_enabled() && !state.stack_push_infos.contains(state.ins.offset)) {
++		const auto op = state.ins.opcode();
++		if (op == asBC_PSF) {
++			state.vsp.push_back(FnState::VSpEntry{
++			    .type = var_types::void_ptr, .expr = frame_ptr_for_state(state, state.ins.sword0())});
++			return;
++		}
++		if (op == asBC_VAR) {
++			state.vsp.push_back(FnState::VSpEntry{
++			    .type       = var_types::pword,
++			    .expr       = fmt::format("(asPWORD){}", state.ins.sword0()),
++			    .is_var_idx = true,
++			    .var_idx    = state.ins.sword0()});
++			return;
++		}
++		if (op == asBC_PshC4) {
++			state.vsp.push_back(FnState::VSpEntry{
++			    .type = var_types::u32, .expr = imm_int(state.ins.dword0(), var_types::u32)});
++			return;
++		}
++		if (op == asBC_PshV4) {
++			const int   off = state.ins.sword0();
++			const auto* pr  = find_promoted_local(off);
++			const auto  tmp = fmt::format("vsp_t{}", state.ins.offset);
++			if (pr != nullptr && pr->kind == PromotedLocalKind::F32) {
++				emit("\t\t{} = {};\n", tmp, promoted_local_name(off));
++				state.vsp.push_back(FnState::VSpEntry{.type = var_types::f32, .expr = tmp});
++			} else {
++				const auto src = read_frame_var(state, off, var_types::u32, fmt::format("vsp_b{}", state.ins.offset));
++				emit("\t\t{} = {};\n", tmp, src);
++				state.vsp.push_back(FnState::VSpEntry{.type = var_types::u32, .expr = tmp});
++			}
++			return;
++		}
++		if (op == asBC_PshVPtr) {
++			const int  off = state.ins.sword0();
++			const auto tmp = fmt::format("vsp_t{}", state.ins.offset);
++			const auto src = read_frame_var(state, off, var_types::pword, fmt::format("vsp_b{}", state.ins.offset));
++			emit("\t\t{} = (asPWORD)({});\n", tmp, src);
++			state.vsp.push_back(FnState::VSpEntry{.type = var_types::pword, .expr = tmp});
++			return;
++		}
++	}
++	flush_vsp(state);
+ 	if (!state.stack_push_infos.contains(state.ins.offset)) {
+ 		if (const auto* fv = std::get_if<operands::FrameVariable>(&push.value)) {
+ 			if (const auto* promoted = find_promoted_local(fv->idx)) {
+@@ -3666,6 +5232,21 @@ void BytecodeToC::emit_cond_branch(FnState& state, std::string_view expr, std::s
  	} else {
  		emit("\t\tif ({TEST}) {{\n", fmt::arg("TEST", expr));
  	}
@@ -883,9 +2355,19 @@ index f4720b6..9445efa 100644
 +		emit_reload_all(state);
 +		emit("\t\t\t}}\n");
 +	}
++	emit_hoisted_ev_reset_for_jump(state, state.ins.offset, target_offset);
  	emit(
  	    "\t\t\tgoto bc{BRANCH_TARGET};\n"
  	    "\t\t}}\n",
+@@ -3688,7 +5269,7 @@ void BytecodeToC::emit_test_ins(FnState& state, std::string_view op_with_rhs_0)
+ }
+ 
+ void BytecodeToC::emit_prefixop_valuereg_ins(FnState& state, std::string_view op, VarType type) {
+-	emit("\t\t{OP}((asea_var*)value_reg)->as_{TYPE};\n", fmt::arg("OP", op), fmt::arg("TYPE", type.c));
++	emit("\t\t{OP}((asea_var*)(asPWORD)value_reg)->as_{TYPE};\n", fmt::arg("OP", op), fmt::arg("TYPE", type.c));
+ }
+ 
+ void BytecodeToC::emit_unop_var_inplace_ins(FnState& state, std::string_view op, VarType type) {
 diff --git a/src/angelsea/detail/mirjit.cpp b/src/angelsea/detail/mirjit.cpp
 index ffe8c94..f72c5b0 100644
 --- a/src/angelsea/detail/mirjit.cpp

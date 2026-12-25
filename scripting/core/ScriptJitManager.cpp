@@ -120,6 +120,10 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.vec3Intrinsic = true;
         opts.mathIntrinsic = true;
         opts.entVarsUnchecked = false;
+        opts.podCtorIntrinsic = true;
+        opts.scalarReplaceVec3 = true;
+        opts.hoistLoopGuards = true;
+        opts.inlineEntVarsRefcount = true;
         opts.eager = false;
         opts.useBuiltinExpect = true;
         opts.hitsBeforeCompile = 250;
@@ -136,6 +140,10 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.vec3Intrinsic = true;
         opts.mathIntrinsic = true;
         opts.entVarsUnchecked = true;
+        opts.podCtorIntrinsic = true;
+        opts.scalarReplaceVec3 = true;
+        opts.hoistLoopGuards = true;
+        opts.inlineEntVarsRefcount = true;
         opts.eager = true;
         opts.useBuiltinExpect = true;
         opts.hitsBeforeCompile = 0;
@@ -223,6 +231,15 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.backedge_suspend_poll = options.backedgeSuspendPoll;
     cfg.vec3_intrinsic.enabled = options.vec3Intrinsic;
     cfg.math_intrinsic.enabled = options.mathIntrinsic;
+    cfg.scalar_replace_vec3 = options.scalarReplaceVec3;
+    cfg.hoist_loop_guards = options.hoistLoopGuards;
+    if (options.podCtorIntrinsic && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
+        using PK = angelsea::JitConfig::PodCtorIntrinsic::Kind;
+        cfg.pod_ctor_intrinsic.entries = {
+            {"Vector", PK::ZeroInit, 12, 0}, {"Vector", PK::Vec3XYZ, 12, 0}, {"EHANDLE", PK::FillInt32, 20, -1},
+            {"Task", PK::ZeroInit, 8, 0},    {"Task", PK::IntFloat, 8, 0},
+        };
+    }
     if (entVarsLayout != nullptr && entVarsLayout->valid && (options.ignoreSuspend || options.backedgeSuspendPoll)) {
         using FK = angelsea::JitConfig::EntVarsIntrinsic::FieldKind;
         auto& ev = cfg.entvars_intrinsic;
@@ -235,6 +252,8 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         ev.live_serial_ptr_offset = entVarsLayout->liveSerialPtrOffset;
         ev.cached_serial_offset = entVarsLayout->cachedSerialOffset;
         ev.is_loading_ptr_offset = entVarsLayout->isLoadingPtrOffset;
+        ev.refcount_offset = entVarsLayout->refCountOffset;
+        ev.inline_refcount = options.inlineEntVarsRefcount;
         ev.fields = {
             {"get_health", FK::FloatGet, entVarsLayout->fieldHealth},
             {"set_health", FK::FloatSet, entVarsLayout->fieldHealth},

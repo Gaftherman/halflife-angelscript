@@ -235,14 +235,15 @@ void ScriptEntVars::FillIntrinsicLayout(EntVarsLayoutDesc& out) noexcept {
     out.liveSerialPtrOffset = offsetof(ScriptEntVars, m_liveSerialPtr);
     out.cachedSerialOffset = offsetof(ScriptEntVars, m_cachedSerial);
     out.isLoadingPtrOffset = offsetof(ScriptEntVars, m_isLoadingPtr);
+    out.refCountOffset = offsetof(ScriptEntVars, m_refCount);
 }
 
 void ScriptEntVars::AddRef() noexcept {
-    m_refCount.fetch_add(1, std::memory_order_relaxed);
+    ++m_refCount;
 }
 
 void ScriptEntVars::Release() noexcept {
-    if (m_refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    if (--m_refCount == 0) {
         delete this;
     }
 }

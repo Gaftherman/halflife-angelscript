@@ -128,6 +128,8 @@ public:
                                     const std::function<void(asIScriptContext&)>& prepareArgs = {},
                                     const std::function<void(asIScriptContext&)>& captureReturn = {});
 
+    ExecutionStatus ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj, std::uint64_t moduleId);
+
     ExecutionResult ResetGlobalVars(asIScriptModule& module, std::uint64_t moduleId, bool isLoading);
 
     std::uint32_t RunBoundedGC(std::uint32_t maxPasses = 4);
