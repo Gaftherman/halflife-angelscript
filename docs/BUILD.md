@@ -316,3 +316,10 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
   `gcc-13 -m32 -shared -O3 -msse2 -mfpmath=sse -fno-math-errno -fvisibility=hidden -flto -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 -o <name>.aot.so <name>.c -lm`
 - **Additional CTest & benchmark:** `cmake/AsCodegen.cmake` registers `stage9_jit009_bench` (Win32/Linux x86 `13/13`, Linux x64 strict sanitizers `16/16`). Use `HL_STAGE9_EXPORT_AOT_DIR=<dir>` and `HL_STAGE9_AOT_DIR=<dir>` to measure real x86 AOT throughput (tight loop + `ExecuteVoidNoArgFast` `Think()`).
 - **Diagnostics:** `as_profile entities` prints active scripted instances, replaced class count, loaded AOT module/function counts, and AOT fallback count.
+
+## Stage 10. Zero-Hardcode Universal Codegen and Single-Source Tables
+
+- **Single-source `.def` tables (`scripting/hl1/`):** `hl1_progdefs_fields.def` (123/123 `entvars_t` + 29/31 `globalvars_t`), `hl1_skill_fields.def` (85/85 `skilldata_t`), `hl1_usermsgs.def` (37/37 `gmsg*`), and `hl1_virtual_slots.def` (53 virtual slots). Stage 2 (`HL_ENABLE_STAGE3_CODEGEN=OFF`) compiles directly against these tables without requiring Clang 18 or Python.
+- **Generated adapters:** `tools/as_codegen/emit_adapters.py` emits deterministic `generated/cpp/scripted_adapters_gen.h` from `codegen/hl1_types.json` (`kGeneratedReplacementDenylist`, 11 `CScripted*` adapters, `SpawnScriptedAdapter`, and `TrySpawnScriptedEntityTrampoline`).
+- **Dynamic user messages & QoL metadata:** `ScriptAiBindings.cpp` exposes all 37 `gmsg*` as `const int` plus `REG_USER_MSG` / `GetUserMsgId`. `[SaveField]` marks persistent script entity properties (`int`, `float`, `bool`, `string`, `Vector`) for `CaptureSaveFields` / `RestoreSaveFields`.
+- **Additional CTest target:** `cmake/AsCodegen.cmake` registers `stage10_codegen_tests` (Win32/Linux x86 `14/14`, Linux x64 strict sanitizers `17/17`). `tests/codegen/test_codegen.py` enforces exact header parity against `engine/progdefs.h`, `dlls/skill.h`, and `dlls/player.cpp`.

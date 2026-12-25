@@ -122,3 +122,17 @@ Stage 8 completed, published, and passed 5/5 CI workflows at `9200fb80c3c6e3323d
 2. Add single-thread `int m_refCount` + `EntVarsLayoutDesc::refCountOffset` in `ScriptEntVars`/`IGoldSrcHost`, cached `SetLineCallback` + `ExecuteVoidNoArgFast` (checked `SetObject`, non-`noexcept`) in `ScriptContextPool`, and `InvokeVoidFast` + `as_profile entities` in `dlls/script_bridge.cpp`.
 3. Add cross-platform `tools/build_mod_aot.py` (with duplicate-stem guard, inline-comment/traversal filtering, env-var `.cmd` quoting, `try/finally` cleanup, and `-msse2 -mfpmath=sse` on Linux x86) and update `.github/workflows/hl1-stage4.yml` to compile Linux x86 AOT with `-msse2 -mfpmath=sse`.
 4. Add `tests/scripting/Stage9Jit009Bench.cpp` (`stage9_jit009_bench`) covering `JIT-009a..e`, `TestAliasedEntVars`, `TestArrayWithVsp`, `ExecuteVoidNoArgFast`, and tight-loop/`Think()` benchmarks.
+
+## Stage 10. Zero-Hardcode Universal Codegen
+
+Stage 10 replaces duplicated hand-maintained HL1 field/message/slot tables and `CScripted*` adapter boilerplate with single-source definitions and generated headers while preserving Stage 2 (`HL_ENABLE_STAGE3_CODEGEN=OFF`) builds without Clang 18 or Python.
+
+1. Maintain four single-source `.def` tables under `scripting/hl1/`:
+   - `hl1_progdefs_fields.def` (123/123 `entvars_t`, with `pContainingEntity` read-only via `HL_ENTVARS_EDICT_RO`, plus 29/31 scriptable `globalvars_t`).
+   - `hl1_skill_fields.def` (85/85 `skilldata_t`, with compile-time `offsetof` `static_assert`s in `dlls/script_bridge.cpp`).
+   - `hl1_usermsgs.def` (37/37 `gmsg*` symbols plus static wire names; `gmsgLogo` registered lazily in `dlls/player.cpp` and `gmsgSetCurWeap` has no static `REG_USER_MSG`).
+   - `hl1_virtual_slots.def` (53 virtual slots mapped into `std::bitset<128>` `VirtualSlotMask`).
+2. Drive `IGoldSrcHost.h`, `ScriptSkillData.h`, `ScriptEntVars.{h,cpp}`, `ScriptAiBindings.cpp`, `ScriptJitManager.cpp`, `tools/hl_as_aot_compiler.cpp`, and `dlls/script_bridge.cpp` directly from those `.def` tables (removing over 2,000 net lines of C++ duplication).
+3. Add `tools/as_codegen/emit_adapters.py` to generate deterministic `cpp/scripted_adapters_gen.h` containing `kGeneratedReplacementDenylist`, 11 `CScripted*` adapters (including `CScriptedGrenade : public CGrenade`), `SpawnScriptedAdapter`, and `TrySpawnScriptedEntityTrampoline`. Switch `HL_CallBaseSpawn` and `HL_CallBasePrecache` on `baseClass`.
+4. Add `[SaveField]` QoL metadata support (supporting `int`, `float`, `bool`, `string`, and `Vector`, inheriting base-chain fields, deduplicating upserts, and rejecting class/function/unsupported-type annotations).
+5. Add strict parity checks in `tests/codegen/test_codegen.py` (`[10-cg]`) and runtime tests in `tests/scripting/Stage10CodegenTests.cpp` (`stage10_codegen_tests`).
