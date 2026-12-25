@@ -289,3 +289,35 @@ All numbers below come directly from the Stage 15 pre-commit verification runs (
 - `stage9_jit009_bench` `as_think_fast`: **Win32 `22.30 ns`** (down from `110.25 ns`), **Linux x86 `19.04 ns`** (down from `123.33 ns`), **Linux x64 ASan `80.03 ns`**.
 - `stage9_jit009_bench` JIT counters: Mode 1 `osr_upgrades=1`, `hoisted_guards=1`, `fallback_funcs=0`; Mode 2 `compiled_funcs=599`, `tier2_funcs=14`, `direct_native=507`, `hoisted_guards=3`, `fast_entries=50295`, `fallback_funcs=0`.
 - `stage15_jit_opt_tests` `ev_hoist`: `hoisted_guards=4`, `tier2=3` in both Mode 1 and Mode 2 across all 3 platforms.
+
+## Stage 16 Update: Maximum-Ceiling Tier 2 AsmJit + Win64 4th Platform
+
+All benchmark numbers below were measured serially on an idle host after the `FastCallBridge` zero-arg fast path and `SetV1`/`SetV2` `floatRegs` fix (Win32 Release `/MT`, Win64 Release `/MT`, Linux x86-32 Release GCC 13 `-m32`).
+
+### Idle Server & Client Benchmarks (Stage 16)
+
+| Suite | Platform | C++ Inlined / Virtual (ns) | Mode 0 VM (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M1 / M2 vs VM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `stage7_weapon_perf_tests --bench` | **Win64 `asmjit-x64`** | `0.77` | `376.36` | **`36.31`** | **`34.73`** | **`10.36x / 10.84x`** (down from `187-230 ns`) |
+| `stage7_weapon_perf_tests --bench` | **Win32 `asmjit-x86`** | `6.58` | `550.02` | **`42.02`** | **`45.92`** | **`13.09x / 11.98x`** (down from `196.41 ns`) |
+| `stage7_weapon_perf_tests --bench` | **Linux x86 `asmjit-x86`** | `0.62` | `645.74` | **`51.55`** | **`43.52`** | **`12.53x / 14.84x`** (down from `241.54 ns`) |
+| `stage8_universal_api_bench` | **Win64 `asmjit-x64`** | `0.54 / 2.00` | `361.16` | **`4.26`** | **`3.92`** | **`84.78x / 92.25x`** (`1.96x` vs C++ virt) |
+| `stage8_universal_api_bench` | **Win32 `asmjit-x86`** | `1.65 / 3.31` | `574.86` | **`6.22`** | **`3.88`** | **`92.35x / 148.16x`** (`1.17x` vs C++ virt) |
+| `stage8_universal_api_bench` | **Linux x86 `asmjit-x86`** | `1.23 / 2.82` | `697.20` | **`7.08`** | **`3.54`** | **`98.54x / 196.87x`** (`1.25x` vs C++ virt) |
+| `stage9_jit009_bench` | **Win64 `asmjit-x64`** | `0.62 / 2.00` | `350.15` | **`4.52`** | **`3.84`** | **`77.47x / 91.18x`** (`1.92x` vs C++ virt) |
+| `stage9_jit009_bench` | **Win32 `asmjit-x86`** | `1.64 / 3.08` | `574.39` | **`6.27`** | **`3.78`** | **`91.61x / 151.96x`** (`1.23x` vs C++ virt) |
+| `stage9_jit009_bench` | **Linux x86 `asmjit-x86`** | `1.27 / 3.00` | `699.49` | **`7.72`** | **`3.56`** | **`90.66x / 196.41x`** (`1.19x` vs C++ virt) |
+| `stage11_client_tests` | **Win64 `asmjit-x64`** | client HUD/event | `6853.35` | **`258.05`** | **`226.80`** | **`26.56x / 30.22x`** |
+| `stage11_client_tests` | **Win32 `asmjit-x86`** | client HUD/event | `9464.45` | **`352.15`** | **`312.20`** | **`26.88x / 30.32x`** |
+| `stage11_client_tests` | **Linux x86 `asmjit-x86`** | client HUD/event | `12402.40` | **`448.17`** | **`351.82`** | **`27.67x / 35.25x`** |
+| `stage16_entity_jit_tests --bench` | **Win64 `asmjit-x64`** | `n/a / 1.77` | `315.48` | **`79.58`** | **`62.85`** | **`3.96x / 5.02x`** (`tier2=8 pic_sites=1`) |
+| `stage16_entity_jit_tests --bench` | **Win32 `asmjit-x86`** | `n/a / 2.51` | `473.50` | **`95.88`** | **`57.42`** | **`4.94x / 8.25x`** (`tier2=8 pic_sites=1`) |
+| `stage16_entity_jit_tests --bench` | **Linux x86 `asmjit-x86`** | `n/a / 0.82` | `562.38` | **`93.00`** | **`58.45`** | **`6.05x / 9.62x`** (`tier2=8 pic_sites=1`) |
+
+### Fast-Call Bridge (`as_think_fast`), Tier 2 Coverage, and Live Win32 HLDS `c1a3a`
+
+- `stage9_jit009_bench` `as_think_fast`: **Win64 `19.73 ns`**, **Win32 `28.12 ns`**, **Linux x86 `24.81 ns`**.
+- `stage9_jit009_bench` Mode 2 counters (all 3 platforms): `compiled_funcs=599`, `tier2_funcs=599`, `fallback_funcs=0`, `direct_native=643`, `direct_jit_calls=17`, `pic_sites=512`, `hoisted_guards=3`, `fast_entries=50295`.
+- Live Win32 `hlds.exe` `c1a3a` (6 plugins, `as_plugin_reload weapon_glock` PASS, `remaining_refs=0`, exit `0`):
+  - Mode 1 (`SafeFast`): `compiled_funcs=21 tier1_funcs=18 tier2_funcs=3 osr_upgrades=3 fallback_funcs=0 intrinsics=141 direct_native=30`, `frame_avg_us=0`, `inv_avg_us=31`, `inv_p50_us=3`, `inv_max_us=255`.
+  - Mode 2 (`MaxPerf`): `compiled_funcs=733 tier1_funcs=2 tier2_funcs=731 (99.73%) fallback_funcs=0 intrinsics=213 direct_native=1041 direct_jit_calls=22 pic_sites=658 fast_entries=4`, `frame_avg_us=0`, `inv_avg_us=6`, `inv_p50_us=1`, `inv_p95_us=14`, `inv_max_us=65`.

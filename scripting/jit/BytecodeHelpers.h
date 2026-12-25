@@ -6,10 +6,22 @@
 
 #include "scripting/jit/JitConfig.h"
 
+class asCScriptFunction;
+
 namespace hl::scripting::jit {
 
 void SetPollStepsCallback(PollStepsCallback cb) noexcept;
 PollStepsCallback GetPollStepsCallback() noexcept;
+
+struct JitInlineCacheSlot {
+    void* cachedType[2] = {nullptr, nullptr};
+    asCScriptFunction* cachedFunc[2] = {nullptr, nullptr};
+    asJITFunction cachedJit[2] = {nullptr, nullptr};
+    asDWORD cachedVarSpace[2] = {0, 0};
+    asDWORD cachedStackNeed[2] = {0, 0};
+    asDWORD* cachedBc[2] = {nullptr, nullptr};
+    std::uint8_t nextVictim = 0;
+};
 
 extern "C" {
 
@@ -22,6 +34,8 @@ asDWORD JitCallIntfMethod(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId);
 asDWORD JitCallBoundFunc(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId);
 asDWORD JitCallFuncPtr(asSVMRegisters* regs, asDWORD* curIp, asDWORD* nextIp);
 asDWORD JitCallThiscall1(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId);
+asDWORD JitResolvePicIntf(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId, asPWORD slotPtr);
+asDWORD JitResolvePicBound(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId, asPWORD slotPtr);
 
 asDWORD JitRet(asSVMRegisters* regs, asDWORD* curIp, asDWORD argWords);
 

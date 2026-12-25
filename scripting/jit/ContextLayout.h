@@ -11,6 +11,7 @@
 #include <as_context.h>
 #include <as_scriptengine.h>
 #include <as_scriptfunction.h>
+#include <as_scriptobject.h>
 
 namespace hl::scripting::jit {
 
@@ -29,12 +30,29 @@ inline constexpr std::size_t kRegCtx = offsetof(asSVMRegisters, ctx);
 #endif
 inline constexpr std::size_t kCtxStatus = offsetof(asCContext, m_status);
 inline constexpr std::size_t kCtxDoSuspend = offsetof(asCContext, m_doSuspend);
+inline constexpr std::size_t kCtxCurrentFunction = offsetof(asCContext, m_currentFunction);
 inline constexpr std::size_t kCtxCallingSysFunc = offsetof(asCContext, m_callingSystemFunction);
 inline constexpr std::size_t kCtxEngine = offsetof(asCContext, m_engine);
+inline constexpr std::size_t kCtxCallStackArray = offsetof(asCContext, m_callStack) + offsetof(asCArray<size_t>, array);
 inline constexpr std::size_t kCtxCallStackLen = offsetof(asCContext, m_callStack) + offsetof(asCArray<size_t>, length);
+inline constexpr std::size_t kCtxCallStackMaxLen =
+    offsetof(asCContext, m_callStack) + offsetof(asCArray<size_t>, maxLength);
+inline constexpr std::size_t kCtxStackBlocksArray =
+    offsetof(asCContext, m_stackBlocks) + offsetof(asCArray<asDWORD*>, array);
+inline constexpr std::size_t kCtxStackBlocksLen =
+    offsetof(asCContext, m_stackBlocks) + offsetof(asCArray<asDWORD*>, length);
+inline constexpr std::size_t kCtxStackIndex = offsetof(asCContext, m_stackIndex);
+inline constexpr std::size_t kScriptObjObjType = offsetof(asCScriptObject, objType);
+inline constexpr std::size_t kScriptDataJitFunction = offsetof(asCScriptFunction::ScriptFunctionData, jitFunction);
+inline constexpr std::size_t kScriptDataVariableSpace = offsetof(asCScriptFunction::ScriptFunctionData, variableSpace);
+inline constexpr std::size_t kScriptDataStackNeeded = offsetof(asCScriptFunction::ScriptFunctionData, stackNeeded);
+inline constexpr std::size_t kScriptDataByteCodeArray =
+    offsetof(asCScriptFunction::ScriptFunctionData, byteCode) + offsetof(asCArray<asDWORD>, array);
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+
+inline constexpr int kReserveStackWords = RESERVE_STACK;
 
 inline constexpr int kPtrWords = AS_PTR_SIZE;
 inline constexpr std::size_t kWordBytes = sizeof(asDWORD);

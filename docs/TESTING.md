@@ -247,3 +247,14 @@ Evidence root: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage14
   - **Linux x86 `server-stage4-linux-x86` (GCC 13 `-m32` Release):** **19/19 CTest PASS** (`76.92s`), `script_runtime_tests` (`1.71s`), `test_feature_jit` (`4.34s`), `stage15_jit_opt_tests` (`0.01s`). `stage8` M1 `6.69ns (110.51x)` / M2 `4.26ns (173.41x)`; `stage9` M1 `6.59ns (108.81x)` / M2 `4.16ns (172.44x)`, `as_think_fast=20.67ns`; `stage11` M1 `369.36ns (34.36x)` / M2 `267.72ns (47.41x)`.
   - **Linux x64 `stage4-linux-x64-jit-sanitizers` (ASan/LSan/UBSan `RelWithDebInfo`):** **22/22 CTest PASS** (`136.46s`, **0 findings**), including unmodified `test_feature` (`21.18s`), `test_feature_jit` (`38.24s`), `script_runtime_tests` (`1.83s`), and `stage15_jit_opt_tests` (`0.09s`).
 - **Pending:** Independent 5-track Pass 1 verification (`STATUS.md`) and 5/5 CI confirmation on the published commit SHA.
+
+## Stage 16 Pre-Commit Verification (`codex/hl1-stage16-jit-max-ceiling`)
+
+- **New test target (`stage16_entity_jit_tests`):** Covers multi-method Tier 2 compilation with small-callee inlining (`test1`), direct JIT-to-JIT calls plus timeout abort (`test2`), 2-way PIC polymorphism and hot-reload cleanup (`test3`), cross-module inline callee invalidation (`test4`), generalized `FastCallBridge` 0..4-arg typed calls/returns/exceptions/try-catch/timeout (`test5`), and entity tick benchmark (`--bench`).
+- **Fourth platform (`stage4-win64-jit`):** VS 2022 `x64` `/MT` Release preset passing `23/23` CTest (44.66s), including `script_smoke`, `script_native_abi`, `test_feature`, `test_feature_jit`, and `stage16_entity_jit_tests`.
+- **Pre-commit matrix:**
+  - **Win32 `server-stage4-win32` (Release `/MT`):** `20/20` CTest PASS (`98.70s`), live 6-plugin `hlds.exe` `c1a3a` PASS in Mode 1 (`compiled_funcs=21 tier2=3 osr=3 fallback=0`) and Mode 2 (`compiled_funcs=733 tier2=731 (99.73%) fallback=0 direct_native=1041 direct_jit_calls=22 pic_sites=658 fast_entries=4`), `as_plugin_reload weapon_glock` PASS, `remaining_refs=0`, exit `0`.
+  - **Win64 `stage4-win64-jit` (Release `/MT` x64):** `23/23` CTest PASS (`44.66s`), `stage7` `jit_maxperf=34.73ns`, `stage8` M2 `3.92ns`, `stage9` M2 `3.84ns` (`as_think_fast=19.73ns`).
+  - **Linux x86 `server-stage4-linux-x86` (GCC 13 `-m32` Release):** `20/20` CTest PASS (`68.96s`), `stage7` `jit_maxperf=43.52ns`, `stage8` M2 `3.54ns`, `stage9` M2 `3.56ns` (`as_think_fast=24.81ns`).
+  - **Linux x64 `stage4-linux-x64-jit-sanitizers` (ASan/LSan/UBSan `RelWithDebInfo`):** `23/23` CTest PASS (`132.02s`, **0 findings** after `FastCallBridge` zero-arg polish; initial run `137.37s`, **0 findings**).
+- **Hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` PASS (`130` first-party files, zero HL1 literals in `scripting/jit/` or `scripting/core/`).

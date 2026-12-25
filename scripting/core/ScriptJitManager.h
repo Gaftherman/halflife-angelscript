@@ -61,6 +61,8 @@ struct JitStats {
     std::size_t activeCodeBytes = 0;
     std::size_t intrinsicHits = 0;
     std::size_t directNativeCalls = 0;
+    std::size_t directJitCalls = 0;
+    std::size_t picSites = 0;
     std::size_t inlinedCallees = 0;
     std::size_t hoistedGuards = 0;
     std::size_t fastEntries = 0;

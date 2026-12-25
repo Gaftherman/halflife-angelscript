@@ -1,5 +1,9 @@
 #include "scripting/hl1/ScriptRuntime.h"
 
+#ifdef HL_ENABLE_JIT
+#include "scripting/jit/FastCallBridge.h"
+#endif
+
 #include <chrono>
 #include <sstream>
 
@@ -829,6 +833,16 @@ void ScriptRuntime::DispatchClientHooks(HookType type, int clientIndex) {
             continue;
         }
         m_modules.EnterModuleInvocation(entry.moduleId);
+#ifdef HL_ENABLE_JIT
+        const jit::FastJitArg fargs[1] = {jit::FastJitArg::MakeI32(clientIndex)};
+        const ExecutionStatus st = m_pool.ExecuteFastCall(
+            *entry.func, nullptr, entry.moduleId, fargs, 1, nullptr,
+            [clientIndex](asIScriptContext& ctx) { ctx.SetArgDWord(0, static_cast<asDWORD>(clientIndex)); });
+        m_modules.ExitModuleInvocation(entry.moduleId);
+        if (st != ExecutionStatus::Ok && m_host != nullptr) {
+            m_host->LogError("[hl_as][client-hook] status=" + std::to_string(static_cast<int>(st)));
+        }
+#else
         ExecutionResult res =
             m_pool.ExecuteFunction(*entry.func, entry.moduleId, false, [clientIndex](asIScriptContext& ctx) {
                 ctx.SetArgDWord(0, static_cast<asDWORD>(clientIndex));
@@ -837,6 +851,7 @@ void ScriptRuntime::DispatchClientHooks(HookType type, int clientIndex) {
         if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[hl_as][client-hook] " + res.diagnostic);
         }
+#endif
     }
     m_hooks.ExitDispatch();
     m_modules.FlushPendingUnloads();

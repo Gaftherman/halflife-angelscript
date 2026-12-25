@@ -11,6 +11,7 @@
 #include <angelscript.h>
 #include <asmjit/core/jit_runtime.h>
 
+#include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/JitConfig.h"
 #include "scripting/jit/JitCpuFeatures.h"
 
@@ -66,6 +67,10 @@ private:
     asJITFunction CompileTier1Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize, Tier1OsrSlot* osrSlot);
     asJITFunction CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
+    static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
+    static JitInlineCacheSlot* AllocPicSlotThunk(void* userData, asIScriptFunction* caller);
+    void ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunction targetJit) noexcept;
+    void InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc);
 
     JitConfig m_config;
     asIScriptEngine& m_engine;
@@ -75,9 +80,12 @@ private:
 
     mutable std::mutex m_mutex;
     std::unordered_map<asJITFunction, CompiledEntry> m_entries;
+    std::unordered_map<asIScriptFunction*, asJITFunction> m_tier1ByFunc;
     std::unordered_map<asIScriptFunction*, std::vector<asJITFunction>> m_retiredByFunc;
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;
+    std::unordered_map<asIScriptFunction*, std::vector<asIScriptFunction*>> m_inlineDependents;
+    std::unordered_map<asIScriptFunction*, std::vector<JitInlineCacheSlot*>> m_picSlotsByFunc;
 };
 
 } // namespace hl::scripting::jit

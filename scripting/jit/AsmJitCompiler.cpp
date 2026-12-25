@@ -42,6 +42,14 @@ AsmJitCompiler::~AsmJitCompiler() {
         delete kv.second;
     }
     m_osrSlots.clear();
+    for (auto& kv : m_picSlotsByFunc) {
+        for (JitInlineCacheSlot* slot : kv.second) {
+            delete slot;
+        }
+    }
+    m_picSlotsByFunc.clear();
+    m_inlineDependents.clear();
+    m_tier1ByFunc.clear();
     m_stats.activeCodeBytes = 0;
 }
 
@@ -115,6 +123,88 @@ asJITFunction AsmJitCompiler::CompileTier1Locked(asIScriptFunction* scriptFunc, 
     return nativeFn;
 }
 
+void AsmJitCompiler::RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller) {
+    auto* self = static_cast<AsmJitCompiler*>(userData);
+    if (self == nullptr || callee == nullptr || caller == nullptr) {
+        return;
+    }
+    auto& deps = self->m_inlineDependents[callee];
+    for (asIScriptFunction* existing : deps) {
+        if (existing == caller) {
+            return;
+        }
+    }
+    deps.push_back(caller);
+}
+
+JitInlineCacheSlot* AsmJitCompiler::AllocPicSlotThunk(void* userData, asIScriptFunction* caller) {
+    auto* self = static_cast<AsmJitCompiler*>(userData);
+    if (self == nullptr || caller == nullptr) {
+        return nullptr;
+    }
+    auto* slot = new JitInlineCacheSlot();
+    self->m_picSlotsByFunc[caller].push_back(slot);
+    return slot;
+}
+
+void AsmJitCompiler::ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunction targetJit) noexcept {
+    for (auto& kv : m_picSlotsByFunc) {
+        for (JitInlineCacheSlot* slot : kv.second) {
+            if (slot == nullptr) {
+                continue;
+            }
+            for (int i = 0; i < 2; ++i) {
+                if ((targetFunc != nullptr && slot->cachedFunc[i] == targetFunc) ||
+                    (targetJit != nullptr && slot->cachedJit[i] == targetJit)) {
+                    slot->cachedType[i] = nullptr;
+                    slot->cachedFunc[i] = nullptr;
+                    slot->cachedJit[i] = nullptr;
+                    slot->cachedVarSpace[i] = 0;
+                    slot->cachedStackNeed[i] = 0;
+                    slot->cachedBc[i] = nullptr;
+                }
+            }
+        }
+    }
+}
+
+void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc) {
+    auto depIt = m_inlineDependents.find(calleeFunc);
+    if (depIt == m_inlineDependents.end()) {
+        return;
+    }
+    std::vector<asIScriptFunction*> callers = std::move(depIt->second);
+    m_inlineDependents.erase(depIt);
+    for (asIScriptFunction* caller : callers) {
+        if (caller == nullptr || caller == calleeFunc) {
+            continue;
+        }
+        auto* impl = static_cast<asCScriptFunction*>(caller);
+        if (impl->scriptData == nullptr) {
+            continue;
+        }
+        asJITFunction curJit = impl->scriptData->jitFunction;
+        auto eIt = m_entries.find(curJit);
+        if (eIt == m_entries.end() || !eIt->second.isTier2 || eIt->second.func != caller) {
+            continue;
+        }
+        ClearPicRefsLocked(caller, curJit);
+        m_retiredByFunc[caller].push_back(curJit);
+        asJITFunction fallback = nullptr;
+        if (auto t1It = m_tier1ByFunc.find(caller); t1It != m_tier1ByFunc.end()) {
+            fallback = t1It->second;
+        }
+        impl->scriptData->jitFunction = fallback;
+        if (auto osrIt = m_osrSlots.find(caller); osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
+            osrIt->second->tier2Fn = nullptr;
+            std::atomic_ref<std::int32_t> hotRef(osrIt->second->hotCounter);
+            hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
+            std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
+            failRef.store(1, std::memory_order_release);
+        }
+    }
+}
+
 asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize) {
     outCodeSize = 0;
     if (!m_caps.hasSse2 || scriptFunc == nullptr) {
@@ -140,17 +230,50 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
         return nullptr;
     }
 
+    const std::size_t prevPicCount = m_picSlotsByFunc[scriptFunc].size();
+    const std::size_t prevPicSites = m_stats.picSites;
+    const std::size_t prevInlined = m_stats.inlinedCallees;
+    const std::size_t prevDirectJit = m_stats.directJitCalls;
+    const std::size_t prevDirectNative = m_stats.directNativeCalls;
+    const std::size_t prevIntrinsics = m_stats.intrinsicHits;
+    const std::size_t prevHoisted = m_stats.hoistedGuards;
+
+    auto rollbackPartial = [&]() {
+        auto& slots = m_picSlotsByFunc[scriptFunc];
+        while (slots.size() > prevPicCount) {
+            delete slots.back();
+            slots.pop_back();
+        }
+        if (slots.empty()) {
+            m_picSlotsByFunc.erase(scriptFunc);
+        }
+        m_stats.picSites = prevPicSites;
+        m_stats.inlinedCallees = prevInlined;
+        m_stats.directJitCalls = prevDirectJit;
+        m_stats.directNativeCalls = prevDirectNative;
+        m_stats.intrinsicHits = prevIntrinsics;
+        m_stats.hoistedGuards = prevHoisted;
+    };
+
+    Tier2CompileHooks hooks;
+    hooks.userData = this;
+    hooks.registerInlineDep = &AsmJitCompiler::RegisterInlineDepThunk;
+    hooks.allocPicSlot = &AsmJitCompiler::AllocPicSlotThunk;
+
     asmjit::x86::Compiler cc(&code);
-    if (!EmitTier2Function(cc, scriptFunc, bc, analysis, m_config, m_caps, m_stats)) {
+    if (!EmitTier2Function(cc, scriptFunc, bc, analysis, m_config, m_caps, m_stats, &hooks)) {
+        rollbackPartial();
         return nullptr;
     }
     if (cc.finalize() != asmjit::Error::kOk) {
+        rollbackPartial();
         return nullptr;
     }
 
     asJITFunction nativeFn = nullptr;
     const asmjit::Error err = m_runtime.add(&nativeFn, &code);
     if (err != asmjit::Error::kOk || nativeFn == nullptr) {
+        rollbackPartial();
         return nullptr;
     }
 
@@ -187,6 +310,7 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 if (oldFn != nullptr && oldFn != &LazyCompileTrampoline && oldFn != tier2) {
                     m_retiredByFunc[slot->func].push_back(oldFn);
                 }
+                ClearPicRefsLocked(slot->func, oldFn);
                 m_entries[tier2] = CompiledEntry{slot->func, tier2, codeSize, true};
                 ++m_stats.compiledFunctions;
                 ++m_stats.tier2Functions;
@@ -259,6 +383,7 @@ void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg)
             compiled = owner->CompileTier1Locked(func, codeSize, osrSlot);
             if (compiled != nullptr) {
                 owner->m_entries[compiled] = CompiledEntry{func, compiled, codeSize, false};
+                owner->m_tier1ByFunc[func] = compiled;
                 ++owner->m_stats.compiledFunctions;
                 ++owner->m_stats.tier1Functions;
                 owner->m_stats.totalCodeBytes += codeSize;
@@ -321,6 +446,7 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
         if (compiled != nullptr) {
             impl->scriptData->jitFunction = compiled;
             m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, false};
+            m_tier1ByFunc[scriptFunc] = compiled;
             ++m_stats.compiledFunctions;
             ++m_stats.tier1Functions;
             m_stats.totalCodeBytes += codeSize;
@@ -362,6 +488,7 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
         }
         impl->scriptData->jitFunction = compiled;
         m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, false};
+        m_tier1ByFunc[scriptFunc] = compiled;
         ++m_stats.compiledFunctions;
         ++m_stats.tier1Functions;
         m_stats.totalCodeBytes += codeSize;
@@ -410,6 +537,26 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
 
 void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction jitFunc) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    ClearPicRefsLocked(scriptFunc, jitFunc);
+    InvalidateInlineDependentsLocked(scriptFunc);
+    for (auto& kv : m_inlineDependents) {
+        auto& vec = kv.second;
+        for (std::size_t i = 0; i < vec.size();) {
+            if (vec[i] == scriptFunc) {
+                vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+    }
+    auto picIt = m_picSlotsByFunc.find(scriptFunc);
+    if (picIt != m_picSlotsByFunc.end()) {
+        for (JitInlineCacheSlot* slot : picIt->second) {
+            delete slot;
+        }
+        m_picSlotsByFunc.erase(picIt);
+    }
+    m_tier1ByFunc.erase(scriptFunc);
     auto slotIt = m_lazySlots.find(scriptFunc);
     if (slotIt != m_lazySlots.end()) {
         delete slotIt->second;
@@ -423,6 +570,7 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     auto retIt = m_retiredByFunc.find(scriptFunc);
     if (retIt != m_retiredByFunc.end()) {
         for (asJITFunction oldFn : retIt->second) {
+            ClearPicRefsLocked(nullptr, oldFn);
             ReleaseEntryLocked(oldFn);
         }
         m_retiredByFunc.erase(retIt);

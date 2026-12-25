@@ -399,8 +399,11 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
     return result;
 }
 
-ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj,
-                                                        std::uint64_t moduleId) {
+ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, asIScriptObject* obj,
+                                                   std::uint64_t moduleId, const void* fastArgs, std::size_t argCount,
+                                                   void* fastRet,
+                                                   const std::function<void(asIScriptContext&)>& prepareFallback,
+                                                   const std::function<void(asIScriptContext&)>& captureFallback) {
     if (m_engine == nullptr) {
         return ExecutionStatus::EngineError;
     }
@@ -423,7 +426,9 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
             }
         }
         if (m_fastCtx != nullptr) {
-            const int fastRc = jit::ExecuteFastVoidNoArgJit(m_fastCtx, &function, obj, m_fastSuspendPoll);
+            const int fastRc =
+                jit::ExecuteFastJitCall(m_fastCtx, &function, obj, static_cast<const jit::FastJitArg*>(fastArgs),
+                                        argCount, static_cast<jit::FastJitReturn*>(fastRet), m_fastSuspendPoll);
             if (fastRc >= 0) {
                 if (m_scriptMsgOpen && m_host != nullptr) {
                     if (fastRc == 0) {
@@ -449,6 +454,9 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
         }
     }
 #endif
+    (void)fastArgs;
+    (void)argCount;
+    (void)fastRet;
     asIScriptContext* ctx = BorrowRawContext(false);
     if (ctx == nullptr) {
         return ExecutionStatus::PoolExhausted;
@@ -462,6 +470,9 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
         ReturnRawContext(ctx, false);
         return ExecutionStatus::PrepareFailed;
     }
+    if (prepareFallback) {
+        prepareFallback(*ctx);
+    }
 
     const bool hadPriorTimeout = m_activeBudget->timedOut;
     const bool hadOpenMsg = m_scriptMsgOpen;
@@ -471,6 +482,9 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
     bool forceDestroy = false;
     if (execRc == asEXECUTION_FINISHED) {
         status = ExecutionStatus::Ok;
+        if (captureFallback) {
+            captureFallback(*ctx);
+        }
     } else if (execRc == asEXECUTION_ABORTED || (!hadPriorTimeout && m_activeBudget->timedOut)) {
         status = ExecutionStatus::Timeout;
         ++m_stats.timeoutCount;
@@ -497,6 +511,11 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
     }
     ReturnRawContext(ctx, forceDestroy);
     return status;
+}
+
+ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj,
+                                                        std::uint64_t moduleId) {
+    return ExecuteFastCall(function, obj, moduleId, nullptr, 0, nullptr);
 }
 
 ExecutionResult ScriptContextPool::ResetGlobalVars(asIScriptModule& module, std::uint64_t moduleId, bool isLoading) {

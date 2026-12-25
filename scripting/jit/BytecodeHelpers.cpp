@@ -12,6 +12,7 @@
 #include <as_scriptfunction.h>
 #include <as_texts.h>
 
+#include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/ContextLayout.h"
 
 namespace hl::scripting::jit {
@@ -19,6 +20,51 @@ namespace hl::scripting::jit {
 namespace jit_helpers_detail {
 
 std::atomic<PollStepsCallback> g_pollStepsCallback{nullptr};
+
+bool IsDirectJitEligible(asCScriptFunction* fn) noexcept {
+    if (fn == nullptr || fn->funcType != asFUNC_SCRIPT || fn->scriptData == nullptr) {
+        return false;
+    }
+    if (fn->scriptData->objVariableInfo.GetLength() != 0 || fn->scriptData->tryCatchInfo.GetLength() != 0) {
+        return false;
+    }
+    asJITFunction jitFn = fn->scriptData->jitFunction;
+    if (jitFn == nullptr || jitFn == &AsmJitCompiler::LazyCompileTrampoline) {
+        return false;
+    }
+    for (asUINT n = 0; n < fn->scriptData->variables.GetLength(); ++n) {
+        asSScriptVariable* var = fn->scriptData->variables[n];
+        if (var != nullptr && var->stackOffset > 0 && var->onHeap && (var->type.IsObject() || var->type.IsFuncdef())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void RecordPicEntry(JitInlineCacheSlot* slot, void* objTypeKey, asCScriptFunction* realFunc) noexcept {
+    if (slot == nullptr || !IsDirectJitEligible(realFunc)) {
+        return;
+    }
+    int idx = -1;
+    if (slot->cachedType[0] == objTypeKey && objTypeKey != nullptr) {
+        idx = 0;
+    } else if (slot->cachedType[1] == objTypeKey && objTypeKey != nullptr) {
+        idx = 1;
+    } else if (slot->cachedFunc[0] == nullptr) {
+        idx = 0;
+    } else if (slot->cachedFunc[1] == nullptr) {
+        idx = 1;
+    } else {
+        idx = static_cast<int>(slot->nextVictim & 1u);
+        slot->nextVictim ^= 1u;
+    }
+    slot->cachedType[idx] = objTypeKey;
+    slot->cachedFunc[idx] = realFunc;
+    slot->cachedJit[idx] = realFunc->scriptData->jitFunction;
+    slot->cachedVarSpace[idx] = realFunc->scriptData->variableSpace;
+    slot->cachedStackNeed[idx] = static_cast<asDWORD>(realFunc->scriptData->stackNeeded);
+    slot->cachedBc[idx] = realFunc->scriptData->byteCode.AddressOf();
+}
 
 inline asCContext* AsCtx(asSVMRegisters* regs) noexcept {
     return static_cast<asCContext*>(regs->ctx);
@@ -251,6 +297,62 @@ asDWORD JitCallBoundFunc(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     }
     regs->programPointer = curIp;
     return 1u;
+}
+
+asDWORD JitResolvePicIntf(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId, asPWORD slotPtr) {
+    asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    regs->programPointer = curIp + 2;
+    if (ctx->m_engine->scriptFunctions.GetLength() <= static_cast<asUINT>(funcId)) {
+        ctx->m_needToCleanupArgs = true;
+        ctx->SetInternalException(TXT_UNBOUND_FUNCTION);
+        return 1u;
+    }
+    asCScriptFunction* intfFunc = ctx->m_engine->scriptFunctions[funcId];
+    if (intfFunc == nullptr) {
+        ctx->m_needToCleanupArgs = true;
+        ctx->SetInternalException(TXT_UNBOUND_FUNCTION);
+        return 1u;
+    }
+    asCScriptObject* obj = nullptr;
+    std::memcpy(&obj, regs->stackPointer, sizeof(obj));
+    if (obj != nullptr && obj->objType != nullptr) {
+        asCObjectType* objType = obj->objType;
+        asCScriptFunction* realFunc = nullptr;
+        if (intfFunc->funcType == asFUNC_INTERFACE) {
+            asCObjectType* findIntf = intfFunc->objectType;
+            for (asUINT n = 0; n < objType->interfaces.GetLength(); ++n) {
+                if (objType->interfaces[n] == findIntf) {
+                    const asUINT vftIdx = static_cast<asUINT>(intfFunc->vfTableIdx) + objType->interfaceVFTOffsets[n];
+                    if (vftIdx < objType->virtualFunctionTable.GetLength()) {
+                        realFunc = objType->virtualFunctionTable[vftIdx];
+                    }
+                    break;
+                }
+            }
+        } else if (static_cast<asUINT>(intfFunc->vfTableIdx) < objType->virtualFunctionTable.GetLength()) {
+            realFunc = objType->virtualFunctionTable[intfFunc->vfTableIdx];
+        }
+        if (realFunc != nullptr) {
+            jit_helpers_detail::RecordPicEntry(reinterpret_cast<JitInlineCacheSlot*>(slotPtr), objType, realFunc);
+        }
+    }
+    ctx->CallInterfaceMethod(intfFunc);
+    return 1u;
+}
+
+asDWORD JitResolvePicBound(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId, asPWORD slotPtr) {
+    asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    const asUINT impIdx = static_cast<asUINT>(funcId & ~FUNC_IMPORTED);
+    if (ctx->m_engine->importedFunctions.GetLength() > impIdx && ctx->m_engine->importedFunctions[impIdx] != nullptr) {
+        const int boundId = ctx->m_engine->importedFunctions[impIdx]->boundFunctionId;
+        if (boundId != -1) {
+            asCScriptFunction* target = ctx->m_engine->GetScriptFunction(boundId);
+            if (target != nullptr && target->funcType == asFUNC_SCRIPT) {
+                jit_helpers_detail::RecordPicEntry(reinterpret_cast<JitInlineCacheSlot*>(slotPtr), target, target);
+            }
+        }
+    }
+    return JitCallBoundFunc(regs, curIp, funcId);
 }
 
 asDWORD JitCallFuncPtr(asSVMRegisters* regs, asDWORD* curIp, asDWORD* nextIp) {

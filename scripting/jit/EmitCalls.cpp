@@ -1,19 +1,18 @@
-#include "scripting/jit/Emitter.h"
+#include "scripting/jit/EmitCalls.h"
 
 #include <vector>
 
 #include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/ContextLayout.h"
+#include "scripting/jit/Emitter.h"
 
 namespace hl::scripting::jit {
 
 namespace direct_call_detail {
 
-enum class ArgKind : std::uint8_t { I32 = 0, U32, I64, U64, F32, F64, Ptr };
-
-bool ClassifyParamType(const asCDataType& dt, ArgKind& outKind, int& outStackWords) noexcept {
+bool ClassifyParamType(const asCDataType& dt, DirectArgKind& outKind, int& outStackWords) noexcept {
     if (dt.IsReference() || dt.IsObjectHandle()) {
-        outKind = ArgKind::Ptr;
+        outKind = DirectArgKind::Ptr;
         outStackWords = kPtrWords;
         return true;
     }
@@ -21,14 +20,14 @@ bool ClassifyParamType(const asCDataType& dt, ArgKind& outKind, int& outStackWor
         return false;
     }
     if (dt.IsBooleanType()) {
-        outKind = ArgKind::U32;
+        outKind = DirectArgKind::U32;
         outStackWords = 1;
         return true;
     }
     if (dt.IsEnumType() || dt.IsIntegerType()) {
         const int dw = dt.GetSizeInMemoryDWords();
         if (dw == 1) {
-            outKind = ArgKind::I32;
+            outKind = DirectArgKind::I32;
             outStackWords = 1;
             return true;
         }
@@ -36,7 +35,7 @@ bool ClassifyParamType(const asCDataType& dt, ArgKind& outKind, int& outStackWor
             if constexpr (kPtrBytes == 4) {
                 return false;
             }
-            outKind = ArgKind::I64;
+            outKind = DirectArgKind::I64;
             outStackWords = 2;
             return true;
         }
@@ -45,7 +44,7 @@ bool ClassifyParamType(const asCDataType& dt, ArgKind& outKind, int& outStackWor
     if (dt.IsUnsignedType()) {
         const int dw = dt.GetSizeInMemoryDWords();
         if (dw == 1) {
-            outKind = ArgKind::U32;
+            outKind = DirectArgKind::U32;
             outStackWords = 1;
             return true;
         }
@@ -53,131 +52,129 @@ bool ClassifyParamType(const asCDataType& dt, ArgKind& outKind, int& outStackWor
             if constexpr (kPtrBytes == 4) {
                 return false;
             }
-            outKind = ArgKind::U64;
+            outKind = DirectArgKind::U64;
             outStackWords = 2;
             return true;
         }
         return false;
     }
     if (dt.IsFloatType()) {
-        outKind = ArgKind::F32;
+        outKind = DirectArgKind::F32;
         outStackWords = 1;
         return true;
     }
     if (dt.IsDoubleType()) {
-        outKind = ArgKind::F64;
+        outKind = DirectArgKind::F64;
         outStackWords = 2;
         return true;
     }
     return false;
 }
 
-enum class RetKind : std::uint8_t { Void = 0, Bool, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Ref, Handle };
-
-bool ClassifyReturnType(const asCDataType& dt, const asSSystemFunctionInterface& sys, RetKind& outKind) noexcept {
+bool ClassifyReturnType(const asCDataType& dt, const asSSystemFunctionInterface& sys, DirectRetKind& outKind) noexcept {
     if (dt.GetTokenType() == ttVoid && !dt.IsReference() && !dt.IsObjectHandle()) {
-        outKind = RetKind::Void;
+        outKind = DirectRetKind::Void;
         return true;
     }
     if (dt.IsReference()) {
-        outKind = RetKind::Ref;
+        outKind = DirectRetKind::Ref;
         return true;
     }
     if (dt.IsObjectHandle()) {
         if (sys.returnAutoHandle) {
             return false;
         }
-        outKind = RetKind::Handle;
+        outKind = DirectRetKind::Handle;
         return true;
     }
     if (dt.IsObject() || dt.IsFuncdef() || dt.IsArrayType()) {
         return false;
     }
     if (dt.IsBooleanType()) {
-        outKind = RetKind::Bool;
+        outKind = DirectRetKind::Bool;
         return true;
     }
     if (dt.IsFloatType()) {
-        outKind = RetKind::F32;
+        outKind = DirectRetKind::F32;
         return true;
     }
     if (dt.IsDoubleType()) {
-        outKind = RetKind::F64;
+        outKind = DirectRetKind::F64;
         return true;
     }
     if (dt.IsEnumType() || dt.IsIntegerType() || dt.IsUnsignedType()) {
         const bool isSigned = dt.IsIntegerType() || dt.IsEnumType();
         const int sz = dt.GetSizeInMemoryBytes();
         if (sz == 1) {
-            outKind = isSigned ? RetKind::I8 : RetKind::U8;
+            outKind = isSigned ? DirectRetKind::I8 : DirectRetKind::U8;
             return true;
         }
         if (sz == 2) {
-            outKind = isSigned ? RetKind::I16 : RetKind::U16;
+            outKind = isSigned ? DirectRetKind::I16 : DirectRetKind::U16;
             return true;
         }
         if (sz == 4) {
-            outKind = isSigned ? RetKind::I32 : RetKind::U32;
+            outKind = isSigned ? DirectRetKind::I32 : DirectRetKind::U32;
             return true;
         }
         if (sz == 8) {
             if constexpr (kPtrBytes == 4) {
                 return false;
             }
-            outKind = isSigned ? RetKind::I64 : RetKind::U64;
+            outKind = isSigned ? DirectRetKind::I64 : DirectRetKind::U64;
             return true;
         }
     }
     return false;
 }
 
-asmjit::TypeId AsmJitTypeForArg(ArgKind k) noexcept {
+asmjit::TypeId AsmJitTypeForArg(DirectArgKind k) noexcept {
     switch (k) {
-    case ArgKind::I32:
+    case DirectArgKind::I32:
         return asmjit::TypeId::kInt32;
-    case ArgKind::U32:
+    case DirectArgKind::U32:
         return asmjit::TypeId::kUInt32;
-    case ArgKind::I64:
+    case DirectArgKind::I64:
         return asmjit::TypeId::kInt64;
-    case ArgKind::U64:
+    case DirectArgKind::U64:
         return asmjit::TypeId::kUInt64;
-    case ArgKind::F32:
+    case DirectArgKind::F32:
         return asmjit::TypeId::kFloat32;
-    case ArgKind::F64:
+    case DirectArgKind::F64:
         return asmjit::TypeId::kFloat64;
-    case ArgKind::Ptr:
+    case DirectArgKind::Ptr:
         return (kPtrBytes == 8) ? asmjit::TypeId::kUInt64 : asmjit::TypeId::kUInt32;
     }
     return asmjit::TypeId::kVoid;
 }
 
-asmjit::TypeId AsmJitTypeForRet(RetKind k) noexcept {
+asmjit::TypeId AsmJitTypeForRet(DirectRetKind k) noexcept {
     switch (k) {
-    case RetKind::Void:
+    case DirectRetKind::Void:
         return asmjit::TypeId::kVoid;
-    case RetKind::Bool:
-    case RetKind::U8:
+    case DirectRetKind::Bool:
+    case DirectRetKind::U8:
         return asmjit::TypeId::kUInt8;
-    case RetKind::I8:
+    case DirectRetKind::I8:
         return asmjit::TypeId::kInt8;
-    case RetKind::U16:
+    case DirectRetKind::U16:
         return asmjit::TypeId::kUInt16;
-    case RetKind::I16:
+    case DirectRetKind::I16:
         return asmjit::TypeId::kInt16;
-    case RetKind::I32:
+    case DirectRetKind::I32:
         return asmjit::TypeId::kInt32;
-    case RetKind::U32:
+    case DirectRetKind::U32:
         return asmjit::TypeId::kUInt32;
-    case RetKind::I64:
+    case DirectRetKind::I64:
         return asmjit::TypeId::kInt64;
-    case RetKind::U64:
+    case DirectRetKind::U64:
         return asmjit::TypeId::kUInt64;
-    case RetKind::F32:
+    case DirectRetKind::F32:
         return asmjit::TypeId::kFloat32;
-    case RetKind::F64:
+    case DirectRetKind::F64:
         return asmjit::TypeId::kFloat64;
-    case RetKind::Ref:
-    case RetKind::Handle:
+    case DirectRetKind::Ref:
+    case DirectRetKind::Handle:
         return (kPtrBytes == 8) ? asmjit::TypeId::kUInt64 : asmjit::TypeId::kUInt32;
     }
     return asmjit::TypeId::kVoid;
@@ -185,9 +182,9 @@ asmjit::TypeId AsmJitTypeForRet(RetKind k) noexcept {
 
 } // namespace direct_call_detail
 
-bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& inst, asCScriptFunction* callee) {
-    (void)index;
-    if (!m_config.directNativeCall || !m_config.directNativeNoThrow) {
+bool AnalyzeDirectNativeCall(asCScriptFunction* callee, const JitConfig& config, DirectNativePlan& outPlan) {
+    outPlan = DirectNativePlan{};
+    if (!config.directNativeCall || !config.directNativeNoThrow) {
         return false;
     }
     if (callee == nullptr || callee->funcType != asFUNC_SYSTEM || callee->sysFuncIntf == nullptr) {
@@ -205,46 +202,41 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
         }
     }
 
-    asmjit::CallConvId ccId = asmjit::CallConvId::kCDecl;
-    bool hasObj = false;
-    bool objFirst = false;
     switch (sys.callConv) {
     case ICC_CDECL:
-        ccId = asmjit::CallConvId::kCDecl;
+        outPlan.ccId = asmjit::CallConvId::kCDecl;
         break;
 #if defined(_WIN32) && AS_PTR_SIZE == 1
     case ICC_STDCALL:
-        ccId = asmjit::CallConvId::kStdCall;
+        outPlan.ccId = asmjit::CallConvId::kStdCall;
         break;
     case ICC_THISCALL:
-        ccId = asmjit::CallConvId::kThisCall;
-        hasObj = true;
-        objFirst = true;
+        outPlan.ccId = asmjit::CallConvId::kThisCall;
+        outPlan.hasObj = true;
+        outPlan.objFirst = true;
         break;
 #else
     case ICC_THISCALL:
-        ccId = asmjit::CallConvId::kCDecl;
-        hasObj = true;
-        objFirst = true;
+        outPlan.ccId = asmjit::CallConvId::kCDecl;
+        outPlan.hasObj = true;
+        outPlan.objFirst = true;
         break;
 #endif
     case ICC_CDECL_OBJFIRST:
-        ccId = asmjit::CallConvId::kCDecl;
-        hasObj = true;
-        objFirst = true;
+        outPlan.ccId = asmjit::CallConvId::kCDecl;
+        outPlan.hasObj = true;
+        outPlan.objFirst = true;
         break;
     case ICC_CDECL_OBJLAST:
-        ccId = asmjit::CallConvId::kCDecl;
-        hasObj = true;
-        objFirst = false;
+        outPlan.ccId = asmjit::CallConvId::kCDecl;
+        outPlan.hasObj = true;
+        outPlan.objFirst = false;
         break;
     default:
         return false;
     }
 
-    using namespace direct_call_detail;
-    RetKind retKind = RetKind::Void;
-    if (!ClassifyReturnType(callee->returnType, sys, retKind)) {
+    if (!direct_call_detail::ClassifyReturnType(callee->returnType, sys, outPlan.retKind)) {
         return false;
     }
 
@@ -252,16 +244,201 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
     if (paramCount > 12) {
         return false;
     }
-    std::vector<ArgKind> argKinds(paramCount);
-    std::vector<int> argByteOffsets(paramCount);
-    int curByteOff = hasObj ? static_cast<int>(kPtrBytes) : 0;
+    outPlan.argKinds.resize(paramCount);
+    outPlan.argByteOffsets.resize(paramCount);
+    int curByteOff = outPlan.hasObj ? static_cast<int>(kPtrBytes) : 0;
     for (asUINT i = 0; i < paramCount; ++i) {
         int words = 0;
-        if (!ClassifyParamType(callee->parameterTypes[i], argKinds[i], words)) {
+        if (!direct_call_detail::ClassifyParamType(callee->parameterTypes[i], outPlan.argKinds[i], words)) {
             return false;
         }
-        argByteOffsets[i] = curByteOff;
+        outPlan.argByteOffsets[i] = curByteOff;
         curByteOff += words * static_cast<int>(kWordBytes);
+    }
+    outPlan.totalArgBytes = curByteOff;
+    outPlan.funcPtr = FuncPtrToUInt(sys.func);
+    outPlan.retTypeInfo = callee->returnType.GetTypeInfo();
+    outPlan.calleeFunc = callee;
+    return true;
+}
+
+bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativePlan& plan,
+                                  const asmjit::x86::Gp& regsPtr, const asmjit::x86::Gp& objReg,
+                                  const std::vector<DirectNativeLoadedArg>& loaded, const asDWORD* ip,
+                                  const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel) {
+    auto regMem = [&](std::size_t off, std::uint32_t sz) noexcept {
+        return asmjit::x86::ptr(regsPtr, static_cast<std::int32_t>(off), sz);
+    };
+
+    asmjit::FuncSignature sig(plan.ccId);
+    sig.set_ret(direct_call_detail::AsmJitTypeForRet(plan.retKind));
+    if (plan.hasObj && plan.objFirst) {
+        sig.add_arg(direct_call_detail::AsmJitTypeForArg(DirectArgKind::Ptr));
+    }
+    for (DirectArgKind k : plan.argKinds) {
+        sig.add_arg(direct_call_detail::AsmJitTypeForArg(k));
+    }
+    if (plan.hasObj && !plan.objFirst) {
+        sig.add_arg(direct_call_detail::AsmJitTypeForArg(DirectArgKind::Ptr));
+    }
+
+    asmjit::x86::Gp ipReg = cc.new_gp_ptr("dc_ip");
+    cc.mov(ipReg, asmjit::imm(ip));
+    cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
+
+    asmjit::x86::Gp ctx = cc.new_gp_ptr("dc_ctx");
+    cc.mov(ctx, regMem(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
+    if (plan.calleeFunc != nullptr) {
+        asmjit::x86::Gp cfReg = cc.new_gp_ptr("dc_cf");
+        cc.mov(cfReg, asmjit::imm(plan.calleeFunc));
+        cc.mov(
+            asmjit::x86::ptr(ctx, static_cast<std::int32_t>(kCtxCallingSysFunc), static_cast<std::uint32_t>(kPtrBytes)),
+            cfReg);
+    }
+
+    asmjit::InvokeNode* call = nullptr;
+    cc.invoke(asmjit::Out(call), asmjit::imm(plan.funcPtr), sig);
+    std::uint32_t argIdx = 0;
+    if (plan.hasObj && plan.objFirst) {
+        call->set_arg(argIdx++, objReg);
+    }
+    for (const DirectNativeLoadedArg& la : loaded) {
+        if (la.kind == DirectArgKind::F32 || la.kind == DirectArgKind::F64) {
+            call->set_arg(argIdx++, la.vec);
+        } else {
+            call->set_arg(argIdx++, la.gp);
+        }
+    }
+    if (plan.hasObj && !plan.objFirst) {
+        call->set_arg(argIdx++, objReg);
+    }
+
+    asmjit::x86::Gp retGp;
+    asmjit::x86::Vec retVec;
+    switch (plan.retKind) {
+    case DirectRetKind::Void:
+        break;
+    case DirectRetKind::Bool:
+    case DirectRetKind::U8:
+    case DirectRetKind::I8:
+    case DirectRetKind::U16:
+    case DirectRetKind::I16:
+    case DirectRetKind::I32:
+    case DirectRetKind::U32:
+        retGp = cc.new_gp32("dc_ret32");
+        call->set_ret(0, retGp);
+        break;
+    case DirectRetKind::I64:
+    case DirectRetKind::U64:
+        if constexpr (kPtrBytes == 8) {
+            retGp = cc.new_gp64("dc_ret64");
+            call->set_ret(0, retGp);
+        } else {
+            return false;
+        }
+        break;
+    case DirectRetKind::F32:
+    case DirectRetKind::F64:
+        retVec = cc.new_xmm("dc_retf");
+        call->set_ret(0, retVec);
+        break;
+    case DirectRetKind::Ref:
+    case DirectRetKind::Handle:
+        retGp = cc.new_gp_ptr("dc_retp");
+        call->set_ret(0, retGp);
+        break;
+    }
+
+    if (plan.calleeFunc != nullptr) {
+        cc.mov(
+            asmjit::x86::ptr(ctx, static_cast<std::int32_t>(kCtxCallingSysFunc), static_cast<std::uint32_t>(kPtrBytes)),
+            asmjit::imm(0));
+    }
+
+    asmjit::x86::Gp nextIpReg = cc.new_gp_ptr("dc_nextip");
+    cc.mov(nextIpReg, asmjit::imm(nextIp));
+    cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), nextIpReg);
+
+    cc.cmp(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_ACTIVE));
+    cc.jne(exitLabel);
+
+    switch (plan.retKind) {
+    case DirectRetKind::Void:
+        break;
+    case DirectRetKind::Bool:
+    case DirectRetKind::U8:
+        cc.movzx(retGp, retGp.r8());
+        cc.mov(regMem(kRegValueRegister, 4), retGp);
+        cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        break;
+    case DirectRetKind::I8:
+        cc.movsx(retGp, retGp.r8());
+        cc.mov(regMem(kRegValueRegister, 4), retGp);
+        cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        break;
+    case DirectRetKind::U16:
+        cc.movzx(retGp, retGp.r16());
+        cc.mov(regMem(kRegValueRegister, 4), retGp);
+        cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        break;
+    case DirectRetKind::I16:
+        cc.movsx(retGp, retGp.r16());
+        cc.mov(regMem(kRegValueRegister, 4), retGp);
+        cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        break;
+    case DirectRetKind::I32:
+    case DirectRetKind::U32:
+        cc.mov(regMem(kRegValueRegister, 4), retGp);
+        cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        break;
+    case DirectRetKind::I64:
+    case DirectRetKind::U64:
+        cc.mov(regMem(kRegValueRegister, 8), retGp);
+        break;
+    case DirectRetKind::F32:
+        cc.movss(regMem(kRegValueRegister, 4), retVec);
+        cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        break;
+    case DirectRetKind::F64:
+        cc.movsd(regMem(kRegValueRegister, 8), retVec);
+        break;
+    case DirectRetKind::Ref: {
+        asmjit::x86::Gp typeReg = cc.new_gp_ptr("dc_rtype");
+        cc.mov(typeReg, asmjit::imm(plan.retTypeInfo));
+        cc.mov(regMem(kRegObjectType, static_cast<std::uint32_t>(kPtrBytes)), typeReg);
+        cc.mov(regMem(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), retGp);
+        if constexpr (kPtrBytes == 4) {
+            cc.mov(regMem(kRegValueRegister + 4, 4), asmjit::imm(0));
+        }
+        break;
+    }
+    case DirectRetKind::Handle: {
+        asmjit::x86::Gp typeReg = cc.new_gp_ptr("dc_htype");
+        cc.mov(typeReg, asmjit::imm(plan.retTypeInfo));
+        cc.mov(regMem(kRegObjectType, static_cast<std::uint32_t>(kPtrBytes)), typeReg);
+        cc.mov(regMem(kRegObjectRegister, static_cast<std::uint32_t>(kPtrBytes)), retGp);
+        break;
+    }
+    }
+
+    if (config.backedgeSuspendPoll && !config.ignoreSuspend) {
+        asmjit::Label noSusp = cc.new_label();
+        cc.cmp(regMem(kRegDoProcessSuspend, 1), asmjit::imm(0));
+        cc.je(noSusp);
+        cc.cmp(asmjit::x86::byte_ptr(ctx, static_cast<std::int32_t>(kCtxDoSuspend)), asmjit::imm(0));
+        cc.je(noSusp);
+        cc.mov(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_SUSPENDED));
+        cc.jmp(exitLabel);
+        cc.bind(noSusp);
+    }
+    return true;
+}
+
+bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& inst, asCScriptFunction* callee) {
+    (void)index;
+    DirectNativePlan plan;
+    if (!AnalyzeDirectNativeCall(callee, m_config, plan)) {
+        return false;
     }
 
     const asDWORD* ip = m_bc + inst.wordOffset;
@@ -272,43 +449,26 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
     asmjit::Label done = m_cc.new_label();
 
     asmjit::x86::Gp objReg;
-    if (hasObj) {
+    if (plan.hasObj) {
         objReg = m_cc.new_gp_ptr("dc_obj");
         m_cc.mov(objReg, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
         m_cc.test(objReg, objReg);
         m_cc.jz(slowPath);
     }
 
-    asmjit::FuncSignature sig(ccId);
-    sig.set_ret(AsmJitTypeForRet(retKind));
-    if (hasObj && objFirst) {
-        sig.add_arg(AsmJitTypeForArg(ArgKind::Ptr));
-    }
-    for (asUINT i = 0; i < paramCount; ++i) {
-        sig.add_arg(AsmJitTypeForArg(argKinds[i]));
-    }
-    if (hasObj && !objFirst) {
-        sig.add_arg(AsmJitTypeForArg(ArgKind::Ptr));
-    }
-
-    struct LoadedArg {
-        ArgKind kind;
-        asmjit::x86::Gp gp;
-        asmjit::x86::Vec vec;
-    };
-    std::vector<LoadedArg> loaded(paramCount);
-    for (asUINT i = 0; i < paramCount; ++i) {
-        const int off = argByteOffsets[i];
-        LoadedArg& la = loaded[i];
-        la.kind = argKinds[i];
+    std::vector<DirectNativeLoadedArg> loaded(plan.argKinds.size());
+    for (std::size_t i = 0; i < plan.argKinds.size(); ++i) {
+        const int off = plan.argByteOffsets[i];
+        DirectNativeLoadedArg& la = loaded[i];
+        la.kind = plan.argKinds[i];
         switch (la.kind) {
-        case ArgKind::I32:
-        case ArgKind::U32:
+        case DirectArgKind::I32:
+        case DirectArgKind::U32:
             la.gp = m_cc.new_gp32("dc_a32");
             m_cc.mov(la.gp, SpSlot(off, 4));
             break;
-        case ArgKind::I64:
-        case ArgKind::U64:
+        case DirectArgKind::I64:
+        case DirectArgKind::U64:
             if constexpr (kPtrBytes == 8) {
                 la.gp = m_cc.new_gp64("dc_a64");
                 m_cc.mov(la.gp, SpSlot(off, 8));
@@ -316,164 +476,31 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
                 return false;
             }
             break;
-        case ArgKind::F32:
+        case DirectArgKind::F32:
             la.vec = m_cc.new_xmm("dc_f32");
             m_cc.movss(la.vec, SpSlot(off, 4));
             break;
-        case ArgKind::F64:
+        case DirectArgKind::F64:
             la.vec = m_cc.new_xmm("dc_f64");
             m_cc.movsd(la.vec, SpSlot(off, 8));
             break;
-        case ArgKind::Ptr:
+        case DirectArgKind::Ptr:
             la.gp = m_cc.new_gp_ptr("dc_ptr");
             m_cc.mov(la.gp, SpSlot(off, static_cast<std::uint32_t>(kPtrBytes)));
             break;
         }
     }
 
-    if (curByteOff > 0) {
-        m_cc.add(m_spPtr, asmjit::imm(curByteOff));
+    if (plan.totalArgBytes > 0) {
+        m_cc.add(m_spPtr, asmjit::imm(plan.totalArgBytes));
     }
     EmitFlushSp();
-    asmjit::x86::Gp ipReg = m_cc.new_gp_ptr("dc_ip");
-    m_cc.mov(ipReg, asmjit::imm(ip));
-    m_cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
 
-    asmjit::InvokeNode* call = nullptr;
-    m_cc.invoke(asmjit::Out(call), asmjit::imm(FuncPtrToUInt(sys.func)), sig);
-    std::uint32_t argIdx = 0;
-    if (hasObj && objFirst) {
-        call->set_arg(argIdx++, objReg);
-    }
-    for (asUINT i = 0; i < paramCount; ++i) {
-        const LoadedArg& la = loaded[i];
-        if (la.kind == ArgKind::F32 || la.kind == ArgKind::F64) {
-            call->set_arg(argIdx++, la.vec);
-        } else {
-            call->set_arg(argIdx++, la.gp);
-        }
-    }
-    if (hasObj && !objFirst) {
-        call->set_arg(argIdx++, objReg);
+    if (!EmitDirectNativeInvokeAndRet(m_cc, plan, m_regsPtr, objReg, loaded, ip, nextIp, m_config, m_exitLabel)) {
+        return false;
     }
 
-    asmjit::x86::Gp retGp;
-    asmjit::x86::Vec retVec;
-    switch (retKind) {
-    case RetKind::Void:
-        break;
-    case RetKind::Bool:
-    case RetKind::U8:
-    case RetKind::I8:
-    case RetKind::U16:
-    case RetKind::I16:
-    case RetKind::I32:
-    case RetKind::U32:
-        retGp = m_cc.new_gp32("dc_ret32");
-        call->set_ret(0, retGp);
-        break;
-    case RetKind::I64:
-    case RetKind::U64:
-        if constexpr (kPtrBytes == 8) {
-            retGp = m_cc.new_gp64("dc_ret64");
-            call->set_ret(0, retGp);
-        } else {
-            return false;
-        }
-        break;
-    case RetKind::F32:
-    case RetKind::F64:
-        retVec = m_cc.new_xmm("dc_retf");
-        call->set_ret(0, retVec);
-        break;
-    case RetKind::Ref:
-    case RetKind::Handle:
-        retGp = m_cc.new_gp_ptr("dc_retp");
-        call->set_ret(0, retGp);
-        break;
-    }
-
-    asmjit::x86::Gp nextIpReg = m_cc.new_gp_ptr("dc_nextip");
-    m_cc.mov(nextIpReg, asmjit::imm(nextIp));
-    m_cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), nextIpReg);
-
-    asmjit::x86::Gp ctx = m_cc.new_gp_ptr("dc_ctx");
-    m_cc.mov(ctx, RegPtr(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
-    m_cc.cmp(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_ACTIVE));
-    m_cc.jne(m_exitLabel);
-
-    switch (retKind) {
-    case RetKind::Void:
-        break;
-    case RetKind::Bool:
-    case RetKind::U8:
-        m_cc.movzx(retGp, retGp.r8());
-        m_cc.mov(RegPtr(kRegValueRegister, 4), retGp);
-        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        break;
-    case RetKind::I8:
-        m_cc.movsx(retGp, retGp.r8());
-        m_cc.mov(RegPtr(kRegValueRegister, 4), retGp);
-        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        break;
-    case RetKind::U16:
-        m_cc.movzx(retGp, retGp.r16());
-        m_cc.mov(RegPtr(kRegValueRegister, 4), retGp);
-        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        break;
-    case RetKind::I16:
-        m_cc.movsx(retGp, retGp.r16());
-        m_cc.mov(RegPtr(kRegValueRegister, 4), retGp);
-        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        break;
-    case RetKind::I32:
-    case RetKind::U32:
-        m_cc.mov(RegPtr(kRegValueRegister, 4), retGp);
-        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        break;
-    case RetKind::I64:
-    case RetKind::U64:
-        m_cc.mov(RegPtr(kRegValueRegister, 8), retGp);
-        break;
-    case RetKind::F32:
-        m_cc.movss(RegPtr(kRegValueRegister, 4), retVec);
-        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        break;
-    case RetKind::F64:
-        m_cc.movsd(RegPtr(kRegValueRegister, 8), retVec);
-        break;
-    case RetKind::Ref: {
-        asmjit::x86::Gp typeReg = m_cc.new_gp_ptr("dc_rtype");
-        m_cc.mov(typeReg, asmjit::imm(callee->returnType.GetTypeInfo()));
-        m_cc.mov(RegPtr(kRegObjectType, static_cast<std::uint32_t>(kPtrBytes)), typeReg);
-        m_cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), retGp);
-        if constexpr (kPtrBytes == 4) {
-            m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
-        }
-        break;
-    }
-    case RetKind::Handle: {
-        asmjit::x86::Gp typeReg = m_cc.new_gp_ptr("dc_htype");
-        m_cc.mov(typeReg, asmjit::imm(callee->returnType.GetTypeInfo()));
-        m_cc.mov(RegPtr(kRegObjectType, static_cast<std::uint32_t>(kPtrBytes)), typeReg);
-        m_cc.mov(RegPtr(kRegObjectRegister, static_cast<std::uint32_t>(kPtrBytes)), retGp);
-        break;
-    }
-    }
-
-    if (m_config.backedgeSuspendPoll && !m_config.ignoreSuspend) {
-        asmjit::Label noSusp = m_cc.new_label();
-        m_cc.cmp(RegPtr(kRegDoProcessSuspend, 1), asmjit::imm(0));
-        m_cc.je(noSusp);
-        m_cc.cmp(asmjit::x86::byte_ptr(ctx, static_cast<std::int32_t>(kCtxDoSuspend)), asmjit::imm(0));
-        m_cc.je(noSusp);
-        m_cc.mov(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)),
-                 asmjit::imm(asEXECUTION_SUSPENDED));
-        m_cc.jmp(m_exitLabel);
-        m_cc.bind(noSusp);
-    }
-
-    if (hasObj) {
+    if (plan.hasObj) {
         m_cc.jmp(done);
         m_cc.bind(slowPath);
         EmitSysFuncSlowPath(ip, funcId, done);

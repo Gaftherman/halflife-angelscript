@@ -296,6 +296,32 @@
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
       }
+    },
+    {
+      "name": "stage4-win64-jit",
+      "displayName": "Stage 16 Standalone + AsmJit Win64 Release (VS 2022 x64 v143 /MT)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "toolset": "v143",
+      "binaryDir": "${sourceDir}/build/stage4-win64-jit",
+      "cacheVariables": {
+        "HL_BUILD_SERVER": "OFF",
+        "HL_BUILD_CLIENT": "OFF",
+        "HL_ENABLE_SCRIPTING": "OFF",
+        "HL_ENABLE_CLIENT_SCRIPTING": "OFF",
+        "HL_ENABLE_STAGE3_CODEGEN": "OFF",
+        "HL_ENABLE_JIT": "ON",
+        "HL_BUILD_SCRIPT_TESTS": "ON",
+        "HL_BUILD_RUNTIME_TESTS": "ON",
+        "HL_BUILD_CODEGEN_TESTS": "ON",
+        "HL_BUILD_STAGE4_TESTS": "ON",
+        "HL_SCRIPT_SANITIZERS": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
     }
   ],
   "buildPresets": [
@@ -363,6 +389,11 @@
     {
       "name": "stage4-linux-x64-jit-sanitizers",
       "configurePreset": "stage4-linux-x64-jit-sanitizers"
+    },
+    {
+      "name": "stage4-win64-jit",
+      "configurePreset": "stage4-win64-jit",
+      "configuration": "Release"
     }
   ],
   "testPresets": [
@@ -420,6 +451,17 @@
     {
       "name": "stage4-linux-x64-jit-sanitizers",
       "configurePreset": "stage4-linux-x64-jit-sanitizers",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "stage4-win64-jit",
+      "configurePreset": "stage4-win64-jit",
+      "configuration": "Release",
       "output": {
         "outputOnFailure": true
       },

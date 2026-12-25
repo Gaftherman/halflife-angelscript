@@ -1,5 +1,9 @@
 #include "scripting/client/ClientScriptRuntime.h"
 
+#ifdef HL_ENABLE_JIT
+#include "scripting/jit/FastCallBridge.h"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -3145,6 +3149,17 @@ void ClientScriptRuntime::DispatchRedrawHook(float time, int intermission) {
     for (const auto& entry : snapshot) {
         if (entry.func != nullptr) {
             GuardScope gs(*this);
+#ifdef HL_ENABLE_JIT
+            const jit::FastJitArg fargs[2] = {jit::FastJitArg::MakeF32(time), jit::FastJitArg::MakeI32(intermission)};
+            const ExecutionStatus st = m_pool.ExecuteFastCall(
+                *entry.func, nullptr, entry.moduleId, fargs, 2, nullptr, [time, intermission](asIScriptContext& ctx) {
+                    ctx.SetArgFloat(0, time);
+                    ctx.SetArgDWord(1, static_cast<asDWORD>(intermission));
+                });
+            if (st != ExecutionStatus::Ok && m_host != nullptr) {
+                m_host->LogError("[cl_as][redraw] status=" + std::to_string(static_cast<int>(st)));
+            }
+#else
             ExecutionResult res =
                 m_pool.ExecuteFunction(*entry.func, entry.moduleId, false, [time, intermission](asIScriptContext& ctx) {
                     ctx.SetArgFloat(0, time);
@@ -3153,6 +3168,7 @@ void ClientScriptRuntime::DispatchRedrawHook(float time, int intermission) {
             if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
                 m_host->LogError("[cl_as][redraw] " + res.diagnostic);
             }
+#endif
         }
     }
 }
@@ -3240,10 +3256,9 @@ void ClientScriptRuntime::DispatchHudElementsThink() {
             continue;
         GuardScope gs(*this);
         asIScriptObject* objPtr = e.instance;
-        ExecutionResult res = m_pool.ExecuteFunction(*e.fnThink, e.moduleId, false,
-                                                     [objPtr](asIScriptContext& ctx) { ctx.SetObject(objPtr); });
-        if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
-            m_host->LogError("[cl_as][hud:" + e.name + ":Think] " + res.diagnostic);
+        const ExecutionStatus st = m_pool.ExecuteVoidNoArgFast(*e.fnThink, objPtr, e.moduleId);
+        if (st != ExecutionStatus::Ok && m_host != nullptr) {
+            m_host->LogError("[cl_as][hud:" + e.name + ":Think] status=" + std::to_string(static_cast<int>(st)));
         }
     }
 }
@@ -3304,6 +3319,14 @@ void ClientScriptRuntime::DispatchHudElementsDraw(float time) {
             continue;
         GuardScope gs(*this);
         asIScriptObject* objPtr = e.instance;
+#ifdef HL_ENABLE_JIT
+        const jit::FastJitArg fargs[1] = {jit::FastJitArg::MakeF32(time)};
+        const ExecutionStatus st = m_pool.ExecuteFastCall(*e.fnDraw, objPtr, e.moduleId, fargs, 1, nullptr,
+                                                          [time](asIScriptContext& ctx) { ctx.SetArgFloat(0, time); });
+        if (st != ExecutionStatus::Ok && m_host != nullptr) {
+            m_host->LogError("[cl_as][hud:" + e.name + ":Draw] status=" + std::to_string(static_cast<int>(st)));
+        }
+#else
         ExecutionResult res =
             m_pool.ExecuteFunction(*e.fnDraw, e.moduleId, false, [objPtr, time](asIScriptContext& ctx) {
                 ctx.SetObject(objPtr);
@@ -3312,6 +3335,7 @@ void ClientScriptRuntime::DispatchHudElementsDraw(float time) {
         if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[cl_as][hud:" + e.name + ":Draw] " + res.diagnostic);
         }
+#endif
     }
 }
 

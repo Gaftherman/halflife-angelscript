@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 13 are finished, verified, and published on `exp/angelscript-hl1` at `2ae24c82bca76d954e193a180735c3e8909cb336` (with `archive/hl1-aot-legacy` frozen at the same commit). Stage 14 passed Design Review Pass 2 (`NO BLOCKERS`) and Independent Pass 1 Verification (`PASS`) at `1d6174d903aec38a3dd087e4640c16120f306862` and is publishing to `exp/angelscript-hl1`.
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 15 are finished, verified, and published on `exp/angelscript-hl1` at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461` (with `archive/hl1-aot-legacy` frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`). Stage 16 is in progress on `codex/hl1-stage16-jit-max-ceiling`.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -19,7 +19,9 @@ This project prepares a mod on Valve's original Half-Life 1 SDK with official An
 | 11. Client 1:1 scripting | 10 | Finished, published, and verified at `d621dea57c9e8f56441b851e8a3812c3872e3363`; 5/5 workflows green; shared math, `cl_dll` hooks, `hud_health_1to1.as`, `ev_glock_1to1.as`, client AOT |
 | 12. Showcase & `CGameRules` | 11 | Finished, published, and verified at `a642a52a45d11fe65e779e07d96ff62b6b9d2028`; 5/5 workflows green; `CScriptedGameRulesProxy`, `[SaveField]` hot-reload migration, 5 showcase scripts, `--build-aot` |
 | 13. Named namespaces, 1:1 client API, docs | 12 | Finished, published, and verified at `2ae24c82bca76d954e193a180735c3e8909cb336`; 5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA |
-| 14. Clean-room unified AsmJit JIT | 13 | Verified (`1d6174d`), publishing; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, clean-room `asIJITCompilerV2` backend, offline AOT and `external/angelscript-jit` removed, Pass 1 **PASS** across all 5 tracks |
+| 14. Clean-room unified AsmJit JIT | 13 | Finished, published, and verified at `1d6174d903aec38a3dd087e4640c16120f306862`; 5/5 workflows green; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, offline AOT removed |
+| 15. Tiered SSA/SIMD AsmJit optimizer | 14 | Finished, published, and verified at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`; 5/5 workflows green |
+| 16. Max-ceiling Tier 2 AsmJit & Win64 | 15 | In progress; universal Tier 2 coverage, small-callee inlining, direct JIT-to-JIT, 2-way PICs, virtualized `valueRegister`, AVX2+FMA, generalized `FastCallBridge`, and Win64 4th platform (`stage4-win64-jit`) |
 
 See [Build](BUILD.md) for compilation paths, [Testing](TESTING.md) for required evidence, and [Handoff](HANDOFF.md) for roles, history, and closure records.
 
@@ -186,11 +188,19 @@ Stage 12 completed, published, and passed 5/5 CI workflows at `a642a52a45d11fe65
 3. Delete all offline AOT tooling and paths from the active branch (`tools/hl_as_aot_compiler.cpp`, `tools/build_mod_aot.py`, `--build-aot` in `tools/package_mod.py`, `TryLoadAot`/`ExportModuleC`, `scripts/aot/`, and CI AOT steps). The retired implementation remains preserved on `archive/hl1-aot-legacy`.
 4. Verify the official AngelScript `test_feature` suite with the new x86-32 JIT active on Win32 and Linux x86, zero sanitizer findings on Linux x64, and publish 1:1 benchmarks (VM vs JIT `SafeFast` vs JIT `MaxPerf` vs C++ virtual/inlined).
 
-## Stage 15. Tiered SSA/SIMD AsmJit Optimizer and Direct Fast-Call Bridge (In Progress)
+## Stage 15. Tiered SSA/SIMD AsmJit Optimizer and Direct Fast-Call Bridge (Finished)
 
 1. Remove hardcoded HL1 types/functions from `scripting/jit/` and `scripting/core/` by moving `Vec3Value` to `scripting/core/MathTypes.h` and passing `JitIntrinsicDescriptors` (`vec3`, `mathIntrinsics`, `entVars`, `podCtors`) from runtimes.
 2. Add `EmitTier2.{h,cpp}` with virtual stack elision (`PSF`/`VAR`/`GETREF`/`GETOBJREF`/`ChkNull*`), 128-bit XMM `Vector` SRA, pure-loop `entvars_t` guard hoisting with unified `statusReg` (`0`=invalid, `1`=RO, `2`=RW), BFS reachability from `jitEntries`, outside loop-entry validation, inline top-level `asBC_RET`, and direct native calls (`EmitCalls.cpp`).
 3. Add `FastCallBridge.{h,cpp}` (`ExecuteFastVoidNoArgJit`) bypassing `Prepare`/`Execute`/`Unprepare` for compiled `void()` callbacks with zero `objVariableInfo`/`tryCatchInfo`.
 4. Unify server and client math bindings via `RegisterVectorAndMath` (removing duplicate `Hl*` wrappers in `ScriptAiBindings.cpp`), harden `ClassifyMath` against `/OPT:ICF`, and fix `ScriptContextPool` GC/teardown `TlsPoolGuard` plus nested `JitCallSysFunc`/`JitCallThiscall1` timeout propagation.
 5. Add `stage15_jit_opt_tests` covering `Vector`/NaN/math, direct native calls, exception propagation, OSR, `TIMEOUT`, `ExecuteVoidNoArgFast`, and `TestEntVarsHoistedLoop`.
-6. Complete hygiene, Design Review, independent 5-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
+6. Published and verified on `exp/angelscript-hl1` at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461` with 5/5 green CI runs (`51852429146`, `51852429129`, `51852429208`, `51852429203`, `51852429159`).
+
+## Stage 16. Maximum-Ceiling Tier 2 AsmJit and Win64 4th Platform (In Progress)
+
+1. Share direct native call lowering (`scripting/jit/EmitCalls.{h,cpp}`) across Tier 1 and Tier 2, saving/restoring `ctx->m_callingSystemFunction` so `SetException` works under direct calls.
+2. Expand `EmitTier2.cpp` to universal opcode coverage (`731/733` = `99.73%` Tier 2 on live 6-plugin HLDS `c1a3a` Mode 2 with `fallback_funcs=0`), small-callee inlining with cross-module invalidation, direct JIT-to-JIT calls, 2-way PICs for `CALLINTF`/`CALLBND`, virtualized `valueRegister`, AVX2+FMA fusion, `thisReg` caching, `MULIi` shift reduction, and `SetV1`/`SetV2` `floatRegs` handling.
+3. Generalize `FastCallBridge` (`ExecuteFastJitCall`) to 0..4 typed args and `Void`/`I32`/`F32`/`Bool` returns with a zero-arg/void fast branch.
+4. Add `stage4-win64-jit` preset in `CMakePresets.json` (4th platform, `23/23` CTest PASS) and `tests/scripting/Stage16EntityJitTests.cpp` (`stage16_entity_jit_tests`).
+5. Complete Design Review, independent 6-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.

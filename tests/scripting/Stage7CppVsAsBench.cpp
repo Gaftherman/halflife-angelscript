@@ -14,6 +14,7 @@
 #include "scripting/hl1/EntityFactoryHook.h"
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/hl1/ScriptAiBindings.h"
+#include "scripting/hl1/ScriptEntVars.h"
 #include "scripting/hl1/ScriptRuntime.h"
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 #include "scripting/hl1/ScriptSkillData.h"
@@ -29,23 +30,28 @@ void Require(bool cond, const std::string& msg) {
     }
 }
 
-struct MockEntityState {
-    bool live = false;
-    int serial = 1;
-    std::string classname;
+struct MockRawEntVars {
     float health = 100.0f;
+    float yawSpeed = 90.0f;
+    float nextThink = 0.0f;
     int flags = 0;
     int body = 0;
     int effects = 0;
     int weapons = 0;
     int spawnflags = 0;
-    float yawSpeed = 90.0f;
     Vec3Value origin{};
     Vec3Value angles{};
     Vec3Value vAngle{};
     Vec3Value velocity{};
     Vec3Value punchAngle{};
-    float nextThink = 0.0f;
+};
+
+struct MockEntityState {
+    bool live = false;
+    int freeFlag = 0;
+    int serial = 1;
+    std::string classname;
+    MockRawEntVars raw{};
 };
 
 class Stage7MockHost : public IGoldSrcHost {
@@ -97,19 +103,19 @@ public:
         ents[1].classname = "weapon_crowbar";
         ents[2].live = true;
         ents[2].classname = "player";
-        ents[2].origin = {0.0f, 0.0f, 0.0f};
-        ents[2].vAngle = {0.0f, 0.0f, 0.0f};
+        ents[2].raw.origin = {0.0f, 0.0f, 0.0f};
+        ents[2].raw.vAngle = {0.0f, 0.0f, 0.0f};
         ents[3].live = true;
         ents[3].classname = "monster_zombie";
-        ents[3].health = 80.0f;
-        ents[3].origin = {24.0f, 0.0f, 0.0f};
+        ents[3].raw.health = 80.0f;
+        ents[3].raw.origin = {24.0f, 0.0f, 0.0f};
         ents[4].live = true;
         ents[4].classname = "monster_human_grunt";
-        ents[4].health = 50.0f;
-        ents[4].weapons = 3;
+        ents[4].raw.health = 50.0f;
+        ents[4].raw.weapons = 3;
         ents[5].live = true;
         ents[5].classname = "monster_alien_grunt";
-        ents[5].health = 60.0f;
+        ents[5].raw.health = 60.0f;
     }
 
     static float FastGetF(void* ctx, int idx, int serial, EntVarsFieldId f) noexcept {
@@ -117,11 +123,11 @@ public:
         if (idx < 0 || idx >= 8 || !self->ents[idx].live || self->ents[idx].serial != serial)
             return 0.0f;
         if (f == EntVarsFieldId::Health)
-            return self->ents[idx].health;
+            return self->ents[idx].raw.health;
         if (f == EntVarsFieldId::YawSpeed)
-            return self->ents[idx].yawSpeed;
+            return self->ents[idx].raw.yawSpeed;
         if (f == EntVarsFieldId::NextThink)
-            return self->ents[idx].nextThink;
+            return self->ents[idx].raw.nextThink;
         return 0.0f;
     }
     static void FastSetF(void* ctx, int idx, int serial, EntVarsFieldId f, float v) noexcept {
@@ -129,26 +135,26 @@ public:
         if (idx < 0 || idx >= 8 || !self->ents[idx].live || self->ents[idx].serial != serial)
             return;
         if (f == EntVarsFieldId::Health)
-            self->ents[idx].health = v;
+            self->ents[idx].raw.health = v;
         else if (f == EntVarsFieldId::YawSpeed)
-            self->ents[idx].yawSpeed = v;
+            self->ents[idx].raw.yawSpeed = v;
         else if (f == EntVarsFieldId::NextThink)
-            self->ents[idx].nextThink = v;
+            self->ents[idx].raw.nextThink = v;
     }
     static int FastGetI(void* ctx, int idx, int serial, EntVarsFieldId f) noexcept {
         auto* self = static_cast<Stage7MockHost*>(ctx);
         if (idx < 0 || idx >= 8 || !self->ents[idx].live || self->ents[idx].serial != serial)
             return 0;
         if (f == EntVarsFieldId::Flags)
-            return self->ents[idx].flags;
+            return self->ents[idx].raw.flags;
         if (f == EntVarsFieldId::Body)
-            return self->ents[idx].body;
+            return self->ents[idx].raw.body;
         if (f == EntVarsFieldId::Effects)
-            return self->ents[idx].effects;
+            return self->ents[idx].raw.effects;
         if (f == EntVarsFieldId::Weapons)
-            return self->ents[idx].weapons;
+            return self->ents[idx].raw.weapons;
         if (f == EntVarsFieldId::SpawnFlags)
-            return self->ents[idx].spawnflags;
+            return self->ents[idx].raw.spawnflags;
         return 0;
     }
     static void FastSetI(void* ctx, int idx, int serial, EntVarsFieldId f, int v) noexcept {
@@ -156,30 +162,30 @@ public:
         if (idx < 0 || idx >= 8 || !self->ents[idx].live || self->ents[idx].serial != serial)
             return;
         if (f == EntVarsFieldId::Flags)
-            self->ents[idx].flags = v;
+            self->ents[idx].raw.flags = v;
         else if (f == EntVarsFieldId::Body)
-            self->ents[idx].body = v;
+            self->ents[idx].raw.body = v;
         else if (f == EntVarsFieldId::Effects)
-            self->ents[idx].effects = v;
+            self->ents[idx].raw.effects = v;
         else if (f == EntVarsFieldId::Weapons)
-            self->ents[idx].weapons = v;
+            self->ents[idx].raw.weapons = v;
         else if (f == EntVarsFieldId::SpawnFlags)
-            self->ents[idx].spawnflags = v;
+            self->ents[idx].raw.spawnflags = v;
     }
     static Vec3Value FastGetV(void* ctx, int idx, int serial, EntVarsFieldId f) noexcept {
         auto* self = static_cast<Stage7MockHost*>(ctx);
         if (idx < 0 || idx >= 8 || !self->ents[idx].live || self->ents[idx].serial != serial)
             return {};
         if (f == EntVarsFieldId::Origin)
-            return self->ents[idx].origin;
+            return self->ents[idx].raw.origin;
         if (f == EntVarsFieldId::Angles)
-            return self->ents[idx].angles;
+            return self->ents[idx].raw.angles;
         if (f == EntVarsFieldId::VAngle)
-            return self->ents[idx].vAngle;
+            return self->ents[idx].raw.vAngle;
         if (f == EntVarsFieldId::Velocity)
-            return self->ents[idx].velocity;
+            return self->ents[idx].raw.velocity;
         if (f == EntVarsFieldId::PunchAngle)
-            return self->ents[idx].punchAngle;
+            return self->ents[idx].raw.punchAngle;
         return {};
     }
     static void FastSetV(void* ctx, int idx, int serial, EntVarsFieldId f, const Vec3Value& v) noexcept {
@@ -187,21 +193,63 @@ public:
         if (idx < 0 || idx >= 8 || !self->ents[idx].live || self->ents[idx].serial != serial)
             return;
         if (f == EntVarsFieldId::Origin)
-            self->ents[idx].origin = v;
+            self->ents[idx].raw.origin = v;
         else if (f == EntVarsFieldId::Angles)
-            self->ents[idx].angles = v;
+            self->ents[idx].raw.angles = v;
         else if (f == EntVarsFieldId::VAngle)
-            self->ents[idx].vAngle = v;
+            self->ents[idx].raw.vAngle = v;
         else if (f == EntVarsFieldId::Velocity)
-            self->ents[idx].velocity = v;
+            self->ents[idx].raw.velocity = v;
         else if (f == EntVarsFieldId::PunchAngle)
-            self->ents[idx].punchAngle = v;
+            self->ents[idx].raw.punchAngle = v;
     }
 
     FastEntVarsOps fastOps{&FastGetF, &FastSetF, &FastGetI, &FastSetI, &FastGetV, &FastSetV, this};
 
     const FastEntVarsOps* GetFastEntVarsOps() const noexcept override {
         return useFastOps ? &fastOps : nullptr;
+    }
+
+    bool GetRawEntVarsBinding(int idx, RawEntVarsBinding& out) const noexcept override {
+        if (!useFastOps || idx < 0 || idx >= 8 || !ents[idx].live) {
+            return false;
+        }
+        auto* self = const_cast<Stage7MockHost*>(this);
+        self->ents[idx].freeFlag = self->ents[idx].live ? 0 : 1;
+        out.rawPtr = &self->ents[idx].raw;
+        out.liveFreePtr = &self->ents[idx].freeFlag;
+        out.liveSerialPtr = &self->ents[idx].serial;
+        out.cachedSerial = self->ents[idx].serial;
+        return true;
+    }
+
+    const EntVarsLayoutDesc* GetEntVarsLayoutDesc() const noexcept override {
+        if (!useFastOps) {
+            return nullptr;
+        }
+        static const EntVarsLayoutDesc kDesc = []() {
+            EntVarsLayoutDesc d;
+            ScriptEntVars::FillIntrinsicLayout(d);
+            using K = EntVarsIntrinsicKind;
+            d.fields = {
+                {"health", K::Float, offsetof(MockRawEntVars, health)},
+                {"yaw_speed", K::Float, offsetof(MockRawEntVars, yawSpeed)},
+                {"nextthink", K::Float, offsetof(MockRawEntVars, nextThink)},
+                {"flags", K::Int, offsetof(MockRawEntVars, flags)},
+                {"body", K::Int, offsetof(MockRawEntVars, body)},
+                {"effects", K::Int, offsetof(MockRawEntVars, effects)},
+                {"weapons", K::Int, offsetof(MockRawEntVars, weapons)},
+                {"spawnflags", K::Int, offsetof(MockRawEntVars, spawnflags)},
+                {"origin", K::Vec, offsetof(MockRawEntVars, origin)},
+                {"angles", K::Vec, offsetof(MockRawEntVars, angles)},
+                {"v_angle", K::Vec, offsetof(MockRawEntVars, vAngle)},
+                {"velocity", K::Vec, offsetof(MockRawEntVars, velocity)},
+                {"punchangle", K::Vec, offsetof(MockRawEntVars, punchAngle)},
+            };
+            d.valid = true;
+            return d;
+        }();
+        return &kDesc;
     }
 
     void LogInfo(const std::string&) noexcept override {}
@@ -249,15 +297,15 @@ public:
         return "";
     }
     Vec3Value GetEntityOrigin(int idx) const noexcept override {
-        return IsEdictSlotLive(idx) ? ents[idx].origin : Vec3Value{};
+        return IsEdictSlotLive(idx) ? ents[idx].raw.origin : Vec3Value{};
     }
     float GetEntityHealth(int idx) const noexcept override {
-        return IsEdictSlotLive(idx) ? ents[idx].health : 0.0f;
+        return IsEdictSlotLive(idx) ? ents[idx].raw.health : 0.0f;
     }
     bool SetEntityHealth(int idx, float h) noexcept override {
         if (!IsEdictSlotLive(idx))
             return false;
-        ents[idx].health = h;
+        ents[idx].raw.health = h;
         return true;
     }
     int CreateNamedEntity(const std::string&) override {
@@ -512,26 +560,26 @@ void TestFastEntVarsFailClosed(const std::string& genDir) {
     auto* ev = rt.GetDispatchRegistry().AcquireEntVars(&rt, liveHandle);
     Require(ev != nullptr, "AcquireEntVars live");
     ev->SetFloat(EntVarsFieldId::Health, 42.5f);
-    Require(std::fabs(host.ents[3].health - 42.5f) < 1e-4f, "FastEntVarsOps write health");
+    Require(std::fabs(host.ents[3].raw.health - 42.5f) < 1e-4f, "FastEntVarsOps write health");
     Require(std::fabs(ev->GetFloat(EntVarsFieldId::Health) - 42.5f) < 1e-4f, "FastEntVarsOps read health");
 
     EntityHandle badEpoch = liveHandle;
     badEpoch.SetMapEpoch(badEpoch.GetMapEpoch() + 1);
     auto* evEpoch = rt.GetDispatchRegistry().AcquireEntVars(&rt, badEpoch);
     evEpoch->SetFloat(EntVarsFieldId::Health, 999.0f);
-    Require(std::fabs(host.ents[3].health - 42.5f) < 1e-4f, "epoch mismatch blocked");
+    Require(std::fabs(host.ents[3].raw.health - 42.5f) < 1e-4f, "epoch mismatch blocked");
     Require(evEpoch->GetFloat(EntVarsFieldId::Health) == 0.0f, "epoch mismatch reads 0");
 
     EntityHandle badSerial = liveHandle;
     badSerial.serialNumber += 7;
     auto* evSerial = rt.GetDispatchRegistry().AcquireEntVars(&rt, badSerial);
     evSerial->SetFloat(EntVarsFieldId::Health, 888.0f);
-    Require(std::fabs(host.ents[3].health - 42.5f) < 1e-4f, "serial mismatch blocked");
+    Require(std::fabs(host.ents[3].raw.health - 42.5f) < 1e-4f, "serial mismatch blocked");
     Require(evSerial->GetFloat(EntVarsFieldId::Health) == 0.0f, "serial mismatch reads 0");
 
     rt.OnEntityFreed(3);
     ev->SetFloat(EntVarsFieldId::Health, 777.0f);
-    Require(std::fabs(host.ents[3].health - 42.5f) < 1e-4f, "freed slot generation mismatch blocked");
+    Require(std::fabs(host.ents[3].raw.health - 42.5f) < 1e-4f, "freed slot generation mismatch blocked");
     Require(ev->GetFloat(EntVarsFieldId::Health) == 0.0f, "freed slot reads 0");
 
     rt.GetDispatchRegistry().RecycleEntVars(ev);
@@ -837,9 +885,9 @@ void RunBench(const std::string& genDir) {
     WriteFile(tempDir / "scripts" / "plugins" / "bench_tick.as", kBenchTickScript);
 
     Stage7MockHost cppHost;
-    cppHost.ents[3].origin = {0.0f, 0.0f, 0.0f};
-    cppHost.ents[3].angles = {0.0f, 0.0f, 0.0f};
-    cppHost.ents[3].health = 80.0f;
+    cppHost.ents[3].raw.origin = {0.0f, 0.0f, 0.0f};
+    cppHost.ents[3].raw.angles = {0.0f, 0.0f, 0.0f};
+    cppHost.ents[3].raw.health = 80.0f;
     cppHost.traceHit = false;
     volatile int cppSink = 0;
     const auto cppStart = std::chrono::steady_clock::now();
@@ -847,9 +895,9 @@ void RunBench(const std::string& genDir) {
         int hits = 0;
         const Vec3Value target{256.0f, 128.0f, 32.0f};
         for (int i = 0; i < kEntitiesPerIter; ++i) {
-            const Vec3Value orig = cppHost.ents[3].origin;
-            Vec3Value ang = cppHost.ents[3].angles;
-            const float hp = cppHost.ents[3].health;
+            const Vec3Value orig = cppHost.ents[3].raw.origin;
+            Vec3Value ang = cppHost.ents[3].raw.angles;
+            const float hp = cppHost.ents[3].raw.health;
             const float dx = target.x - orig.x;
             const float dy = target.y - orig.y;
             const float dz = target.z - orig.z;
@@ -861,7 +909,7 @@ void RunBench(const std::string& genDir) {
                 }
             }
             ang.y += 0.1f;
-            cppHost.ents[3].angles = ang;
+            cppHost.ents[3].raw.angles = ang;
         }
         cppSink += hits;
     }

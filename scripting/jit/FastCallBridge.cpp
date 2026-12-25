@@ -19,6 +19,54 @@ namespace fast_bridge_detail {
 
 std::atomic<std::uint64_t> g_fastEntryCount{0};
 
+bool ValidateArg(const asCDataType& dt, FastJitArgKind kind) noexcept {
+    if (dt.IsObjectHandle()) {
+        return false;
+    }
+    switch (kind) {
+    case FastJitArgKind::I32:
+        if (dt.IsReference() || dt.IsObject() || dt.IsFuncdef() || dt.IsArrayType() || dt.IsFloatType() ||
+            dt.IsDoubleType()) {
+            return false;
+        }
+        if (dt.IsBooleanType()) {
+            return true;
+        }
+        return (dt.IsIntegerType() || dt.IsEnumType() || dt.IsUnsignedType()) && dt.GetSizeInMemoryBytes() == 4;
+    case FastJitArgKind::U32:
+        if (dt.IsReference() || dt.IsObject() || dt.IsFuncdef() || dt.IsArrayType() || dt.IsFloatType() ||
+            dt.IsDoubleType()) {
+            return false;
+        }
+        if (dt.IsBooleanType()) {
+            return true;
+        }
+        return (dt.IsUnsignedType() || dt.IsIntegerType() || dt.IsEnumType()) && dt.GetSizeInMemoryBytes() == 4;
+    case FastJitArgKind::F32:
+        return !dt.IsReference() && dt.IsFloatType();
+    case FastJitArgKind::Ptr:
+        return dt.IsReference() && !dt.IsObjectHandle();
+    }
+    return false;
+}
+
+bool ValidateReturn(const asCDataType& dt, FastJitRetKind kind) noexcept {
+    if (dt.IsReference() || dt.IsObjectHandle()) {
+        return false;
+    }
+    switch (kind) {
+    case FastJitRetKind::Void:
+        return dt.GetTokenType() == ttVoid;
+    case FastJitRetKind::I32:
+        return (dt.IsIntegerType() || dt.IsUnsignedType() || dt.IsEnumType()) && dt.GetSizeInMemoryBytes() == 4;
+    case FastJitRetKind::F32:
+        return dt.IsFloatType();
+    case FastJitRetKind::Bool:
+        return dt.IsBooleanType();
+    }
+    return false;
+}
+
 } // namespace fast_bridge_detail
 
 std::uint64_t GetFastEntryCount() noexcept {
@@ -29,9 +77,12 @@ void ResetFastEntryCount() noexcept {
     fast_bridge_detail::g_fastEntryCount.store(0, std::memory_order_relaxed);
 }
 
-int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asIScriptObject* obj,
-                            bool allowSuspendPoll) noexcept {
-    if (rawCtx == nullptr || rawFn == nullptr) {
+int ExecuteFastJitCall(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asIScriptObject* obj, const FastJitArg* args,
+                       std::size_t argCount, FastJitReturn* outRet, bool allowSuspendPoll) noexcept {
+    if (rawCtx == nullptr || rawFn == nullptr || argCount > 4) {
+        return -1;
+    }
+    if (argCount > 0 && args == nullptr) {
         return -1;
     }
     auto* fn = static_cast<asCScriptFunction*>(rawFn);
@@ -42,9 +93,24 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
     if (jitFn == nullptr || jitFn == &AsmJitCompiler::LazyCompileTrampoline) {
         return -1;
     }
-    if (fn->parameterTypes.GetLength() != 0 || fn->returnType.GetTokenType() != ttVoid ||
-        fn->returnType.IsReference()) {
+    if (fn->parameterTypes.GetLength() != static_cast<asUINT>(argCount) || fn->DoesReturnOnStack()) {
         return -1;
+    }
+    const bool fastZeroVoid = (argCount == 0 && outRet == nullptr);
+    if (fastZeroVoid) {
+        if (fn->returnType.GetTokenType() != ttVoid) {
+            return -1;
+        }
+    } else {
+        const FastJitRetKind retKind = (outRet != nullptr) ? outRet->kind : FastJitRetKind::Void;
+        if (!fast_bridge_detail::ValidateReturn(fn->returnType, retKind)) {
+            return -1;
+        }
+        for (std::size_t i = 0; i < argCount; ++i) {
+            if (!fast_bridge_detail::ValidateArg(fn->parameterTypes[static_cast<asUINT>(i)], args[i].kind)) {
+                return -1;
+            }
+        }
     }
     if (fn->scriptData->objVariableInfo.GetLength() != 0 || fn->scriptData->tryCatchInfo.GetLength() != 0 ||
         fn->scriptData->byteCode.GetLength() == 0) {
@@ -60,7 +126,9 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
         return -1;
     }
 
-    const asUINT needSize = fn->scriptData->stackNeeded + RESERVE_STACK + static_cast<asUINT>(AS_PTR_SIZE) + 16u;
+    const int argWords = fastZeroVoid ? 0 : fn->GetSpaceNeededForArguments();
+    const asUINT needSize = fn->scriptData->stackNeeded + RESERVE_STACK + static_cast<asUINT>(AS_PTR_SIZE) +
+                            static_cast<asUINT>(argWords) + 16u;
     if (ctx->m_stackBlocks.GetLength() == 0 || ctx->m_stackBlockSize < static_cast<int>(needSize)) {
         if (!ctx->ReserveStackSpace(std::max<asUINT>(256u, needSize))) {
             return -1;
@@ -69,9 +137,28 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
 
     asDWORD* stackBase = ctx->m_stackBlocks[0];
     asDWORD* stackTop = stackBase + ctx->m_stackBlockSize;
-    asDWORD* fp = stackTop - (fn->objectType != nullptr ? AS_PTR_SIZE : 0);
+    int offsetWords = (fn->objectType != nullptr ? AS_PTR_SIZE : 0) + argWords;
+    asDWORD* fp = stackTop - offsetWords;
     if (fn->objectType != nullptr) {
         std::memcpy(fp, &obj, sizeof(obj));
+    }
+    if (!fastZeroVoid) {
+        int writeOff = (fn->objectType != nullptr ? AS_PTR_SIZE : 0);
+        for (std::size_t i = 0; i < argCount; ++i) {
+            const FastJitArg& a = args[i];
+            if (a.kind == FastJitArgKind::Ptr) {
+                const auto ptrVal = static_cast<asPWORD>(a.raw);
+                std::memcpy(fp + writeOff, &ptrVal, sizeof(ptrVal));
+                writeOff += AS_PTR_SIZE;
+            } else {
+                asDWORD dw = static_cast<asDWORD>(a.raw & 0xFFFFFFFFu);
+                if (fn->parameterTypes[static_cast<asUINT>(i)].IsBooleanType()) {
+                    dw &= 1u;
+                }
+                std::memcpy(fp + writeOff, &dw, sizeof(dw));
+                writeOff += 1;
+            }
+        }
     }
     asDWORD* sp = fp - fn->scriptData->variableSpace;
     if (sp < stackBase + RESERVE_STACK) {
@@ -116,6 +203,9 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
     }
 
     if (ctx->m_status == asEXECUTION_FINISHED) {
+        if (outRet != nullptr) {
+            outRet->raw = regs.valueRegister;
+        }
         tld->activeContexts.PopLast();
         ctx->m_currentFunction = nullptr;
         ctx->m_status = asEXECUTION_UNINITIALIZED;
@@ -132,6 +222,11 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
     }
     ctx->Unprepare();
     return result;
+}
+
+int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asIScriptObject* obj,
+                            bool allowSuspendPoll) noexcept {
+    return ExecuteFastJitCall(rawCtx, rawFn, obj, nullptr, 0, nullptr, allowSuspendPoll);
 }
 
 } // namespace hl::scripting::jit

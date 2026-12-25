@@ -131,6 +131,11 @@ public:
 
     ExecutionStatus ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj, std::uint64_t moduleId);
 
+    ExecutionStatus ExecuteFastCall(asIScriptFunction& function, asIScriptObject* obj, std::uint64_t moduleId,
+                                    const void* fastArgs, std::size_t argCount, void* fastRet,
+                                    const std::function<void(asIScriptContext&)>& prepareFallback = {},
+                                    const std::function<void(asIScriptContext&)>& captureFallback = {});
+
     ExecutionResult ResetGlobalVars(asIScriptModule& module, std::uint64_t moduleId, bool isLoading);
 
     std::uint32_t RunBoundedGC(std::uint32_t maxPasses = 4);

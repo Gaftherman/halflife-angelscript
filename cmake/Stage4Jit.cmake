@@ -201,6 +201,34 @@ if(HL_BUILD_STAGE4_TESTS)
   endif()
   add_test(NAME stage15_jit_opt_tests COMMAND stage15_jit_opt_tests)
 
+  add_executable(stage16_entity_jit_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage16EntityJitTests.cpp")
+  target_compile_features(stage16_entity_jit_tests PRIVATE cxx_std_20)
+  target_link_libraries(stage16_entity_jit_tests PRIVATE hl_script_runtime hl_as_jit)
+  target_compile_definitions(stage16_entity_jit_tests PRIVATE HL_ENABLE_JIT=1)
+  set_target_properties(stage16_entity_jit_tests PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage16_entity_jit_tests PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage16_entity_jit_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage16_entity_jit_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage16_entity_jit_tests COMMAND stage16_entity_jit_tests)
+
   file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tfj_manifest_text)
   string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tfj_match "${_hl_tfj_manifest_text}")
   if(NOT _hl_tfj_match)
@@ -291,7 +319,7 @@ if(HL_BUILD_STAGE4_TESTS)
   )
 
   if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests test_feature_jit PROPERTIES
+    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

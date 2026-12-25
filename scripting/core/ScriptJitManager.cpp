@@ -91,6 +91,8 @@ JitStats CopyStats(const jit::JitCompilerStats& src) noexcept {
     dst.activeCodeBytes = src.activeCodeBytes;
     dst.intrinsicHits = src.intrinsicHits;
     dst.directNativeCalls = src.directNativeCalls;
+    dst.directJitCalls = src.directJitCalls;
+    dst.picSites = src.picSites;
     dst.inlinedCallees = src.inlinedCallees;
     dst.hoistedGuards = src.hoistedGuards;
     dst.fastEntries = static_cast<std::size_t>(jit::GetFastEntryCount());
@@ -385,7 +387,8 @@ std::string ScriptJitManager::FormatStatus() const {
         << " osr_upgrades=" << s.osrUpgrades << " released_funcs=" << s.releasedFunctions
         << " fallback_funcs=" << s.fallbackFunctions << " code_bytes=" << s.totalCodeBytes
         << " active_code_bytes=" << s.activeCodeBytes << " intrinsics=" << s.intrinsicHits
-        << " direct_native=" << s.directNativeCalls << " inlined_callees=" << s.inlinedCallees
+        << " direct_native=" << s.directNativeCalls << " direct_jit_calls=" << s.directJitCalls
+        << " pic_sites=" << s.picSites << " inlined_callees=" << s.inlinedCallees
         << " hoisted_guards=" << s.hoistedGuards << " fast_entries=" << s.fastEntries;
     return oss.str();
 }
