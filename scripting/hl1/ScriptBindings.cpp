@@ -15,7 +15,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace script_bindings_detail {
 
 ScriptRuntime* GetActiveRuntime() noexcept {
     if (void* tls = ScriptContextPool::GetActiveUserRuntime()) {
@@ -658,7 +658,8 @@ int RegisterConstants(asIScriptEngine& engine, std::string& outError) {
     return asSUCCESS;
 }
 
-} // namespace
+} // namespace script_bindings_detail
+using namespace script_bindings_detail;
 
 int RegisterRuntimeBindings(asIScriptEngine& engine, ScriptRuntime& runtime, std::string& outError) {
     outError.clear();

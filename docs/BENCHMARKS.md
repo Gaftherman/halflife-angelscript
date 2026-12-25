@@ -23,25 +23,25 @@ Each row reports 3 independent repetitions of 50 in-process invocations (`avg_us
 
 | Workload | Mode 0 avg (µs) | Mode 1 AOT avg (µs) | Mode 2 AOT avg (µs) | Mode 2 vs Mode 0 |
 | --- | ---: | ---: | ---: | ---: |
-| `bench_compute` | 539–567 (p50 537–542) | 972–1006 (p50 971–1001) | **15** (p50 14–15) | **~36.6× faster** |
-| `bench_arrays` | 2258–2274 (p50 2244–2266) | 3238–3344 (p50 3231–3307) | **119–130** (p50 117–128) | **~18.2× faster** |
-| `bench_native` | 608–622 (p50 606–620) | 664–667 (p50 663–666) | **489–496** (p50 486–492) | **~1.25× faster** |
+| `bench_compute` | 539-567 (p50 537-542) | 972-1006 (p50 971-1001) | **15** (p50 14-15) | **~36.6× faster** |
+| `bench_arrays` | 2258-2274 (p50 2244-2266) | 3238-3344 (p50 3231-3307) | **119-130** (p50 117-128) | **~18.2× faster** |
+| `bench_native` | 608-622 (p50 606-620) | 664-667 (p50 663-666) | **489-496** (p50 486-492) | **~1.25× faster** |
 
 ### Linux x86 GCC 13 `-m32` (`aot-x86`, Release, Docker Ubuntu 24.04)
 
 | Workload | Mode 0 avg (µs) | Mode 1 AOT avg (µs) | Mode 2 AOT avg (µs) | Mode 2 vs Mode 0 |
 | --- | ---: | ---: | ---: | ---: |
-| `bench_compute` | 592–595 (p50 587–589) | 1086–1103 (p50 1049–1062) | **14–15** (p50 14) | **~40.6× faster** |
-| `bench_arrays` | 2453–2538 (p50 2440–2525) | 3681–3733 (p50 3610–3716) | **74–130** (p50 68–109) | **~26.3× faster** |
-| `bench_native` | 185–199 (p50 175–183) | 1030–1107 (p50 1021–1036) | **52–69** (p50 48–63) | **~3.2× faster** |
+| `bench_compute` | 592-595 (p50 587-589) | 1086-1103 (p50 1049-1062) | **14-15** (p50 14) | **~40.6× faster** |
+| `bench_arrays` | 2453-2538 (p50 2440-2525) | 3681-3733 (p50 3610-3716) | **74-130** (p50 68-109) | **~26.3× faster** |
+| `bench_native` | 185-199 (p50 175-183) | 1030-1107 (p50 1021-1036) | **52-69** (p50 48-63) | **~3.2× faster** |
 
 ### Linux x64 GCC 13 (`mir-jit-x64`, Release, Non-Sanitized, Docker Ubuntu 24.04)
 
 | Workload | Mode 0 avg (µs) | Mode 1 MIR avg (µs) | Mode 2 MIR avg (µs) | Mode 2 vs Mode 0 |
 | --- | ---: | ---: | ---: | ---: |
-| `bench_compute` | 338–348 (p50 332–342) | 825–838 (p50 700–706, p99 2399–2582) | **14** (p50 13) | **~24.5× faster** |
-| `bench_arrays` | 1662–1813 (p50 1660–1697) | 2806–2859 (p50 2657–2724) | **107–108** (p50 104–109) | **~16.0× faster** |
-| `bench_native` | 129–132 (p50 126–127) | 224–226 (p50 157–161) | **23** (p50 22) | **~5.6× faster** |
+| `bench_compute` | 338-348 (p50 332-342) | 825-838 (p50 700-706, p99 2399-2582) | **14** (p50 13) | **~24.5× faster** |
+| `bench_arrays` | 1662-1813 (p50 1660-1697) | 2806-2859 (p50 2657-2724) | **107-108** (p50 104-109) | **~16.0× faster** |
+| `bench_native` | 129-132 (p50 126-127) | 224-226 (p50 157-161) | **23** (p50 22) | **~5.6× faster** |
 
 Note: Linux x64 `stage4_jit_tests` (Release, `mir-jit-x64`, 20× `ComputeSum(40)`): Mode 0 `1278 µs` (p50 `63 µs`), Mode 1 `5404 µs` (p50 `102 µs`, p99 `1558 µs`), Mode 2 `86 µs` (p50 `3 µs`, p99 `12 µs`).
 
@@ -54,7 +54,7 @@ Note: Linux x64 `stage4_jit_tests` (Release, `mir-jit-x64`, 20× `ComputeSum(40)
 
 ## Key Takeaway
 
-Across **all three platforms** (Win32 AOT, Linux x86 AOT, Linux x64 MIR JIT), Mode 1 (`SafeFast`) consistently ran **slower than the interpreter** on tight loops because `hack_ignore_suspend = false` forces a VM bounce on every `asBC_SUSPEND` line cue to preserve step/time preemption. Mode 2 (`MaxPerf`) removes those line-cue bounces and enables the `CScriptArray` fast path, unlocking **16×–40×** speedups on compute and array workloads. See [PERF-001 in JIT_ISSUES.md](JIT_ISSUES.md) for the recommended loop-backedge polling optimization.
+Across **all three platforms** (Win32 AOT, Linux x86 AOT, Linux x64 MIR JIT), Mode 1 (`SafeFast`) consistently ran **slower than the interpreter** on tight loops because `hack_ignore_suspend = false` forces a VM bounce on every `asBC_SUSPEND` line cue to preserve step/time preemption. Mode 2 (`MaxPerf`) removes those line-cue bounces and enables the `CScriptArray` fast path, unlocking **16×-40×** speedups on compute and array workloads. See [PERF-001 in JIT_ISSUES.md](JIT_ISSUES.md) for the recommended loop-backedge polling optimization.
 
 ## Raw Evidence Paths
 
@@ -72,17 +72,17 @@ With `angelscript-jit-hl1.patch` SHA-256 `5b67214a0812f74fefc3d421817b8d4479f4a1
 
 | Platform & Workload | Mode 0 p50 (µs) | Mode 1 Pre-6A p50 (µs) | Mode 1 Stage 6A p50 / p95 (µs) | Mode 2 p50 (µs) | M1 vs M0 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Win32 AOT** `bench_compute` | 683 | 971–1001 | **15 / 16** | 15 | **45.5×** |
-| **Win32 AOT** `bench_arrays` | 2536 | 3231–3307 | **133 / 137** | 129 | **19.1×** |
-| **Win32 AOT** `bench_native` | 644 | 663–666 | **504 / 510** | 495 | **1.28×** |
-| **Linux x86 AOT** `bench_compute` | 787 | 1049–1062 | **14 / 14** | 18 | **56.2×** |
-| **Linux x86 AOT** `bench_arrays` | 2677 | 3610–3716 | **62 / 77** | 65 | **43.2×** |
-| **Linux x86 AOT** `bench_native` | 184 | 1021–1036 | **49 / 61** | 48 | **3.76×** |
-| **Linux x64 MIR** `bench_compute` | 402 | 700–706 | **14 / 15** | 14 | **28.7×** |
-| **Linux x64 MIR** `bench_arrays` | 1779 | 2657–2724 | **122 / 134** | 102 | **14.6×** |
-| **Linux x64 MIR** `bench_native` | 132 | 157–161 | **22 / 23** | 29 | **6.0×** |
+| **Win32 AOT** `bench_compute` | 683 | 971-1001 | **15 / 16** | 15 | **45.5×** |
+| **Win32 AOT** `bench_arrays` | 2536 | 3231-3307 | **133 / 137** | 129 | **19.1×** |
+| **Win32 AOT** `bench_native` | 644 | 663-666 | **504 / 510** | 495 | **1.28×** |
+| **Linux x86 AOT** `bench_compute` | 787 | 1049-1062 | **14 / 14** | 18 | **56.2×** |
+| **Linux x86 AOT** `bench_arrays` | 2677 | 3610-3716 | **62 / 77** | 65 | **43.2×** |
+| **Linux x86 AOT** `bench_native` | 184 | 1021-1036 | **49 / 61** | 48 | **3.76×** |
+| **Linux x64 MIR** `bench_compute` | 402 | 700-706 | **14 / 15** | 14 | **28.7×** |
+| **Linux x64 MIR** `bench_arrays` | 1779 | 2657-2724 | **122 / 134** | 102 | **14.6×** |
+| **Linux x64 MIR** `bench_native` | 132 | 157-161 | **22 / 23** | 29 | **6.0×** |
 
-Note: Linux x64 MIR Mode 1 triggers lazy JIT compilation once at `hits_before_compile=250`, producing a one-time compile spike in `max_us` (`9353–21353 µs`); steady-state `p50`/`p95` match Mode 2 while preserving `TIMEOUT` safety. Linux x64 strict sanitizer `stage6_generic_tests` (`TightLoop`): Mode 0 `45149 µs` vs Mode 1 `156 µs` (**289.4×**, `timeout_status=5`, `0` sanitizer findings).
+Note: Linux x64 MIR Mode 1 triggers lazy JIT compilation once at `hits_before_compile=250`, producing a one-time compile spike in `max_us` (`9353-21353 µs`); steady-state `p50`/`p95` match Mode 2 while preserving `TIMEOUT` safety. Linux x64 strict sanitizer `stage6_generic_tests` (`TightLoop`): Mode 0 `45149 µs` vs Mode 1 `156 µs` (**289.4×**, `timeout_status=5`, `0` sanitizer findings).
 
 ## Stage 6B Update: `JIT-006` + Live `c1a3a` `monster_human_grunt.as`
 
@@ -103,7 +103,7 @@ With `angelscript-jit-hl1.patch` SHA-256 `2b439a9a780462abef119c1b9f29fcb3d73ec4
 
 | Host & Mode | `frame_n` | `frame_avg_us` / `p95` / `max` | `inv_n` | `inv_avg_us` / `p50` / `max` | Shutdown |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **Win32 `hlds.exe`** Mode 0 (VM) | 1227 | 0 / — / 23 | — | — / 5 / — | `remaining_refs=0` |
+| **Win32 `hlds.exe`** Mode 0 (VM) | 1227 | 0 / - / 23 | - | - / 5 / - | `remaining_refs=0` |
 | **Win32 `hlds.exe`** Mode 1 (AOT) | 1015 | 0 / 1 / 3 | 27 | 16 / 4 / 85 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
 | **Linux x86 `hlds_linux`** Mode 1 (AOT) | 394 | 0 / 1 / 5 | 27 | 9 / 1 / 40 | `exceptions=0 timeouts=0 gc_cur=0 remaining_refs=0` |
 

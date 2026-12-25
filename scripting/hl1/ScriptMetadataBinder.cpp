@@ -13,7 +13,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace metadata_binder_detail {
 
 bool DerivesFrom(asITypeInfo* typeInfo, const char* baseName) noexcept {
     if (typeInfo == nullptr || baseName == nullptr) {
@@ -263,7 +263,8 @@ bool CollectSaveFields(asIScriptEngine& engine, asITypeInfo* typeInfo, CScriptBu
     return true;
 }
 
-} // namespace
+} // namespace metadata_binder_detail
+using namespace metadata_binder_detail;
 
 bool ScriptMetadataBinder::BindModule(std::uint64_t moduleId, const std::string& logicalModuleName,
                                       asIScriptEngine& engine, asIScriptModule& module, CScriptBuilder& builder,

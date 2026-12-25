@@ -8,7 +8,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace metadata_detail {
 
 std::string Trim(const std::string& s) {
     std::size_t a = 0;
@@ -136,7 +136,8 @@ bool AssignUniqueString(std::optional<std::string>& slot, const std::string& val
     return true;
 }
 
-} // namespace
+} // namespace metadata_detail
+using namespace metadata_detail;
 
 bool ScriptMetadataParser::ParseOne(const std::string& rawTag, ParsedMetadata& out, std::string& outError) {
     outError.clear();

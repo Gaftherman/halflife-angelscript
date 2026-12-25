@@ -24,8 +24,8 @@ class CHudHealthScript {
     }
 
     void VidInit() {
-        m_HUD_dmg_bio = gHUD_GetSpriteIndex("dmg_bio") + 1;
-        m_HUD_cross = gHUD_GetSpriteIndex("cross");
+        m_HUD_dmg_bio = gHUD.GetSpriteIndex("dmg_bio") + 1;
+        m_HUD_cross = gHUD.GetSpriteIndex("cross");
     }
 
     void Reset() {
@@ -38,7 +38,7 @@ class CHudHealthScript {
 
     void MsgHealth(int x) {
         if (x != m_iHealth) {
-            m_fFade = 100.0f;
+            m_fFade = FADE_TIME;
             m_iHealth = x;
             m_iFlags |= HUD_ACTIVE;
         }
@@ -56,27 +56,23 @@ class CHudHealthScript {
         if ((m_iFlags & HUD_ACTIVE) == 0) {
             return;
         }
-        int r = 255;
-        int g = 160;
+        int r = 0;
+        int g = 0;
         int b = 0;
-        if (m_iHealth <= 25) {
-            r = 255;
-            g = 16;
-            b = 16;
-        }
+        UnpackRGB(r, g, b, m_iHealth <= 25 ? RGB_REDISH : RGB_YELLOWISH);
         if (m_fFade > 0.0f) {
             m_fFade -= 1.0f;
             if (m_fFade < 0.0f) {
                 m_fFade = 0.0f;
             }
         }
-        int crossSpr = gHUD_GetSprite(m_HUD_cross);
-        wrect_t rc;
-        if (crossSpr != 0 && gHUD_GetSpriteRect(m_HUD_cross, rc)) {
+        int crossSpr = gHUD.GetSprite(m_HUD_cross);
+        if (crossSpr != 0) {
+            wrect_t rc = gHUD.GetSpriteRect(m_HUD_cross);
             SPR_Set(crossSpr, r, g, b);
-            SPR_DrawAdditive(0, 16, Client::GetScreenHeight() - 48, rc);
+            SPR_DrawAdditive(0, 16, ScreenHeight - 48, rc);
         }
-        gHUD_DrawHudNumber(48, Client::GetScreenHeight() - 48, DHN_DRAWZERO | DHN_3DIGITS, m_iHealth, r, g, b);
+        gHUD.DrawHudNumber(48, ScreenHeight - 48, DHN_DRAWZERO | DHN_3DIGITS, m_iHealth, r, g, b);
     }
 }
 

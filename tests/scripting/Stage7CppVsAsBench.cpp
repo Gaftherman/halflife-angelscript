@@ -18,7 +18,7 @@
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
-namespace {
+namespace hl::scripting::tests::stage7_bench {
 
 using namespace hl::scripting;
 
@@ -970,7 +970,8 @@ void RunBench(const std::string& genDir, const std::string& aotDir) {
     std::filesystem::remove_all(tempDir, ec);
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage7_bench
+using namespace hl::scripting::tests::stage7_bench;
 
 int main(int argc, char** argv) {
     Require(argc >= 3, "usage: stage7_weapon_perf_tests <gen_scripts_dir> <mod_scripts_dir> [--bench] [--bench-aot-dir "

@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace {
+namespace hl::scripting::tests::client_runtime {
 
 using hl::scripting::client::ClientScriptRuntime;
 using hl::scripting::client::IClientHost;
@@ -145,16 +145,16 @@ void PluginInit() {
 void OnRedraw(float t, int intermission) {
     string label = ClientDefs::GetString("map_label", "default");
     int accent = ClientDefs::GetInt("hud_accent", 1);
-    Hud::FillRGBA(8, 8, 120, 24, 0, 0, 0, 128);
-    Hud::DrawString(12, 12, ClientDefs::GetString("mod_tag") + ":" + label + ":" + accent, 255, 220, 100);
+    FillRGBA(8, 8, 120, 24, 0, 0, 0, 128);
+    DrawString(12, 12, ClientDefs::GetString("mod_tag") + ":" + label + ":" + accent, 255, 220, 100);
 }
 void OnFrame(double dt) {
     if (dt < 0.0) {
-        Client::ConsolePrint("neg");
+        ConsolePrint("neg");
     }
 }
 void OnPing() {
-    Client::ConsolePrint("pong:" + ClientDefs::GetString("map_label", "none"));
+    ConsolePrint("pong:" + ClientDefs::GetString("map_label", "none"));
 }
 )");
     WriteFile(dir / "scripts/client/maps/c1a1b.as", R"(
@@ -231,7 +231,7 @@ void OnSpin() {
     while (true) { acc++; }
 }
 void OnOk() {
-    Client::ConsolePrint("recovered");
+    ConsolePrint("recovered");
 }
 )");
 
@@ -261,7 +261,7 @@ void PluginInit() {
     ClientCommands::Register("check_sec", OnCheck);
 }
 void OnCheck() {
-    Client::ConsolePrint(g_badHookRejected ? "sec_ok" : "sec_fail");
+    ConsolePrint(g_badHookRejected ? "sec_ok" : "sec_fail");
 }
 )");
     WriteFile(dir / "scripts/client/maps/c1a1b.as", R"(
@@ -296,14 +296,12 @@ void MapInit() {
 void TestIncludeFallbackAndMetadata(const std::filesystem::path& dir) {
     WriteFile(dir / "scripts/client/shared_helper.as", "int SharedValue() { return 321; }\n");
     WriteFile(dir / "scripts/client/plugins.json", R"({"plugins":["meta_plugin.as"]})");
-    WriteFile(dir / "scripts/client/meta_plugin.as",
-              "[Hook(\"MapLoad\")]\n"
-              "void OnMetaMapLoad() { Client::ConsolePrint(\"meta_map_load\"); }\n"
-              "[Command(\"meta_ping\")]\n"
-              "void OnMetaPing() { Client::ConsolePrint(\"meta_ping_ok\"); }\n");
-    WriteFile(dir / "scripts/client/maps/c1a0.as",
-              "#include \"shared_helper.as\"\n"
-              "void MapInit() { Client::ConsolePrint(\"inc_val=\" + SharedValue()); }\n");
+    WriteFile(dir / "scripts/client/meta_plugin.as", "[Hook(\"MapLoad\")]\n"
+                                                     "void OnMetaMapLoad() { ConsolePrint(\"meta_map_load\"); }\n"
+                                                     "[Command(\"meta_ping\")]\n"
+                                                     "void OnMetaPing() { ConsolePrint(\"meta_ping_ok\"); }\n");
+    WriteFile(dir / "scripts/client/maps/c1a0.as", "#include \"shared_helper.as\"\n"
+                                                   "void MapInit() { ConsolePrint(\"inc_val=\" + SharedValue()); }\n");
 
     MockClientHost host;
     host.gameDir = dir.string();
@@ -328,7 +326,8 @@ void TestIncludeFallbackAndMetadata(const std::filesystem::path& dir) {
     Check(rt.Shutdown() == 0, "remaining_refs == 0 after metadata test");
 }
 
-} // namespace
+} // namespace hl::scripting::tests::client_runtime
+using namespace hl::scripting::tests::client_runtime;
 
 int main() {
     const std::filesystem::path tmp = std::filesystem::temp_directory_path() / "hl_client_runtime_tests";

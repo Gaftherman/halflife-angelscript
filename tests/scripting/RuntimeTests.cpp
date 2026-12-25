@@ -13,7 +13,7 @@
 
 using namespace hl::scripting;
 
-namespace {
+namespace hl::scripting::tests::runtime {
 
 struct MockEntity {
     bool live = false;
@@ -664,7 +664,8 @@ void CmdShared(const string &in c, int i) {
     std::cout << "[runtime-test] nested-calls-and-depth-cap: PASS\n";
 }
 
-} // namespace
+} // namespace hl::scripting::tests::runtime
+using namespace hl::scripting::tests::runtime;
 
 int main(int argc, char** argv) {
     if (argc < 2) {

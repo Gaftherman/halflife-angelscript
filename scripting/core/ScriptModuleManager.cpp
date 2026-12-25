@@ -19,7 +19,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace module_manager_detail {
 
 std::string Trim(const std::string& value) {
     std::size_t start = 0;
@@ -91,7 +91,8 @@ bool IsWithinRoot(const std::filesystem::path& root, const std::filesystem::path
     return true;
 }
 
-} // namespace
+} // namespace module_manager_detail
+using namespace module_manager_detail;
 
 bool ScriptModuleManager::Attach(asIScriptEngine& engine, IGoldSrcHost& host, ScriptContextPool& pool,
                                  ScriptHookRegistry& registry, ScriptDispatchRegistry* dispatchRegistry,

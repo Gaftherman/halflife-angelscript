@@ -21,7 +21,7 @@
 #define HL_NOINLINE __attribute__((noinline))
 #endif
 
-namespace {
+namespace hl::scripting::tests::stage9_bench {
 
 using namespace hl::scripting;
 
@@ -324,7 +324,8 @@ asIScriptModule* FindMod(ScriptRuntime& rt, const char* needle) {
     return nullptr;
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage9_bench
+using namespace hl::scripting::tests::stage9_bench;
 
 int main(int argc, char** argv) {
     Require(argc >= 2, "usage: stage9_jit009_bench <gen_scripts_dir>");

@@ -10,3 +10,5 @@
 | fmt (vendored by angelscript-jit) | `vendor/fmt` @ `407c905e45ad75fc29bf0f9bb7c5c2fd3475976f` (12.1.0) | MIT |
 
 No original Valve game assets (`.bsp`, `.wad`, `.mdl`, `.wav`, `.spr`) are bundled in this mod distribution.
+
+Note: External reference repositories `DrAbcOfficial/angelscript_jit_x86` and `DrAbcOfficial/sven_jit` are GPL-3.0 and are NOT copied into or linked with this repository. Stage 14 will integrate `asmjit/asmjit` (Zlib license) directly.

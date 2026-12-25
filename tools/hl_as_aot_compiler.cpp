@@ -24,7 +24,7 @@ struct edict_t;
 #include "progdefs.h"
 } // namespace hl_aot_layout
 
-namespace {
+namespace hl::scripting::aot_tool {
 
 class ExportHost final : public hl::scripting::IGoldSrcHost {
 public:
@@ -129,7 +129,8 @@ private:
     int m_jitMode = 1;
 };
 
-} // namespace
+} // namespace hl::scripting::aot_tool
+using namespace hl::scripting::aot_tool;
 
 static bool IsAotIncludeUnderRoot(const std::filesystem::path& candidate, const std::filesystem::path& root) {
     std::error_code ec;

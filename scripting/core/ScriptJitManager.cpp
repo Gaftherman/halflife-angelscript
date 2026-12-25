@@ -20,7 +20,7 @@ void asea_set_poll_steps_callback(asea_poll_steps_cb cb);
 namespace hl::scripting {
 
 #ifdef HL_ENABLE_JIT
-namespace {
+namespace jit_manager_detail {
 
 struct ArrayLayoutProbe : CScriptArray {
     static auto BufferMember() {
@@ -82,7 +82,8 @@ const angelsea::JitConfig::ArrayAccess& CachedArrayLayout() {
     return cached;
 }
 
-} // namespace
+} // namespace jit_manager_detail
+using namespace jit_manager_detail;
 #endif
 
 ScriptJitManager::ScriptJitManager() noexcept = default;

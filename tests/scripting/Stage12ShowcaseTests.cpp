@@ -14,7 +14,7 @@
 #include "scripting/hl1/ScriptRuntime.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
-namespace {
+namespace hl::scripting::tests::stage12_showcase {
 
 using namespace hl::scripting;
 
@@ -602,7 +602,8 @@ void RunMode(const std::string& genDir, const std::string& modScriptsDir, int ji
     fs::remove_all(tmpRoot, ec);
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage12_showcase
+using namespace hl::scripting::tests::stage12_showcase;
 
 int main(int argc, char** argv) {
     if (argc < 3) {

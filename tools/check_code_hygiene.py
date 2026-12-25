@@ -12,6 +12,7 @@ FIRST_PARTY_DIRS = [
     "tests/scripting",
     "tools",
     "mod/half-life-angelscript/scripts",
+    "templates/hl1-as-mod/scripts",
 ]
 FIRST_PARTY_FILES = [
     "public/as_reflect.h",
@@ -96,6 +97,33 @@ def check_clang_format(root: Path, require_tool: bool) -> list[str]:
     return issues
 
 
+ANON_NAMESPACE_RE = re.compile(r"^\s*namespace\s*\{")
+CLIENT_SHORTCUT_RE = re.compile(r"\b(gHUD_|pEfxAPI::|pEventAPI::|pTriAPI::|Client::|Hud::)")
+
+
+def check_namespaces_and_client_api(root: Path) -> list[str]:
+    issues: list[str] = []
+    for p in collect_files(root, CPP_EXTS):
+        rel = p.relative_to(root).as_posix()
+        for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+            if ANON_NAMESPACE_RE.search(line):
+                issues.append(f"{rel}:{lineno}: anonymous namespace forbidden: {line.strip()}")
+    for p in collect_files(root, AS_EXTS | CPP_EXTS):
+        rel = p.relative_to(root).as_posix()
+        check_shortcut = (
+            p.suffix in AS_EXTS
+            or rel.startswith("scripting/client/")
+            or rel == "cl_dll/client_script_bridge.cpp"
+        )
+        if not check_shortcut:
+            continue
+        for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+            match = CLIENT_SHORTCUT_RE.search(line)
+            if match:
+                issues.append(f"{rel}:{lineno}: forbidden client shortcut '{match.group(1)}': {line.strip()}")
+    return issues
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check first-party code hygiene and formatting")
     parser.add_argument("--source-root", default=str(Path(__file__).resolve().parent.parent))
@@ -105,6 +133,7 @@ def main() -> int:
 
     root = Path(args.source_root).resolve()
     issues = check_comments(root)
+    issues.extend(check_namespaces_and_client_api(root))
     if args.check_format or args.require_clang_format:
         issues.extend(check_clang_format(root, args.require_clang_format))
 

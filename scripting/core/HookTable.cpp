@@ -6,14 +6,15 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace hook_table_detail {
 
 std::array<std::atomic<std::uint8_t>, HookTable::kMaxHooks> g_activeFlags{};
 std::mutex g_spawnMutex;
 EntitySpawnCallback g_spawnCb = nullptr;
 void* g_spawnUserData = nullptr;
 
-} // namespace
+} // namespace hook_table_detail
+using namespace hook_table_detail;
 
 void HookTable::ResetAll() noexcept {
     for (auto& slot : g_activeFlags) {

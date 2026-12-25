@@ -76,7 +76,7 @@ extern void EV_MuzzleFlash(void);
 extern void V_PunchAxis(int axis, float punch);
 extern void EV_EjectBrass(float* origin, float* velocity, float rotation, int model, int soundtype);
 
-namespace {
+namespace hl::scripting::client_bridge_detail {
 
 cvar_t* g_clAsEnable = nullptr;
 cvar_t* g_clAsJitMode = nullptr;
@@ -89,6 +89,7 @@ using hl::scripting::client::ClientEventArgs;
 using hl::scripting::client::ClientPmTrace;
 using hl::scripting::client::ClientRect;
 using hl::scripting::client::ClientRefParams;
+using hl::scripting::client::ClientScreenInfo;
 using hl::scripting::client::ClientScriptRuntime;
 using hl::scripting::client::ClientUserCmd;
 using hl::scripting::client::HudElementId;
@@ -367,6 +368,76 @@ public:
     }
     int HudDrawNumber(int x, int y, int flags, int num, int r, int g, int b) noexcept override {
         return gHUD.DrawHudNumber(x, y, flags, num, r, g, b);
+    }
+    ClientScreenInfo HudGetScreenInfo() const noexcept override {
+        ClientScreenInfo info;
+        info.iSize = gHUD.m_scrinfo.iSize;
+        info.iWidth = gHUD.m_scrinfo.iWidth;
+        info.iHeight = gHUD.m_scrinfo.iHeight;
+        info.iFlags = gHUD.m_scrinfo.iFlags;
+        info.iCharHeight = gHUD.m_scrinfo.iCharHeight;
+        return info;
+    }
+    float HudGetTime() const noexcept override {
+        return gHUD.m_flTime;
+    }
+    float HudGetOldTime() const noexcept override {
+        return gHUD.m_fOldTime;
+    }
+    double HudGetTimeDelta() const noexcept override {
+        return gHUD.m_flTimeDelta;
+    }
+    Vec3Value HudGetOrigin() const noexcept override {
+        return {gHUD.m_vecOrigin.x, gHUD.m_vecOrigin.y, gHUD.m_vecOrigin.z};
+    }
+    Vec3Value HudGetAngles() const noexcept override {
+        return {gHUD.m_vecAngles.x, gHUD.m_vecAngles.y, gHUD.m_vecAngles.z};
+    }
+    int HudGetKeyBits() const noexcept override {
+        return gHUD.m_iKeyBits;
+    }
+    int HudGetHideHudDisplay() const noexcept override {
+        return gHUD.m_iHideHUDDisplay;
+    }
+    int HudGetFov() const noexcept override {
+        return gHUD.m_iFOV;
+    }
+    int HudGetTeamplay() const noexcept override {
+        return gHUD.m_Teamplay;
+    }
+    int HudGetRes() const noexcept override {
+        return gHUD.m_iRes;
+    }
+    int HudGetFontHeight() const noexcept override {
+        return gHUD.m_iFontHeight;
+    }
+    int HudGetWeaponBits() const noexcept override {
+        return gHUD.m_iWeaponBits;
+    }
+    int HudGetPlayerDead() const noexcept override {
+        return gHUD.m_fPlayerDead;
+    }
+    int HudGetIntermission() const noexcept override {
+        return gHUD.m_iIntermission;
+    }
+    int HudGetNumber0Sprite() const noexcept override {
+        return gHUD.m_HUD_number_0;
+    }
+    int HudDrawString(int x, int y, int maxX, const std::string& str, int r, int g, int b) noexcept override {
+        return gHUD.DrawHudString(x, y, maxX, const_cast<char*>(str.c_str()), r, g, b);
+    }
+    int HudDrawStringReverse(int xpos, int ypos, int minX, const std::string& str, int r, int g,
+                             int b) noexcept override {
+        return gHUD.DrawHudStringReverse(xpos, ypos, minX, const_cast<char*>(str.c_str()), r, g, b);
+    }
+    int HudDrawNumberString(int xpos, int ypos, int minX, int number, int r, int g, int b) noexcept override {
+        return gHUD.DrawHudNumberString(xpos, ypos, minX, number, r, g, b);
+    }
+    int HudGetNumWidth(int number, int flags) const noexcept override {
+        return gHUD.GetNumWidth(number, flags);
+    }
+    float HudGetSensitivity() const noexcept override {
+        return gHUD.GetSensitivity();
     }
 
     void EfxMuzzleFlash(const Vec3Value& pos, int type) noexcept override {
@@ -770,7 +841,8 @@ void CmdClAsCmd() {
     }
 }
 
-} // namespace
+} // namespace hl::scripting::client_bridge_detail
+using namespace hl::scripting::client_bridge_detail;
 
 void HL_ClientScript_Initialize() {
     g_clientRuntime.AttachHost(g_clientHost);

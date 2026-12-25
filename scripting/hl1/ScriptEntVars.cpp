@@ -12,7 +12,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace entvars_detail {
 
 static_assert(std::is_trivially_copyable_v<EntityHandle>, "EntityHandle must be trivially copyable");
 
@@ -213,7 +213,8 @@ int RegGvEdict(asIScriptEngine& engine, const char* name, EntityHandle (*getter)
         gdecl.c_str(), err);
 }
 
-} // namespace
+} // namespace entvars_detail
+using namespace entvars_detail;
 
 ScriptEntVars::ScriptEntVars(ScriptRuntime* runtime, EntityHandle handle) noexcept
     : m_runtime(runtime), m_handle(handle) {

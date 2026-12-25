@@ -14,6 +14,14 @@ struct ClientRect {
     int bottom = 0;
 };
 
+struct ClientScreenInfo {
+    int iSize = static_cast<int>(sizeof(ClientScreenInfo));
+    int iWidth = 0;
+    int iHeight = 0;
+    int iFlags = 0;
+    int iCharHeight = 0;
+};
+
 struct ClientRefParams {
     Vec3Value vieworg{};
     Vec3Value viewangles{};
@@ -178,6 +186,76 @@ public:
     }
     virtual int HudDrawNumber(int, int, int, int, int, int, int) noexcept {
         return 0;
+    }
+    virtual ClientScreenInfo HudGetScreenInfo() const noexcept {
+        ClientScreenInfo info;
+        info.iWidth = GetScreenWidth();
+        info.iHeight = GetScreenHeight();
+        info.iCharHeight = 16;
+        return info;
+    }
+    virtual float HudGetTime() const noexcept {
+        return GetTime();
+    }
+    virtual float HudGetOldTime() const noexcept {
+        return 0.0f;
+    }
+    virtual double HudGetTimeDelta() const noexcept {
+        return 0.0;
+    }
+    virtual Vec3Value HudGetOrigin() const noexcept {
+        return {};
+    }
+    virtual Vec3Value HudGetAngles() const noexcept {
+        return {};
+    }
+    virtual int HudGetKeyBits() const noexcept {
+        return 0;
+    }
+    virtual int HudGetHideHudDisplay() const noexcept {
+        return 0;
+    }
+    virtual int HudGetFov() const noexcept {
+        return 90;
+    }
+    virtual int HudGetTeamplay() const noexcept {
+        return 0;
+    }
+    virtual int HudGetRes() const noexcept {
+        return 640;
+    }
+    virtual int HudGetFontHeight() const noexcept {
+        return 16;
+    }
+    virtual int HudGetWeaponBits() const noexcept {
+        return 0;
+    }
+    virtual int HudGetPlayerDead() const noexcept {
+        return 0;
+    }
+    virtual int HudGetIntermission() const noexcept {
+        return 0;
+    }
+    virtual int HudGetNumber0Sprite() const noexcept {
+        return 0;
+    }
+    virtual int HudDrawString(int x, int y, int, const std::string& str, int r, int g, int b) noexcept {
+        DrawString(x, y, str, r, g, b);
+        return x;
+    }
+    virtual int HudDrawStringReverse(int xpos, int ypos, int, const std::string& str, int r, int g, int b) noexcept {
+        DrawString(xpos, ypos, str, r, g, b);
+        return xpos;
+    }
+    virtual int HudDrawNumberString(int xpos, int ypos, int, int number, int r, int g, int b) noexcept {
+        DrawString(xpos, ypos, std::to_string(number), r, g, b);
+        return xpos;
+    }
+    virtual int HudGetNumWidth(int number, int) const noexcept {
+        return static_cast<int>(std::to_string(number).size());
+    }
+    virtual float HudGetSensitivity() const noexcept {
+        return 0.0f;
     }
 
     virtual void EfxMuzzleFlash(const Vec3Value&, int) noexcept {}

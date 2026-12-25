@@ -10,7 +10,7 @@
 
 using namespace hl::scripting;
 
-namespace {
+namespace hl::scripting::tests::stage4_jit {
 
 class JitTestHost final : public IGoldSrcHost {
 public:
@@ -215,7 +215,8 @@ bool TestAotExport(const std::string& gameDir, const std::filesystem::path& tmpD
     return Require(hasFiles && rem == 0, "AOT export produced .c and .externs cleanly");
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage4_jit
+using namespace hl::scripting::tests::stage4_jit;
 
 int main() {
     const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "hl_stage4_jit_test";

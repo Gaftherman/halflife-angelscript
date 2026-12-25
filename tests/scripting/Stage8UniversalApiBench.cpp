@@ -19,7 +19,7 @@
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
-namespace {
+namespace hl::scripting::tests::stage8_bench {
 
 using namespace hl::scripting;
 
@@ -1085,7 +1085,8 @@ Vector ReadOrigin(entvars_t@ pev) { return pev.origin; }
               << " ratio_m2_vs_cpp_virt=" << (modeNs[2] / std::max(0.001, cppVirtNs)) << "x\n";
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage8_bench
+using namespace hl::scripting::tests::stage8_bench;
 
 int main(int argc, char** argv) {
     Require(argc >= 3, "Usage: stage8_universal_api_bench <gen_scripts_dir> <mod_scripts_dir>");

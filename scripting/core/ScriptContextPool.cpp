@@ -8,10 +8,11 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace context_pool_detail {
 thread_local ScriptContextPool* g_tlsActivePool = nullptr;
 thread_local void* g_tlsActiveUserRuntime = nullptr;
-} // namespace
+} // namespace context_pool_detail
+using namespace context_pool_detail;
 
 struct ScriptContextPool::FrameGuard {
     ScriptContextPool* pool = nullptr;
@@ -181,7 +182,7 @@ void ScriptContextPool::RecordInvocationSample(std::uint64_t elapsedUs) noexcept
     }
 }
 
-namespace {
+namespace context_pool_detail {
 
 ProfilePercentiles SummarizeRing(const std::array<std::uint32_t, 4096>& ring, std::size_t count) noexcept {
     ProfilePercentiles out;
@@ -208,7 +209,7 @@ ProfilePercentiles SummarizeRing(const std::array<std::uint32_t, 4096>& ring, st
     return out;
 }
 
-} // namespace
+} // namespace context_pool_detail
 
 ProfilePercentiles ScriptContextPool::ComputeFramePercentiles() const noexcept {
     return SummarizeRing(m_frameSamples, m_frameSampleCount);

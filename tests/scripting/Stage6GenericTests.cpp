@@ -12,7 +12,7 @@
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/hl1/ScriptRuntime.h"
 
-namespace {
+namespace hl::scripting::tests::stage6_generic {
 
 bool Require(bool cond, const char* msg) {
     if (!cond) {
@@ -323,7 +323,8 @@ bool TestJitMode1TimeoutAndSpeed(const std::string& genDir, const std::filesyste
     return true;
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage6_generic
+using namespace hl::scripting::tests::stage6_generic;
 
 int main(int argc, char** argv) {
     if (argc < 3) {

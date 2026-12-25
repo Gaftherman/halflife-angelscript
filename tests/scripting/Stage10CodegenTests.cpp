@@ -15,7 +15,7 @@
 #include "scripting/hl1/ScriptRuntime.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
-namespace {
+namespace hl::scripting::tests::stage10_codegen {
 
 using namespace hl::scripting;
 
@@ -305,7 +305,8 @@ asIScriptModule* FindMod(ScriptRuntime& rt, const char* needle) {
     return nullptr;
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage10_codegen
+using namespace hl::scripting::tests::stage10_codegen;
 
 int main(int argc, char** argv) {
     Require(argc >= 2, "usage: stage10_codegen_tests <gen_scripts_dir>");

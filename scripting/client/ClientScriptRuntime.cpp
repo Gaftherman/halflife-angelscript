@@ -38,7 +38,7 @@ struct ClientScriptRuntime::GuardScope {
                 }
             }
             if (rt.m_host != nullptr) {
-                rt.m_host->LogWarning("[cl_as] Auto-closed dangling pTriAPI::Begin()");
+                rt.m_host->LogWarning("[cl_as] Auto-closed dangling gEngfuncs.pTriAPI.Begin()");
             }
         }
         if (rt.m_pmStatesDepth > rt.m_pmFloor) {
@@ -49,7 +49,7 @@ struct ClientScriptRuntime::GuardScope {
                 }
             }
             if (rt.m_host != nullptr) {
-                rt.m_host->LogWarning("[cl_as] Auto-popped dangling pEventAPI::EV_PushPMStates()");
+                rt.m_host->LogWarning("[cl_as] Auto-popped dangling gEngfuncs.pEventAPI.EV_PushPMStates()");
             }
         }
         rt.m_triFloor = prevTriFloor;
@@ -138,7 +138,7 @@ private:
     IClientHost& m_client;
 };
 
-namespace {
+namespace runtime_detail {
 
 ClientScriptRuntime* ActiveClientRuntime() noexcept {
     if (void* tls = ScriptContextPool::GetActiveUserRuntime()) {
@@ -181,14 +181,6 @@ void ClLogErr(const std::string& m) {
         r->GetHost().LogError(m);
 }
 
-std::string ClGetMapName() {
-    auto* r = ActiveClientRuntime();
-    return r ? r->GetCurrentMap() : "";
-}
-float ClGetTime() {
-    auto* r = ActiveClientRuntime();
-    return r ? r->GetHost().GetTime() : 0.0f;
-}
 int ClGetWidth() {
     auto* r = ActiveClientRuntime();
     return r ? r->GetHost().GetScreenWidth() : 0;
@@ -300,27 +292,6 @@ void ClSprDisableScissor() {
         rt->GetHost().SprDisableScissor();
 }
 
-int ClHudGetSpriteIndex(const std::string& name) {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().HudGetSpriteIndex(name) : -1;
-}
-int ClHudGetSprite(int idx) {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().HudGetSprite(idx) : 0;
-}
-bool ClHudGetSpriteRect(int idx, ClientRect& outRc) {
-    auto* rt = ActiveClientRuntime();
-    if (!rt) {
-        outRc = {};
-        return false;
-    }
-    return rt->GetHost().HudGetSpriteRect(idx, outRc);
-}
-int ClHudDrawHudNumber(int x, int y, int flags, int num, int r, int g, int b) {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().HudDrawNumber(x, y, flags, num, r, g, b) : 0;
-}
-
 int ClReadChar() {
     auto* rt = ActiveClientRuntime();
     return rt ? rt->GetMsgReader().ReadChar() : -1;
@@ -366,125 +337,6 @@ int ClReadOk() {
     return rt ? rt->GetMsgReader().ReadOk() : 0;
 }
 
-void EfxMuzzleFlash(const Vec3Value& pos, int type) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxMuzzleFlash(pos, type);
-}
-void EfxBulletImpactParticles(const Vec3Value& pos) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxBulletImpactParticles(pos);
-}
-void EfxSparkEffect(const Vec3Value& pos, int count, int vmin, int vmax) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxSparkEffect(pos, count, vmin, vmax);
-}
-void EfxSparkShower(const Vec3Value& pos) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxSparkShower(pos);
-}
-void EfxBloodSprite(const Vec3Value& org, int colorIdx, int m1, int m2, float size) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxBloodSprite(org, colorIdx, m1, m2, size);
-}
-void EfxExplosion(const Vec3Value& pos, int model, float scale, float fps, int flags) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxExplosion(pos, model, scale, fps, flags);
-}
-void EfxParticleBurst(const Vec3Value& pos, int size, int color, float life) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxParticleBurst(pos, size, color, life);
-}
-void EfxParticleLine(const Vec3Value& s, const Vec3Value& e, int r, int g, int b, float life) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxParticleLine(s, e, r, g, b, life);
-}
-void EfxRocketTrail(const Vec3Value& s, const Vec3Value& e, int type) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxRocketTrail(s, e, type);
-}
-void EfxBlobExplosion(const Vec3Value& org) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxBlobExplosion(org);
-}
-void EfxLavaSplash(const Vec3Value& org) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxLavaSplash(org);
-}
-void EfxRicochetSound(const Vec3Value& pos) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxRicochetSound(pos);
-}
-void EfxBeamPoints(const Vec3Value& start, const Vec3Value& end, int modelIdx, float life, float width, float amp,
-                   float brightness, float speed, int startFrame, float fps, float r, float g, float b) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxBeamPoints(start, end, modelIdx, life, width, amp, brightness, speed, startFrame, fps, r, g,
-                                    b);
-}
-void EfxAllocDlight(int key, const Vec3Value& org, float radius, int r, int g, int b, float die, float decay) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EfxAllocDlight(key, org, radius, r, g, b, die, decay);
-}
-
-void EvPlaySound(int ent, const Vec3Value& origin, int channel, const std::string& sample, float volume, float attn,
-                 int flags, int pitch) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvPlaySound(ent, origin, channel, sample, volume, attn, flags, pitch);
-}
-void EvStopSound(int ent, int channel, const std::string& sample) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvStopSound(ent, channel, sample);
-}
-int EvFindModelIndex(const std::string& model) {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().EvFindModelIndex(model) : 0;
-}
-int EvIsLocal(int playernum) {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().EvIsLocal(playernum) : 0;
-}
-int EvLocalPlayerDucking() {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().EvLocalPlayerDucking() : 0;
-}
-Vec3Value EvLocalPlayerViewheight() {
-    auto* rt = ActiveClientRuntime();
-    return rt ? rt->GetHost().EvLocalPlayerViewheight() : Vec3Value{};
-}
-void EvWeaponAnimation(int seq, int body) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvWeaponAnimation(seq, body);
-}
-void EvSetUpPlayerPrediction(int dopred, int bIncludeLocal) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvSetUpPlayerPrediction(dopred, bIncludeLocal);
-}
-void EvPushPMStates() {
-    if (auto* rt = ActiveClientRuntime()) {
-        rt->NotifyPushPmStates();
-        rt->GetHost().EvPushPMStates();
-    }
-}
-void EvPopPMStates() {
-    if (auto* rt = ActiveClientRuntime()) {
-        if (rt->NotifyPopPmStates()) {
-            rt->GetHost().EvPopPMStates();
-        }
-    }
-}
-void EvSetSolidPlayers(int playernum) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvSetSolidPlayers(playernum);
-}
-void EvSetTraceHull(int hull) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvSetTraceHull(hull);
-}
-void EvPlayerTrace(const Vec3Value& start, const Vec3Value& end, int traceFlags, int ignorePe, ClientPmTrace& outTr) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().EvPlayerTrace(start, end, traceFlags, ignorePe, outTr);
-    else
-        outTr = {};
-}
 void EvMuzzleFlash() {
     if (auto* rt = ActiveClientRuntime())
         rt->GetHost().EvMuzzleFlash();
@@ -496,61 +348,6 @@ void EvPunchAxis(int axis, float punch) {
 void EvEjectBrass(const Vec3Value& origin, const Vec3Value& velocity, float rotation, int model, int soundType) {
     if (auto* rt = ActiveClientRuntime())
         rt->GetHost().EvEjectBrass(origin, velocity, rotation, model, soundType);
-}
-
-void TriRenderMode(int mode) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriRenderMode(mode);
-}
-void TriBegin(int prim) {
-    if (auto* rt = ActiveClientRuntime()) {
-        if (rt->NotifyTriBegin()) {
-            rt->GetHost().TriBegin(prim);
-        }
-    }
-}
-void TriEnd() {
-    if (auto* rt = ActiveClientRuntime()) {
-        if (rt->NotifyTriEnd()) {
-            rt->GetHost().TriEnd();
-        }
-    }
-}
-void TriColor4f(float r, float g, float b, float a) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriColor4f(r, g, b, a);
-}
-void TriColor4ub(int r, int g, int b, int a) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriColor4ub(r, g, b, a);
-}
-void TriTexCoord2f(float u, float v) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriTexCoord2f(u, v);
-}
-void TriVertex3f(float x, float y, float z) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriVertex3f(x, y, z);
-}
-void TriBrightness(float b) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriBrightness(b);
-}
-void TriCullFace(int style) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriCullFace(style);
-}
-int TriWorldToScreen(const Vec3Value& world, Vec3Value& outScreen) {
-    auto* rt = ActiveClientRuntime();
-    if (!rt) {
-        outScreen = {};
-        return 1;
-    }
-    return rt->GetHost().TriWorldToScreen(world, outScreen);
-}
-void TriFog(const Vec3Value& color, float start, float end, int on) {
-    if (auto* rt = ActiveClientRuntime())
-        rt->GetHost().TriFog(color, start, end, on);
 }
 
 void DefSetStr(const std::string& k, const std::string& v) {
@@ -584,6 +381,330 @@ int DefGetInt(const std::string& k, int fb) {
 bool DefHas(const std::string& k) {
     auto* rt = ActiveClientRuntime();
     return rt && rt->GetDefs().Has(k);
+}
+
+void ClUnpackRGB(int& r, int& g, int& b, asUINT ulRGB) {
+    r = static_cast<int>((ulRGB & 0xFF0000u) >> 16);
+    g = static_cast<int>((ulRGB & 0x00FF00u) >> 8);
+    b = static_cast<int>(ulRGB & 0x0000FFu);
+}
+
+void ClScaleColors(int r, int g, int b, int a, int& outR, int& outG, int& outB) {
+    const float scale = static_cast<float>(a) / 255.0f;
+    outR = static_cast<int>(static_cast<float>(r) * scale);
+    outG = static_cast<int>(static_cast<float>(g) * scale);
+    outB = static_cast<int>(static_cast<float>(b) * scale);
+}
+
+ClientScreenInfo HudGetScrInfo(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetScreenInfo() : ClientScreenInfo{};
+}
+float HudGetFlTime(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetTime() : 0.0f;
+}
+float HudGetFOldTime(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetOldTime() : 0.0f;
+}
+double HudGetFlTimeDelta(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetTimeDelta() : 0.0;
+}
+Vec3Value HudGetVecOrigin(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetOrigin() : Vec3Value{};
+}
+Vec3Value HudGetVecAngles(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetAngles() : Vec3Value{};
+}
+int HudGetKeyBits(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetKeyBits() : 0;
+}
+int HudGetHideHudDisplay(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetHideHudDisplay() : 0;
+}
+int HudGetFov(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetFov() : 90;
+}
+int HudGetTeamplay(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetTeamplay() : 0;
+}
+int HudGetRes(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetRes() : 640;
+}
+int HudGetFontHeight(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetFontHeight() : 16;
+}
+int HudGetWeaponBits(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetWeaponBits() : 0;
+}
+int HudGetPlayerDead(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetPlayerDead() : 0;
+}
+int HudGetIntermission(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetIntermission() : 0;
+}
+int HudGetNumber0(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetNumber0Sprite() : 0;
+}
+int HudGetSpriteIndex(const ClientScriptRuntime* rt, const std::string& name) {
+    return rt ? rt->GetHost().HudGetSpriteIndex(name) : -1;
+}
+int HudGetSprite(const ClientScriptRuntime* rt, int idx) {
+    return rt ? rt->GetHost().HudGetSprite(idx) : 0;
+}
+ClientRect HudGetSpriteRect(const ClientScriptRuntime* rt, int idx) {
+    ClientRect rc{};
+    if (rt) {
+        (void)rt->GetHost().HudGetSpriteRect(idx, rc);
+    }
+    return rc;
+}
+int HudDrawHudNumber(ClientScriptRuntime* rt, int x, int y, int flags, int num, int r, int g, int b) {
+    return rt ? rt->GetHost().HudDrawNumber(x, y, flags, num, r, g, b) : 0;
+}
+int HudDrawHudString(ClientScriptRuntime* rt, int x, int y, int maxX, const std::string& str, int r, int g, int b) {
+    return rt ? rt->GetHost().HudDrawString(x, y, maxX, str, r, g, b) : x;
+}
+int HudDrawHudStringReverse(ClientScriptRuntime* rt, int xpos, int ypos, int minX, const std::string& str, int r, int g,
+                            int b) {
+    return rt ? rt->GetHost().HudDrawStringReverse(xpos, ypos, minX, str, r, g, b) : xpos;
+}
+int HudDrawHudNumberString(ClientScriptRuntime* rt, int xpos, int ypos, int minX, int num, int r, int g, int b) {
+    return rt ? rt->GetHost().HudDrawNumberString(xpos, ypos, minX, num, r, g, b) : xpos;
+}
+int HudGetNumWidth(const ClientScriptRuntime* rt, int num, int flags) {
+    return rt ? rt->GetHost().HudGetNumWidth(num, flags) : 0;
+}
+float HudGetSensitivity(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().HudGetSensitivity() : 0.0f;
+}
+
+ClientScriptRuntime* EngGetSubApi(const ClientScriptRuntime* rt) {
+    return const_cast<ClientScriptRuntime*>(rt);
+}
+float EngGetClientTime(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().GetTime() : 0.0f;
+}
+float EngRandomFloat(ClientScriptRuntime* rt, float lo, float hi) {
+    return rt ? rt->GetHost().RandomFloat(lo, hi) : lo;
+}
+int EngRandomLong(ClientScriptRuntime* rt, int lo, int hi) {
+    return rt ? rt->GetHost().RandomLong(lo, hi) : lo;
+}
+void EngClientCmd(ClientScriptRuntime* rt, const std::string& cmd) {
+    if (rt)
+        rt->GetHost().ClientCmd(cmd);
+}
+void EngServerCmd(ClientScriptRuntime* rt, const std::string& cmd) {
+    if (rt)
+        rt->GetHost().ServerCmd(cmd);
+}
+void EngConsolePrint(ClientScriptRuntime* rt, const std::string& msg) {
+    if (rt)
+        rt->GetHost().ConsolePrint(msg);
+}
+void EngCenterPrint(ClientScriptRuntime* rt, const std::string& text) {
+    if (rt)
+        rt->GetHost().CenterPrint(text);
+}
+float EngGetCvarFloat(const ClientScriptRuntime* rt, const std::string& name) {
+    return rt ? rt->GetHost().GetCvarFloat(name) : 0.0f;
+}
+std::string EngGetCvarString(const ClientScriptRuntime* rt, const std::string& name) {
+    return rt ? rt->GetHost().GetCvarString(name) : "";
+}
+void EngPlaySoundByName(ClientScriptRuntime* rt, const std::string& path, float vol) {
+    if (rt)
+        rt->GetHost().PlaySound(path, vol);
+}
+std::string EngGetLevelName(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetCurrentMap() : "";
+}
+int EngGetScreenInfo(const ClientScriptRuntime* rt, ClientScreenInfo& outInfo) {
+    if (!rt) {
+        outInfo = ClientScreenInfo{};
+        return 0;
+    }
+    outInfo = rt->GetHost().HudGetScreenInfo();
+    return 1;
+}
+void EngDrawString(ClientScriptRuntime* rt, int x, int y, const std::string& text, int r, int g, int b) {
+    if (rt)
+        rt->GetHost().DrawString(x, y, text, r, g, b);
+}
+void EngFillRGBA(ClientScriptRuntime* rt, int x, int y, int w, int h, int r, int g, int b, int a) {
+    if (rt)
+        rt->GetHost().FillRGBA(x, y, w, h, r, g, b, a);
+}
+
+void EfxObjMuzzleFlash(ClientScriptRuntime* rt, const Vec3Value& pos, int type) {
+    if (rt)
+        rt->GetHost().EfxMuzzleFlash(pos, type);
+}
+void EfxObjBulletImpactParticles(ClientScriptRuntime* rt, const Vec3Value& pos) {
+    if (rt)
+        rt->GetHost().EfxBulletImpactParticles(pos);
+}
+void EfxObjSparkEffect(ClientScriptRuntime* rt, const Vec3Value& pos, int count, int vmin, int vmax) {
+    if (rt)
+        rt->GetHost().EfxSparkEffect(pos, count, vmin, vmax);
+}
+void EfxObjSparkShower(ClientScriptRuntime* rt, const Vec3Value& pos) {
+    if (rt)
+        rt->GetHost().EfxSparkShower(pos);
+}
+void EfxObjBloodSprite(ClientScriptRuntime* rt, const Vec3Value& org, int colorIdx, int m1, int m2, float size) {
+    if (rt)
+        rt->GetHost().EfxBloodSprite(org, colorIdx, m1, m2, size);
+}
+void EfxObjExplosion(ClientScriptRuntime* rt, const Vec3Value& pos, int model, float scale, float fps, int flags) {
+    if (rt)
+        rt->GetHost().EfxExplosion(pos, model, scale, fps, flags);
+}
+void EfxObjParticleBurst(ClientScriptRuntime* rt, const Vec3Value& pos, int size, int color, float life) {
+    if (rt)
+        rt->GetHost().EfxParticleBurst(pos, size, color, life);
+}
+void EfxObjParticleLine(ClientScriptRuntime* rt, const Vec3Value& s, const Vec3Value& e, int r, int g, int b,
+                        float life) {
+    if (rt)
+        rt->GetHost().EfxParticleLine(s, e, r, g, b, life);
+}
+void EfxObjRocketTrail(ClientScriptRuntime* rt, const Vec3Value& s, const Vec3Value& e, int type) {
+    if (rt)
+        rt->GetHost().EfxRocketTrail(s, e, type);
+}
+void EfxObjBlobExplosion(ClientScriptRuntime* rt, const Vec3Value& org) {
+    if (rt)
+        rt->GetHost().EfxBlobExplosion(org);
+}
+void EfxObjLavaSplash(ClientScriptRuntime* rt, const Vec3Value& org) {
+    if (rt)
+        rt->GetHost().EfxLavaSplash(org);
+}
+void EfxObjRicochetSound(ClientScriptRuntime* rt, const Vec3Value& pos) {
+    if (rt)
+        rt->GetHost().EfxRicochetSound(pos);
+}
+void EfxObjBeamPoints(ClientScriptRuntime* rt, const Vec3Value& start, const Vec3Value& end, int modelIdx, float life,
+                      float width, float amp, float brightness, float speed, int startFrame, float fps, float r,
+                      float g, float b) {
+    if (rt)
+        rt->GetHost().EfxBeamPoints(start, end, modelIdx, life, width, amp, brightness, speed, startFrame, fps, r, g,
+                                    b);
+}
+void EfxObjAllocDlight(ClientScriptRuntime* rt, int key, const Vec3Value& org, float radius, int r, int g, int b,
+                       float die, float decay) {
+    if (rt)
+        rt->GetHost().EfxAllocDlight(key, org, radius, r, g, b, die, decay);
+}
+
+void EvObjPlaySound(ClientScriptRuntime* rt, int ent, const Vec3Value& origin, int channel, const std::string& sample,
+                    float volume, float attn, int flags, int pitch) {
+    if (rt)
+        rt->GetHost().EvPlaySound(ent, origin, channel, sample, volume, attn, flags, pitch);
+}
+void EvObjStopSound(ClientScriptRuntime* rt, int ent, int channel, const std::string& sample) {
+    if (rt)
+        rt->GetHost().EvStopSound(ent, channel, sample);
+}
+int EvObjFindModelIndex(const ClientScriptRuntime* rt, const std::string& model) {
+    return rt ? rt->GetHost().EvFindModelIndex(model) : 0;
+}
+int EvObjIsLocal(const ClientScriptRuntime* rt, int playernum) {
+    return rt ? rt->GetHost().EvIsLocal(playernum) : 0;
+}
+int EvObjLocalPlayerDucking(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().EvLocalPlayerDucking() : 0;
+}
+Vec3Value EvObjLocalPlayerViewheight(const ClientScriptRuntime* rt) {
+    return rt ? rt->GetHost().EvLocalPlayerViewheight() : Vec3Value{};
+}
+void EvObjWeaponAnimation(ClientScriptRuntime* rt, int seq, int body) {
+    if (rt)
+        rt->GetHost().EvWeaponAnimation(seq, body);
+}
+void EvObjSetUpPlayerPrediction(ClientScriptRuntime* rt, int dopred, int bIncludeLocal) {
+    if (rt)
+        rt->GetHost().EvSetUpPlayerPrediction(dopred, bIncludeLocal);
+}
+void EvObjPushPMStates(ClientScriptRuntime* rt) {
+    if (rt) {
+        rt->NotifyPushPmStates();
+        rt->GetHost().EvPushPMStates();
+    }
+}
+void EvObjPopPMStates(ClientScriptRuntime* rt) {
+    if (rt && rt->NotifyPopPmStates()) {
+        rt->GetHost().EvPopPMStates();
+    }
+}
+void EvObjSetSolidPlayers(ClientScriptRuntime* rt, int playernum) {
+    if (rt)
+        rt->GetHost().EvSetSolidPlayers(playernum);
+}
+void EvObjSetTraceHull(ClientScriptRuntime* rt, int hull) {
+    if (rt)
+        rt->GetHost().EvSetTraceHull(hull);
+}
+void EvObjPlayerTrace(ClientScriptRuntime* rt, const Vec3Value& start, const Vec3Value& end, int traceFlags,
+                      int ignorePe, ClientPmTrace& outTr) {
+    if (rt)
+        rt->GetHost().EvPlayerTrace(start, end, traceFlags, ignorePe, outTr);
+    else
+        outTr = {};
+}
+
+void TriObjRenderMode(ClientScriptRuntime* rt, int mode) {
+    if (rt)
+        rt->GetHost().TriRenderMode(mode);
+}
+void TriObjBegin(ClientScriptRuntime* rt, int prim) {
+    if (rt && rt->NotifyTriBegin()) {
+        rt->GetHost().TriBegin(prim);
+    }
+}
+void TriObjEnd(ClientScriptRuntime* rt) {
+    if (rt && rt->NotifyTriEnd()) {
+        rt->GetHost().TriEnd();
+    }
+}
+void TriObjColor4f(ClientScriptRuntime* rt, float r, float g, float b, float a) {
+    if (rt)
+        rt->GetHost().TriColor4f(r, g, b, a);
+}
+void TriObjColor4ub(ClientScriptRuntime* rt, int r, int g, int b, int a) {
+    if (rt)
+        rt->GetHost().TriColor4ub(r, g, b, a);
+}
+void TriObjTexCoord2f(ClientScriptRuntime* rt, float u, float v) {
+    if (rt)
+        rt->GetHost().TriTexCoord2f(u, v);
+}
+void TriObjVertex3f(ClientScriptRuntime* rt, float x, float y, float z) {
+    if (rt)
+        rt->GetHost().TriVertex3f(x, y, z);
+}
+void TriObjBrightness(ClientScriptRuntime* rt, float b) {
+    if (rt)
+        rt->GetHost().TriBrightness(b);
+}
+void TriObjCullFace(ClientScriptRuntime* rt, int style) {
+    if (rt)
+        rt->GetHost().TriCullFace(style);
+}
+int TriObjWorldToScreen(ClientScriptRuntime* rt, const Vec3Value& world, Vec3Value& outScreen) {
+    if (!rt) {
+        outScreen = {};
+        return 1;
+    }
+    return rt->GetHost().TriWorldToScreen(world, outScreen);
+}
+void TriObjFog(ClientScriptRuntime* rt, const Vec3Value& color, float start, float end, int on) {
+    if (rt)
+        rt->GetHost().TriFog(color, start, end, on);
+}
+
+void ConstructScreenInfo(ClientScreenInfo* self) {
+    new (self) ClientScreenInfo{};
 }
 
 void ConstructRect(ClientRect* self) {
@@ -964,6 +1085,15 @@ int RegisterClientConstants(asIScriptEngine& engine, std::string& outError) {
         {"DHN_2DIGITS", 2},
         {"DHN_3DIGITS", 4},
         {"MIN_ALPHA", 100},
+        {"FADE_TIME", 100},
+        {"RGB_YELLOWISH", 0x00FFA000},
+        {"RGB_REDISH", 0x00FF1010},
+        {"RGB_GREENISH", 0x0000A000},
+        {"HIDEHUD_WEAPONS", 1 << 0},
+        {"HIDEHUD_FLASHLIGHT", 1 << 1},
+        {"HIDEHUD_ALL", 1 << 2},
+        {"HIDEHUD_HEALTH", 1 << 3},
+        {"WEAPON_SUIT", 31},
         {"HUD_ACTIVE", 1},
         {"HUD_INTERMISSION", 2},
         {"FEVENT_ORIGIN", 1 << 0},
@@ -1038,6 +1168,29 @@ int RegisterClientTypes(asIScriptEngine& engine, std::string& outError) {
     int rc = RegisterVectorAndMath(engine, outError);
     if (rc < 0)
         return rc;
+
+    rc = RcCheck(engine.RegisterObjectType("SCREENINFO", sizeof(ClientScreenInfo),
+                                           asOBJ_VALUE | asOBJ_POD | asOBJ_APP_CLASS | asOBJ_APP_CLASS_ALLINTS),
+                 "type SCREENINFO", outError);
+    if (rc < 0)
+        return rc;
+    rc = RcCheck(engine.RegisterObjectBehaviour("SCREENINFO", asBEHAVE_CONSTRUCT, "void f()",
+                                                asFUNCTION(ConstructScreenInfo), asCALL_CDECL_OBJLAST),
+                 "SCREENINFO()", outError);
+    if (rc < 0)
+        return rc;
+    if (RcCheck(engine.RegisterObjectProperty("SCREENINFO", "int iSize", asOFFSET(ClientScreenInfo, iSize)),
+                "SCREENINFO::iSize", outError) < 0 ||
+        RcCheck(engine.RegisterObjectProperty("SCREENINFO", "int iWidth", asOFFSET(ClientScreenInfo, iWidth)),
+                "SCREENINFO::iWidth", outError) < 0 ||
+        RcCheck(engine.RegisterObjectProperty("SCREENINFO", "int iHeight", asOFFSET(ClientScreenInfo, iHeight)),
+                "SCREENINFO::iHeight", outError) < 0 ||
+        RcCheck(engine.RegisterObjectProperty("SCREENINFO", "int iFlags", asOFFSET(ClientScreenInfo, iFlags)),
+                "SCREENINFO::iFlags", outError) < 0 ||
+        RcCheck(engine.RegisterObjectProperty("SCREENINFO", "int iCharHeight", asOFFSET(ClientScreenInfo, iCharHeight)),
+                "SCREENINFO::iCharHeight", outError) < 0) {
+        return asERROR;
+    }
 
     rc = RcCheck(engine.RegisterObjectType("wrect_t", sizeof(ClientRect),
                                            asOBJ_VALUE | asOBJ_POD | asOBJ_APP_CLASS | asOBJ_APP_CLASS_ALLINTS),
@@ -1330,14 +1483,16 @@ int RegisterClientBindings(asIScriptEngine& engine, ClientScriptRuntime& rt, std
                "SPR_DrawAdditive(rect)") ||
         !regFn("void SPR_EnableScissor(int, int, int, int)", asFUNCTION(ClSprEnableScissor), "SPR_EnableScissor") ||
         !regFn("void SPR_DisableScissor()", asFUNCTION(ClSprDisableScissor), "SPR_DisableScissor") ||
-        !regFn("int gHUD_GetSpriteIndex(const string &in)", asFUNCTION(ClHudGetSpriteIndex), "gHUD_GetSpriteIndex") ||
-        !regFn("int gHUD_GetSprite(int)", asFUNCTION(ClHudGetSprite), "gHUD_GetSprite") ||
-        !regFn("bool gHUD_GetSpriteRect(int, wrect_t &out)", asFUNCTION(ClHudGetSpriteRect), "gHUD_GetSpriteRect") ||
-        !regFn("int gHUD_DrawHudNumber(int, int, int, int, int, int, int)", asFUNCTION(ClHudDrawHudNumber),
-               "gHUD_DrawHudNumber") ||
+        !regFn("int get_ScreenWidth() property", asFUNCTION(ClGetWidth), "get_ScreenWidth") ||
+        !regFn("int get_ScreenHeight() property", asFUNCTION(ClGetHeight), "get_ScreenHeight") ||
+        !regFn("void UnpackRGB(int &out, int &out, int &out, uint)", asFUNCTION(ClUnpackRGB), "UnpackRGB") ||
+        !regFn("void ScaleColors(int, int, int, int, int &out, int &out, int &out)", asFUNCTION(ClScaleColors),
+               "ScaleColors") ||
         !regFn("void FillRGBA(int, int, int, int, int, int, int, int)", asFUNCTION(HudFillRGBA), "FillRGBA") ||
         !regFn("void DrawString(int, int, const string &in, int, int, int)", asFUNCTION(HudDrawString), "DrawString") ||
+        !regFn("void ConsolePrint(const string &in)", asFUNCTION(ClConsolePrint), "ConsolePrint") ||
         !regFn("void CenterPrint(const string &in)", asFUNCTION(ClCenterPrint), "CenterPrint") ||
+        !regFn("void PlaySound(const string &in, float vol = 1.0f)", asFUNCTION(ClPlaySound), "PlaySound") ||
         !regFn("void ClientCmd(const string &in)", asFUNCTION(ClClientCmd), "ClientCmd") ||
         !regFn("void ServerCmd(const string &in)", asFUNCTION(ClServerCmd), "ServerCmd") ||
         !regFn("float RandomFloat(float, float)", asFUNCTION(ClRandomFloat), "RandomFloat") ||
@@ -1352,103 +1507,207 @@ int RegisterClientBindings(asIScriptEngine& engine, ClientScriptRuntime& rt, std
         return rc;
     }
 
-    {
-        ScopedNs ns(engine, "pEfxAPI");
-        if (!regFn("void R_MuzzleFlash(const Vector &in, int)", asFUNCTION(EfxMuzzleFlash), "R_MuzzleFlash") ||
-            !regFn("void R_BulletImpactParticles(const Vector &in)", asFUNCTION(EfxBulletImpactParticles),
-                   "R_BulletImpactParticles") ||
-            !regFn("void R_SparkEffect(const Vector &in, int, int, int)", asFUNCTION(EfxSparkEffect),
-                   "R_SparkEffect") ||
-            !regFn("void R_SparkShower(const Vector &in)", asFUNCTION(EfxSparkShower), "R_SparkShower") ||
-            !regFn("void R_BloodSprite(const Vector &in, int, int, int, float)", asFUNCTION(EfxBloodSprite),
-                   "R_BloodSprite") ||
-            !regFn("void R_Explosion(const Vector &in, int, float, float, int)", asFUNCTION(EfxExplosion),
-                   "R_Explosion") ||
-            !regFn("void R_ParticleBurst(const Vector &in, int, int, float)", asFUNCTION(EfxParticleBurst),
-                   "R_ParticleBurst") ||
-            !regFn("void R_ParticleLine(const Vector &in, const Vector &in, int, int, int, float)",
-                   asFUNCTION(EfxParticleLine), "R_ParticleLine") ||
-            !regFn("void R_RocketTrail(const Vector &in, const Vector &in, int)", asFUNCTION(EfxRocketTrail),
-                   "R_RocketTrail") ||
-            !regFn("void R_BlobExplosion(const Vector &in)", asFUNCTION(EfxBlobExplosion), "R_BlobExplosion") ||
-            !regFn("void R_LavaSplash(const Vector &in)", asFUNCTION(EfxLavaSplash), "R_LavaSplash") ||
-            !regFn("void R_RicochetSound(const Vector &in)", asFUNCTION(EfxRicochetSound), "R_RicochetSound") ||
-            !regFn("void R_BeamPoints(const Vector &in, const Vector &in, int, float, float, float, float, float, int, "
-                   "float, float, float, float)",
-                   asFUNCTION(EfxBeamPoints), "R_BeamPoints") ||
-            !regFn("void CL_Dlight(int, const Vector &in, float, int, int, int, float, float)",
-                   asFUNCTION(EfxAllocDlight), "CL_Dlight")) {
-            return rc;
-        }
+    auto regObjMethod = [&](const char* typeName, const char* decl, asSFuncPtr fn, const char* label) {
+        rc = RcCheck(engine.RegisterObjectMethod(typeName, decl, fn, asCALL_CDECL_OBJFIRST), label, outError);
+        return rc >= 0;
+    };
+
+    rc = RcCheck(engine.RegisterObjectType("CHud", 0, asOBJ_REF | asOBJ_NOCOUNT), "type CHud", outError);
+    if (rc < 0)
+        return rc;
+    if (!regObjMethod("CHud", "SCREENINFO get_m_scrinfo() const property", asFUNCTION(HudGetScrInfo),
+                      "CHud::m_scrinfo") ||
+        !regObjMethod("CHud", "float get_m_flTime() const property", asFUNCTION(HudGetFlTime), "CHud::m_flTime") ||
+        !regObjMethod("CHud", "float get_m_fOldTime() const property", asFUNCTION(HudGetFOldTime),
+                      "CHud::m_fOldTime") ||
+        !regObjMethod("CHud", "double get_m_flTimeDelta() const property", asFUNCTION(HudGetFlTimeDelta),
+                      "CHud::m_flTimeDelta") ||
+        !regObjMethod("CHud", "Vector get_m_vecOrigin() const property", asFUNCTION(HudGetVecOrigin),
+                      "CHud::m_vecOrigin") ||
+        !regObjMethod("CHud", "Vector get_m_vecAngles() const property", asFUNCTION(HudGetVecAngles),
+                      "CHud::m_vecAngles") ||
+        !regObjMethod("CHud", "int get_m_iKeyBits() const property", asFUNCTION(HudGetKeyBits), "CHud::m_iKeyBits") ||
+        !regObjMethod("CHud", "int get_m_iHideHUDDisplay() const property", asFUNCTION(HudGetHideHudDisplay),
+                      "CHud::m_iHideHUDDisplay") ||
+        !regObjMethod("CHud", "int get_m_iFOV() const property", asFUNCTION(HudGetFov), "CHud::m_iFOV") ||
+        !regObjMethod("CHud", "int get_m_Teamplay() const property", asFUNCTION(HudGetTeamplay), "CHud::m_Teamplay") ||
+        !regObjMethod("CHud", "int get_m_iRes() const property", asFUNCTION(HudGetRes), "CHud::m_iRes") ||
+        !regObjMethod("CHud", "int get_m_iFontHeight() const property", asFUNCTION(HudGetFontHeight),
+                      "CHud::m_iFontHeight") ||
+        !regObjMethod("CHud", "int get_m_iWeaponBits() const property", asFUNCTION(HudGetWeaponBits),
+                      "CHud::m_iWeaponBits") ||
+        !regObjMethod("CHud", "int get_m_fPlayerDead() const property", asFUNCTION(HudGetPlayerDead),
+                      "CHud::m_fPlayerDead") ||
+        !regObjMethod("CHud", "int get_m_iIntermission() const property", asFUNCTION(HudGetIntermission),
+                      "CHud::m_iIntermission") ||
+        !regObjMethod("CHud", "int get_m_HUD_number_0() const property", asFUNCTION(HudGetNumber0),
+                      "CHud::m_HUD_number_0") ||
+        !regObjMethod("CHud", "int GetSpriteIndex(const string &in) const", asFUNCTION(HudGetSpriteIndex),
+                      "CHud::GetSpriteIndex") ||
+        !regObjMethod("CHud", "int GetSprite(int) const", asFUNCTION(HudGetSprite), "CHud::GetSprite") ||
+        !regObjMethod("CHud", "wrect_t GetSpriteRect(int) const", asFUNCTION(HudGetSpriteRect),
+                      "CHud::GetSpriteRect") ||
+        !regObjMethod("CHud", "int DrawHudNumber(int, int, int, int, int, int, int)", asFUNCTION(HudDrawHudNumber),
+                      "CHud::DrawHudNumber") ||
+        !regObjMethod("CHud", "int DrawHudString(int, int, int, const string &in, int, int, int)",
+                      asFUNCTION(HudDrawHudString), "CHud::DrawHudString") ||
+        !regObjMethod("CHud", "int DrawHudStringReverse(int, int, int, const string &in, int, int, int)",
+                      asFUNCTION(HudDrawHudStringReverse), "CHud::DrawHudStringReverse") ||
+        !regObjMethod("CHud", "int DrawHudNumberString(int, int, int, int, int, int, int)",
+                      asFUNCTION(HudDrawHudNumberString), "CHud::DrawHudNumberString") ||
+        !regObjMethod("CHud", "int GetNumWidth(int, int) const", asFUNCTION(HudGetNumWidth), "CHud::GetNumWidth") ||
+        !regObjMethod("CHud", "float GetSensitivity() const", asFUNCTION(HudGetSensitivity), "CHud::GetSensitivity")) {
+        return rc;
+    }
+    rc = RcCheck(engine.RegisterGlobalProperty("CHud gHUD", &rt), "global gHUD", outError);
+    if (rc < 0)
+        return rc;
+
+    rc = RcCheck(engine.RegisterObjectType("efx_api_t", 0, asOBJ_REF | asOBJ_NOCOUNT), "type efx_api_t", outError);
+    if (rc < 0)
+        return rc;
+    if (!regObjMethod("efx_api_t", "void R_MuzzleFlash(const Vector &in, int)", asFUNCTION(EfxObjMuzzleFlash),
+                      "efx_api_t::R_MuzzleFlash") ||
+        !regObjMethod("efx_api_t", "void R_BulletImpactParticles(const Vector &in)",
+                      asFUNCTION(EfxObjBulletImpactParticles), "efx_api_t::R_BulletImpactParticles") ||
+        !regObjMethod("efx_api_t", "void R_SparkEffect(const Vector &in, int, int, int)", asFUNCTION(EfxObjSparkEffect),
+                      "efx_api_t::R_SparkEffect") ||
+        !regObjMethod("efx_api_t", "void R_SparkShower(const Vector &in)", asFUNCTION(EfxObjSparkShower),
+                      "efx_api_t::R_SparkShower") ||
+        !regObjMethod("efx_api_t", "void R_BloodSprite(const Vector &in, int, int, int, float)",
+                      asFUNCTION(EfxObjBloodSprite), "efx_api_t::R_BloodSprite") ||
+        !regObjMethod("efx_api_t", "void R_Explosion(const Vector &in, int, float, float, int)",
+                      asFUNCTION(EfxObjExplosion), "efx_api_t::R_Explosion") ||
+        !regObjMethod("efx_api_t", "void R_ParticleBurst(const Vector &in, int, int, float)",
+                      asFUNCTION(EfxObjParticleBurst), "efx_api_t::R_ParticleBurst") ||
+        !regObjMethod("efx_api_t", "void R_ParticleLine(const Vector &in, const Vector &in, int, int, int, float)",
+                      asFUNCTION(EfxObjParticleLine), "efx_api_t::R_ParticleLine") ||
+        !regObjMethod("efx_api_t", "void R_RocketTrail(const Vector &in, const Vector &in, int)",
+                      asFUNCTION(EfxObjRocketTrail), "efx_api_t::R_RocketTrail") ||
+        !regObjMethod("efx_api_t", "void R_BlobExplosion(const Vector &in)", asFUNCTION(EfxObjBlobExplosion),
+                      "efx_api_t::R_BlobExplosion") ||
+        !regObjMethod("efx_api_t", "void R_LavaSplash(const Vector &in)", asFUNCTION(EfxObjLavaSplash),
+                      "efx_api_t::R_LavaSplash") ||
+        !regObjMethod("efx_api_t", "void R_RicochetSound(const Vector &in)", asFUNCTION(EfxObjRicochetSound),
+                      "efx_api_t::R_RicochetSound") ||
+        !regObjMethod("efx_api_t",
+                      "void R_BeamPoints(const Vector &in, const Vector &in, int, float, float, float, float, float, "
+                      "int, float, float, float, float)",
+                      asFUNCTION(EfxObjBeamPoints), "efx_api_t::R_BeamPoints") ||
+        !regObjMethod("efx_api_t", "void CL_Dlight(int, const Vector &in, float, int, int, int, float, float)",
+                      asFUNCTION(EfxObjAllocDlight), "efx_api_t::CL_Dlight")) {
+        return rc;
     }
 
-    {
-        ScopedNs ns(engine, "pEventAPI");
-        if (!regFn("void EV_PlaySound(int, const Vector &in, int, const string &in, float, float, int, int)",
-                   asFUNCTION(EvPlaySound), "EV_PlaySound") ||
-            !regFn("void EV_StopSound(int, int, const string &in)", asFUNCTION(EvStopSound), "EV_StopSound") ||
-            !regFn("int EV_FindModelIndex(const string &in)", asFUNCTION(EvFindModelIndex), "EV_FindModelIndex") ||
-            !regFn("int EV_IsLocal(int)", asFUNCTION(EvIsLocal), "EV_IsLocal") ||
-            !regFn("int EV_LocalPlayerDucking()", asFUNCTION(EvLocalPlayerDucking), "EV_LocalPlayerDucking") ||
-            !regFn("Vector EV_LocalPlayerViewheight()", asFUNCTION(EvLocalPlayerViewheight),
-                   "EV_LocalPlayerViewheight") ||
-            !regFn("void EV_WeaponAnimation(int, int)", asFUNCTION(EvWeaponAnimation), "EV_WeaponAnimation") ||
-            !regFn("void EV_SetUpPlayerPrediction(int, int)", asFUNCTION(EvSetUpPlayerPrediction),
-                   "EV_SetUpPlayerPrediction") ||
-            !regFn("void EV_PushPMStates()", asFUNCTION(EvPushPMStates), "EV_PushPMStates") ||
-            !regFn("void EV_PopPMStates()", asFUNCTION(EvPopPMStates), "EV_PopPMStates") ||
-            !regFn("void EV_SetSolidPlayers(int)", asFUNCTION(EvSetSolidPlayers), "EV_SetSolidPlayers") ||
-            !regFn("void EV_SetTraceHull(int)", asFUNCTION(EvSetTraceHull), "EV_SetTraceHull") ||
-            !regFn("void EV_PlayerTrace(const Vector &in, const Vector &in, int, int, pmtrace_t &out)",
-                   asFUNCTION(EvPlayerTrace), "EV_PlayerTrace")) {
-            return rc;
-        }
+    rc = RcCheck(engine.RegisterObjectType("event_api_t", 0, asOBJ_REF | asOBJ_NOCOUNT), "type event_api_t", outError);
+    if (rc < 0)
+        return rc;
+    if (!regObjMethod("event_api_t",
+                      "void EV_PlaySound(int, const Vector &in, int, const string &in, float, float, int, int)",
+                      asFUNCTION(EvObjPlaySound), "event_api_t::EV_PlaySound") ||
+        !regObjMethod("event_api_t", "void EV_StopSound(int, int, const string &in)", asFUNCTION(EvObjStopSound),
+                      "event_api_t::EV_StopSound") ||
+        !regObjMethod("event_api_t", "int EV_FindModelIndex(const string &in) const", asFUNCTION(EvObjFindModelIndex),
+                      "event_api_t::EV_FindModelIndex") ||
+        !regObjMethod("event_api_t", "int EV_IsLocal(int) const", asFUNCTION(EvObjIsLocal),
+                      "event_api_t::EV_IsLocal") ||
+        !regObjMethod("event_api_t", "int EV_LocalPlayerDucking() const", asFUNCTION(EvObjLocalPlayerDucking),
+                      "event_api_t::EV_LocalPlayerDucking") ||
+        !regObjMethod("event_api_t", "Vector EV_LocalPlayerViewheight() const", asFUNCTION(EvObjLocalPlayerViewheight),
+                      "event_api_t::EV_LocalPlayerViewheight") ||
+        !regObjMethod("event_api_t", "void EV_WeaponAnimation(int, int)", asFUNCTION(EvObjWeaponAnimation),
+                      "event_api_t::EV_WeaponAnimation") ||
+        !regObjMethod("event_api_t", "void EV_SetUpPlayerPrediction(int, int)", asFUNCTION(EvObjSetUpPlayerPrediction),
+                      "event_api_t::EV_SetUpPlayerPrediction") ||
+        !regObjMethod("event_api_t", "void EV_PushPMStates()", asFUNCTION(EvObjPushPMStates),
+                      "event_api_t::EV_PushPMStates") ||
+        !regObjMethod("event_api_t", "void EV_PopPMStates()", asFUNCTION(EvObjPopPMStates),
+                      "event_api_t::EV_PopPMStates") ||
+        !regObjMethod("event_api_t", "void EV_SetSolidPlayers(int)", asFUNCTION(EvObjSetSolidPlayers),
+                      "event_api_t::EV_SetSolidPlayers") ||
+        !regObjMethod("event_api_t", "void EV_SetTraceHull(int)", asFUNCTION(EvObjSetTraceHull),
+                      "event_api_t::EV_SetTraceHull") ||
+        !regObjMethod("event_api_t",
+                      "void EV_PlayerTrace(const Vector &in, const Vector &in, int, int, pmtrace_t &out)",
+                      asFUNCTION(EvObjPlayerTrace), "event_api_t::EV_PlayerTrace")) {
+        return rc;
     }
 
-    {
-        ScopedNs ns(engine, "pTriAPI");
-        if (!regFn("void RenderMode(int)", asFUNCTION(TriRenderMode), "RenderMode") ||
-            !regFn("void Begin(int)", asFUNCTION(TriBegin), "Begin") ||
-            !regFn("void End()", asFUNCTION(TriEnd), "End") ||
-            !regFn("void Color4f(float, float, float, float)", asFUNCTION(TriColor4f), "Color4f") ||
-            !regFn("void Color4ub(int, int, int, int)", asFUNCTION(TriColor4ub), "Color4ub") ||
-            !regFn("void TexCoord2f(float, float)", asFUNCTION(TriTexCoord2f), "TexCoord2f") ||
-            !regFn("void Vertex3f(float, float, float)", asFUNCTION(TriVertex3f), "Vertex3f") ||
-            !regFn("void Brightness(float)", asFUNCTION(TriBrightness), "Brightness") ||
-            !regFn("void CullFace(int)", asFUNCTION(TriCullFace), "CullFace") ||
-            !regFn("int WorldToScreen(const Vector &in, Vector &out)", asFUNCTION(TriWorldToScreen), "WorldToScreen") ||
-            !regFn("void Fog(const Vector &in, float, float, int)", asFUNCTION(TriFog), "Fog")) {
-            return rc;
-        }
+    rc = RcCheck(engine.RegisterObjectType("triangleapi_t", 0, asOBJ_REF | asOBJ_NOCOUNT), "type triangleapi_t",
+                 outError);
+    if (rc < 0)
+        return rc;
+    if (!regObjMethod("triangleapi_t", "void RenderMode(int)", asFUNCTION(TriObjRenderMode),
+                      "triangleapi_t::RenderMode") ||
+        !regObjMethod("triangleapi_t", "void Begin(int)", asFUNCTION(TriObjBegin), "triangleapi_t::Begin") ||
+        !regObjMethod("triangleapi_t", "void End()", asFUNCTION(TriObjEnd), "triangleapi_t::End") ||
+        !regObjMethod("triangleapi_t", "void Color4f(float, float, float, float)", asFUNCTION(TriObjColor4f),
+                      "triangleapi_t::Color4f") ||
+        !regObjMethod("triangleapi_t", "void Color4ub(int, int, int, int)", asFUNCTION(TriObjColor4ub),
+                      "triangleapi_t::Color4ub") ||
+        !regObjMethod("triangleapi_t", "void TexCoord2f(float, float)", asFUNCTION(TriObjTexCoord2f),
+                      "triangleapi_t::TexCoord2f") ||
+        !regObjMethod("triangleapi_t", "void Vertex3f(float, float, float)", asFUNCTION(TriObjVertex3f),
+                      "triangleapi_t::Vertex3f") ||
+        !regObjMethod("triangleapi_t", "void Brightness(float)", asFUNCTION(TriObjBrightness),
+                      "triangleapi_t::Brightness") ||
+        !regObjMethod("triangleapi_t", "void CullFace(int)", asFUNCTION(TriObjCullFace), "triangleapi_t::CullFace") ||
+        !regObjMethod("triangleapi_t", "int WorldToScreen(const Vector &in, Vector &out)",
+                      asFUNCTION(TriObjWorldToScreen), "triangleapi_t::WorldToScreen") ||
+        !regObjMethod("triangleapi_t", "void Fog(const Vector &in, float, float, int)", asFUNCTION(TriObjFog),
+                      "triangleapi_t::Fog")) {
+        return rc;
     }
+
+    rc = RcCheck(engine.RegisterObjectType("cl_enginefunc_t", 0, asOBJ_REF | asOBJ_NOCOUNT), "type cl_enginefunc_t",
+                 outError);
+    if (rc < 0)
+        return rc;
+    if (!regObjMethod("cl_enginefunc_t", "efx_api_t@ get_pEfxAPI() const property", asFUNCTION(EngGetSubApi),
+                      "cl_enginefunc_t::pEfxAPI") ||
+        !regObjMethod("cl_enginefunc_t", "event_api_t@ get_pEventAPI() const property", asFUNCTION(EngGetSubApi),
+                      "cl_enginefunc_t::pEventAPI") ||
+        !regObjMethod("cl_enginefunc_t", "triangleapi_t@ get_pTriAPI() const property", asFUNCTION(EngGetSubApi),
+                      "cl_enginefunc_t::pTriAPI") ||
+        !regObjMethod("cl_enginefunc_t", "float GetClientTime() const", asFUNCTION(EngGetClientTime),
+                      "cl_enginefunc_t::GetClientTime") ||
+        !regObjMethod("cl_enginefunc_t", "float pfnRandomFloat(float, float)", asFUNCTION(EngRandomFloat),
+                      "cl_enginefunc_t::pfnRandomFloat") ||
+        !regObjMethod("cl_enginefunc_t", "int pfnRandomLong(int, int)", asFUNCTION(EngRandomLong),
+                      "cl_enginefunc_t::pfnRandomLong") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnClientCmd(const string &in)", asFUNCTION(EngClientCmd),
+                      "cl_enginefunc_t::pfnClientCmd") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnServerCmd(const string &in)", asFUNCTION(EngServerCmd),
+                      "cl_enginefunc_t::pfnServerCmd") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnConsolePrint(const string &in)", asFUNCTION(EngConsolePrint),
+                      "cl_enginefunc_t::pfnConsolePrint") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnCenterPrint(const string &in)", asFUNCTION(EngCenterPrint),
+                      "cl_enginefunc_t::pfnCenterPrint") ||
+        !regObjMethod("cl_enginefunc_t", "float pfnGetCvarFloat(const string &in) const", asFUNCTION(EngGetCvarFloat),
+                      "cl_enginefunc_t::pfnGetCvarFloat") ||
+        !regObjMethod("cl_enginefunc_t", "string pfnGetCvarString(const string &in) const",
+                      asFUNCTION(EngGetCvarString), "cl_enginefunc_t::pfnGetCvarString") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnPlaySoundByName(const string &in, float)",
+                      asFUNCTION(EngPlaySoundByName), "cl_enginefunc_t::pfnPlaySoundByName") ||
+        !regObjMethod("cl_enginefunc_t", "string pfnGetLevelName() const", asFUNCTION(EngGetLevelName),
+                      "cl_enginefunc_t::pfnGetLevelName") ||
+        !regObjMethod("cl_enginefunc_t", "int pfnGetScreenInfo(SCREENINFO &out) const", asFUNCTION(EngGetScreenInfo),
+                      "cl_enginefunc_t::pfnGetScreenInfo") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnDrawString(int, int, const string &in, int, int, int)",
+                      asFUNCTION(EngDrawString), "cl_enginefunc_t::pfnDrawString") ||
+        !regObjMethod("cl_enginefunc_t", "void pfnFillRGBA(int, int, int, int, int, int, int, int)",
+                      asFUNCTION(EngFillRGBA), "cl_enginefunc_t::pfnFillRGBA")) {
+        return rc;
+    }
+    rc = RcCheck(engine.RegisterGlobalProperty("cl_enginefunc_t gEngfuncs", &rt), "global gEngfuncs", outError);
+    if (rc < 0)
+        return rc;
 
     {
         ScopedNs ns(engine, "Log");
         if (!regFn("void Info(const string &in)", asFUNCTION(ClLogInfo), "Log::Info") ||
             !regFn("void Warning(const string &in)", asFUNCTION(ClLogWarn), "Log::Warning") ||
             !regFn("void Error(const string &in)", asFUNCTION(ClLogErr), "Log::Error")) {
-            return rc;
-        }
-    }
-    {
-        ScopedNs ns(engine, "Client");
-        if (!regFn("string GetMapName()", asFUNCTION(ClGetMapName), "Client::GetMapName") ||
-            !regFn("float GetTime()", asFUNCTION(ClGetTime), "Client::GetTime") ||
-            !regFn("int GetScreenWidth()", asFUNCTION(ClGetWidth), "Client::GetScreenWidth") ||
-            !regFn("int GetScreenHeight()", asFUNCTION(ClGetHeight), "Client::GetScreenHeight") ||
-            !regFn("float GetCvarFloat(const string &in)", asFUNCTION(ClGetCvarFloat), "Client::GetCvarFloat") ||
-            !regFn("string GetCvarString(const string &in)", asFUNCTION(ClGetCvarString), "Client::GetCvarString") ||
-            !regFn("void ConsolePrint(const string &in)", asFUNCTION(ClConsolePrint), "Client::ConsolePrint") ||
-            !regFn("void PlaySound(const string &in, float vol = 1.0f)", asFUNCTION(ClPlaySound),
-                   "Client::PlaySound")) {
-            return rc;
-        }
-    }
-    {
-        ScopedNs ns(engine, "Hud");
-        if (!regFn("void DrawString(int, int, const string &in, int, int, int)", asFUNCTION(HudDrawString),
-                   "Hud::DrawString") ||
-            !regFn("void FillRGBA(int, int, int, int, int, int, int, int)", asFUNCTION(HudFillRGBA), "Hud::FillRGBA")) {
             return rc;
         }
     }
@@ -1568,7 +1827,8 @@ void ReleaseHudEntry(ReplacedHudEntry& e) noexcept {
     }
 }
 
-} // namespace
+} // namespace runtime_detail
+using namespace runtime_detail;
 
 bool ClientScriptRuntime::ParseHudElementId(const std::string& name, HudElementId& outId) noexcept {
 #define HL_HUD_ELEM(enumName, memberName)                                                                              \
@@ -1768,7 +2028,7 @@ void ClientScriptRuntime::OnMapChanged(const std::string& mapName, bool forceRel
 bool ClientScriptRuntime::NotifyTriBegin() noexcept {
     if (m_triInBegin > m_triFloor) {
         if (m_host != nullptr) {
-            m_host->LogWarning("[cl_as] Ignored nested pTriAPI::Begin()");
+            m_host->LogWarning("[cl_as] Ignored nested gEngfuncs.pTriAPI.Begin()");
         }
         return false;
     }
@@ -1779,7 +2039,7 @@ bool ClientScriptRuntime::NotifyTriBegin() noexcept {
 bool ClientScriptRuntime::NotifyTriEnd() noexcept {
     if (m_triInBegin <= m_triFloor) {
         if (m_host != nullptr) {
-            m_host->LogWarning("[cl_as] Ignored unbalanced pTriAPI::End()");
+            m_host->LogWarning("[cl_as] Ignored unbalanced gEngfuncs.pTriAPI.End()");
         }
         return false;
     }
@@ -1790,7 +2050,7 @@ bool ClientScriptRuntime::NotifyTriEnd() noexcept {
 bool ClientScriptRuntime::NotifyPopPmStates() noexcept {
     if (m_pmStatesDepth <= m_pmFloor) {
         if (m_host != nullptr) {
-            m_host->LogWarning("[cl_as] Ignored unbalanced pEventAPI::EV_PopPMStates()");
+            m_host->LogWarning("[cl_as] Ignored unbalanced gEngfuncs.pEventAPI.EV_PopPMStates()");
         }
         return false;
     }

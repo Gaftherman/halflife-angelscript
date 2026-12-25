@@ -1,6 +1,6 @@
 # angelscript-jit (angelsea) Compatibility and Performance Issues
 
-This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`).
+This document tracks every compile-time, runtime, sanitizer, and performance issue observed while integrating [`angelscript-tools/angelscript-jit`](https://github.com/angelscript-tools/angelscript-jit) (`angelsea` v0.3.3, pin `680351afa50b01563a85c7d5686e13ec1bc88861`) with Half-Life 1 AngelScript (`anjo76/angelscript` 2.39.0 at `4857f0b48a3122967478417c1270ecef1f4fe590`). Note: after Stage 13 publishes and freezes `archive/hl1-aot-legacy`, Stage 14 plans to replace offline x86 AOT with a clean-room in-process x86-32 AsmJit JIT backend (see [JIT_BACKEND_EVAL.md](JIT_BACKEND_EVAL.md)).
 
 All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (branched from `fix/hl1-stage4-compat` at `2da41ad`, never pushed upstream) and are exported to [angelscript-jit-hl1.patch](../cmake/patches/angelscript-jit-hl1.patch) (LF line endings, SHA-256 `a9aab735f26a5e4db9de3ae284acf37770e12ece1e09966d30737c2114fc58f6`). `cmake/Stage4Jit.cmake` applies the patch to a staged build-tree copy so `external/angelscript-jit` remains untouched.
 
@@ -108,8 +108,8 @@ All upstream fixes live strictly on the local branch `fix/hl1-stage6-jit-opt` (b
 
 ### PERF-001 (Resolved in `JIT-003`): Mode 1 (`hack_ignore_suspend = false`) Overhead on Tight Loops
 
-- **Resolution:** `JIT-003` (`8505a4b`) replaced full VM exits on every `asBC_SUSPEND` with periodic backward-branch polling (`asea_poll_suspend` every 256 iterations), bringing Mode 1 (`SafeFast`) to **15×–56×** faster than interpreter Mode 0 across Win32 AOT, Linux x86 AOT, and Linux x64 MIR JIT while preserving `ExecutionStatus::Timeout` preemption. See [BENCHMARKS.md](BENCHMARKS.md).
-- **Historical baseline (pre-`JIT-003` Stage 4):** Mode 1 previously bounced back into the AngelScript VM on every `asBC_SUSPEND`, making compute loops slower than the interpreter (`972–1006 us` vs `539–567 us` Win32 AOT; `1086–1103 us` vs `592–595 us` Linux x86 AOT; `825–838 us` vs `338–348 us` Linux x64 MIR JIT).
+- **Resolution:** `JIT-003` (`8505a4b`) replaced full VM exits on every `asBC_SUSPEND` with periodic backward-branch polling (`asea_poll_suspend` every 256 iterations), bringing Mode 1 (`SafeFast`) to **15×-56×** faster than interpreter Mode 0 across Win32 AOT, Linux x86 AOT, and Linux x64 MIR JIT while preserving `ExecutionStatus::Timeout` preemption. See [BENCHMARKS.md](BENCHMARKS.md).
+- **Historical baseline (pre-`JIT-003` Stage 4):** Mode 1 previously bounced back into the AngelScript VM on every `asBC_SUSPEND`, making compute loops slower than the interpreter (`972-1006 us` vs `539-567 us` Win32 AOT; `1086-1103 us` vs `592-595 us` Linux x86 AOT; `825-838 us` vs `338-348 us` Linux x64 MIR JIT).
 - **Safety trade-off:** Mode 1 (`SafeFast`, default) stays safe against runaway loops (`TIMEOUT`), while Mode 2 (`MaxPerf`, opt-in) disables line-cue preemption inside pure script loops for trusted code only.
 - **Remaining caveats:** `JIT-006` (`2a846c8`) adds non-leaf entry call polling and weighted `budgetSteps` accounting (`256` backedge / `64` call-entry), verified by `stage6b_hgrunt_tests`. Leaf functions without loops still incur no polling overhead.
 

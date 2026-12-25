@@ -1,16 +1,30 @@
-# JIT and AOT Backend Evaluation (Stage 12)
+# JIT and AOT Backend Evaluation (Updated Stage 13)
 
-## Summary Recommendation
+## Updated Decision: Retire Offline AOT in Favor of In-Process x86-32 AsmJit JIT
 
-Retain the shipped dual-backend architecture for Half-Life 1 AngelScript:
-- **x86 (Win32 and Linux i386):** Ahead-of-time C transpilation (`bytecode2c`) compiled with MSVC `v143` (`/O2 /Oi /Ot /GL /LD /MT /LTCG`) or GCC 13 (`-m32 -O3 -msse2 -mfpmath=sse -flto -shared -fPIC`).
+Stages 4 through 12 shipped a dual-backend architecture:
+- **x86 (Win32 and Linux i386):** Offline C transpilation (`bytecode2c`) compiled with MSVC `v143` or GCC 13 `-m32` into `.aot.dll` / `.aot.so`.
 - **x64 (Linux sanitizer and dev host):** In-process `angelsea` MIR JIT (`mir-jit-x64`).
 
-Replacing either backend with Cranelift or LLVM ORC JIT is not justified for GoldSrc modding due to toolchain footprint, `/MT` CRT constraints, SteamRT compatibility, compile latency, and the already achieved near-C++ steady-state performance on x86 AOT.
+Why offline AOT existed on x86: `external/angelscript-jit` (`angelsea`) delegates runtime machine code generation to `vendor/mir` (`asea-1` commit `e317b0455fa22dcf4b75b4cb5dc960465041fa34`). MIR targets 64-bit architectures only (`x86_64`, `aarch64`, `ppc64`, `s390x`, `riscv64`) and has no 32-bit x86 backend, so `angelsea` sets `ASEA_NO_MIR=ON` when `sizeof(void*) == 4` and leaves `register_function()` empty without a precompiled `.aot.dll` / `.aot.so`.
 
-## Measured Baselines
+Why offline AOT is being retired: forcing modders to run an offline C compiler step (`hl_as_aot_compiler` / `build_mod_aot.py` / `--build-aot`) whenever a `.as` script changes does not match modern JIT scripting expectations. After Stage 13 is published on `exp/angelscript-hl1`, that commit will be frozen on `archive/hl1-aot-legacy` (unmaintained reference), and Stage 14 will implement a **clean-room, in-process x86-32 native JIT** backed by `asmjit/asmjit` (Zlib license) and remove all AOT code from the active branch.
 
-All measurements below come from verified independent pass logs in this repository:
+## Reference Analysis: `angelscript_jit_x86` and `sven_jit`
+
+We reviewed both [DrAbcOfficial/angelscript_jit_x86](https://github.com/DrAbcOfficial/angelscript_jit_x86) and [DrAbcOfficial/sven_jit](https://github.com/DrAbcOfficial/sven_jit):
+
+1. **License boundary (blocker against code reuse):** Both repositories are licensed under **GNU GPL-3.0**, which is incompatible with the Valve Half-Life 1 SDK license in `README.md`. No code may be copied from or linked to either repository. Our Stage 14 implementation will be written clean-room on top of official `asmjit/asmjit` (**Zlib** license, static `/MT` and `-m32` compatible).
+2. **Validated empirical architecture:** `sven_jit` demonstrates that static `AsmJit` works reliably inside 32-bit GoldSrc dedicated servers on both Windows and Linux with runtime CPU feature detection (SSE2 baseline, optional AVX2 without silent fallback).
+3. **Key improvements for our Stage 14 clean-room engine:**
+   - Target **AngelScript 2.39.0** directly via `asIJITCompilerV2` (avoiding `angelscript_jit_x86`'s pinned 2.36.1 private offsets).
+   - No binary signature scans or inline hooks (`sven_jit`'s `line_callback_patch.cpp`), because we own `ScriptContextPool` and already support cooperative backedge and non-leaf entry polling.
+   - Standard x86 JIT optimizations implemented clean-room: hot-local caching in GPR/XMM registers (flushed only across C++ boundaries), `CMP + Jcc` fusion, `valueRegister` forwarding, SSE2 scalar/packed float emission, direct C++ system calls (`__cdecl`/`__thiscall`/`__stdcall`), and safe C helper fallbacks for rare opcodes.
+   - HL1-specific machine-code intrinsics: `Vector` scalar replacement in XMM registers, inline `entvars_t` access (hoisted safety guards in Mode 1 `SafeFast`, unchecked in Mode 2 `MaxPerf`), inline `array<T>::opIndex`, inline POD constructors, and direct C++ to JIT fast dispatch bypassing `Prepare`/`Execute` overhead.
+
+## Historical Baselines (Stages 10 to 12, Pre-Retirement AOT and MIR JIT)
+
+Measurements retained from independent pass logs before Stage 14 replaces AOT:
 
 | Workload | Platform / Backend | VM (interp) | Mode 1 (SafeFast) | Mode 2 (MaxPerf) | Speedup vs VM | Reference C++ |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -27,19 +41,18 @@ In live HLDS on `c1a3a` (Stage 10 Pass 1, 4 entity mods with `2,213` AOT functio
 
 ## Backend Comparison
 
-| Criterion | Shipped C AOT (x86) | Shipped MIR JIT (x64) | Cranelift (`cranelift-jit`) | LLVM ORC JIT |
-| --- | --- | --- | --- | --- |
-| Target x86 32-bit support | Mature (MSVC + GCC `-m32`) | x64 only (no 32-bit backend in `asea-1`) | Partial/experimental i686, primary focus x64/AArch64 | Mature, heavy setup |
-| Win32 `/MT` static CRT | Native via `cl /MT` | N/A on x86 | Rust toolchain + staticlib ABI bridge | Large static libs, slow link |
-| x86 `__thiscall` and `sret` | Handled by host C compiler | N/A on x86 | Requires manual ABI shims | Supported, complex IR lowering |
-| Added dependency footprint | Zero runtime deps (compiler used offline) | Small C library (`vendor/mir`) | Rust compiler + Cargo + ~10-20 MB binary | Hundreds of MB headers/libs, +40-100 MB binary |
-| Steady-state throughput | Best (`9.7ns`-`12.3ns`, `1.29x` of C++ virtual) | Fast for dev/sanitizers | Good (typically 1.1x-1.4x slower than LLVM `-O3`) | Equivalent to C AOT `-O3` |
-| Compile latency | Offline (seconds via `package_mod.py --build-aot`) | Milliseconds in-process | Tens of ms in-process | Hundreds of ms to seconds in-process |
-| Sanitizer hygiene | Verified 0 ASan/LSan/UBSan in C + VM path | Verified 0 ASan/LSan/UBSan (`18/18` CTest) | External FFI complicates LSan/MSan | Complex sanitizer runtime alignment |
-| Reproducible SteamRT build | Unchanged (`gcc-5` `scout` untouched) | Separate x64 Docker profile | Requires Rust cross-target packaging | Requires custom LLVM 32-bit build |
+| Criterion | Stage 14: Clean-Room `AsmJit` (x86-32) | Legacy C AOT (retiring) | `libtcc` (TinyCC) | Cranelift | LLVM ORC JIT |
+| --- | --- | --- | --- | --- | --- |
+| Compile model | In-process RAM (ms) | Offline C compiler (rejected) | In-process RAM (ms) | In-process RAM (tens of ms) | In-process RAM (hundreds of ms) |
+| x86 32-bit support | Native (Win32 + Linux `-m32`) | Mature | Yes | Partial/experimental i686 | Mature, heavy setup |
+| License compatibility | **Zlib** (static `/MT` safe) | N/A | LGPL-2.1 (restricts `/MT`) | Apache-2.0 | Apache-2.0 w/ LLVM exc. |
+| Binary footprint | ~300 KB | 0 runtime bytes | ~300 KB | ~10-20 MB + Rust toolchain | +40-100 MB |
+| Steady-state throughput | Target 30x-80x vs VM (SSE2) | 15x-97x vs VM | 8x-20x vs VM (x87, weak RA) | High | Highest (`-O3`) |
+| Win32 `/MT` + SteamRT | Native static lib | Native | Requires patches + DLL | Rust FFI bridge | Heavy static libs |
 
-## Decision and Future Trigger
+## Stage 14 Transition Plan
 
-1. **Keep C AOT for production x86 servers and clients.** Generated `.aot.dll` / `.aot.so` artifacts achieve `15x`-`97x` speedups over the AngelScript VM with `0` compiler warnings, `0` fallbacks, deterministic packaging via `tools/package_mod.py --build-aot`, and zero extra runtime memory overhead in `hlds` or `client`.
-2. **Keep MIR JIT for Linux x64 testing and sanitizer runs.** It compiles scripts instantaneously in-process and runs cleanly under strict ASan, LSan, and UBSan.
-3. **Re-evaluate Cranelift only if** a future stage requires sub-50ms in-process native JIT on 64-bit GoldSrc replacements (such as Xash3D-FWGS x64) where invoking an external C compiler is not practical. Even then, keep `angelsea`'s IR frontend and swap only the codegen target.
+1. Freeze the verified Stage 13 published SHA onto `archive/hl1-aot-legacy` (read-only archive branch).
+2. Add pinned `asmjit/asmjit` (Zlib) under `external/asmjit` (`ASMJIT_STATIC=TRUE`, `ASMJIT_NO_FOREIGN=TRUE`, `ASMJIT_NO_UJIT=TRUE`).
+3. Build clean-room `scripting/jit/` implementing `asIJITCompilerV2` for Win32 x86 and Linux i386 with SSE2 baseline, optional AVX2, HL1 intrinsics, cooperative polling, and fast dispatch.
+4. Delete all AOT artifacts from the active branch (`tools/hl_as_aot_compiler.cpp`, `tools/build_mod_aot.py`, `--build-aot`, `TryLoadAot`/`ExportModuleC`, `scripts/aot/`, and CI AOT steps) once Stage 14 passes the official `test_feature` suite and benchmarks on Win32, Linux x86, and Linux x64 sanitizers.

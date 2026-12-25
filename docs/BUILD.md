@@ -209,7 +209,7 @@ Stage 2 is finished, published, and verified at `a011f0faf0504cd81b0a990296f956b
   - Linux x64 sanitizers: `cmake --preset runtime-linux-x64-sanitizers -B <build-dir>`, `cmake --build <build-dir> --parallel`, `ctest --test-dir <build-dir> --output-on-failure --no-tests=error`.
 - **GitHub Actions CI:** `.github/workflows/hl1-stage2.yml` runs `server-script-win32-release`, `server-script-linux-x86-release`, and `runtime-linux-x64-sanitizers` (`--security-opt seccomp=unconfined`) on pushes and pull requests to `exp/angelscript-hl1`, verifying exports, manifests, patch SHA-256, CTest counts, and binary hashes.
 
-## Stage 3. Code Generation and Pilot Dispatch (Candidate Verified — Pending Publish & CI)
+## Stage 3. Code Generation and Pilot Dispatch (Candidate Verified - Pending Publish & CI)
 
 Stage 3 adds `cmake/Stage3Codegen.cmake`, `codegen/pilot_manifest.json`, `tools/hl_codegen.py`, `tools/requirements-stage3.txt`, and `cmake/stage3-linux.Dockerfile`. Default CMake options remain stock/opt-in: `HL_ENABLE_STAGE3_CODEGEN=OFF`, `HL_ENABLE_STAGE3_TEST_COMMANDS=OFF`, and `HL_BUILD_CODEGEN_TESTS=OFF`.
 
@@ -345,4 +345,10 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
   ```
   Pass repeatable `--aot-extra-server <rel>` or `--aot-extra-client <rel>` paths (confined inside `scripts/` or `scripts/client/`). All generated `*.aot.dll`, `*.aot.so`, and `*.externs` files are bundled under `scripts/aot/` and `scripts/client/aot/` and recorded in `install-manifest.json`. Omit `--build-aot` for deterministic packaging without invoking a compiler.
 - **Additional CTest & CI:** `cmake/AsCodegen.cmake` registers `stage12_showcase_tests` (Win32/Linux x86 `16/16`, Linux x64 strict sanitizers `19/19`). Set `HL_PACKAGE_TEST_BUILD_DIR=<build-dir>` when running `tests/eval/test_template.py` to exercise `--build-aot` end-to-end. `.github/workflows/hl1-stage4.yml` verifies all 11 server AOT modules on Win32 and Linux x86 and uploads `stage12_showcase_tests` from Linux x64 sanitizers.
-- **JIT/AOT evaluation:** See [JIT_BACKEND_EVAL.md](JIT_BACKEND_EVAL.md) for the measured comparison against Cranelift and LLVM ORC JIT.
+- **JIT/AOT evaluation:** See [JIT_BACKEND_EVAL.md](JIT_BACKEND_EVAL.md) for the updated evaluation and Stage 14 clean-room AsmJit x86-32 JIT plan.
+
+## Stage 13. Named C++ Namespaces and 1:1 Client API
+
+- **Hygiene enforcement:** Run `python tools/check_code_hygiene.py --source-root . --require-clang-format`. In addition to comment hygiene and formatting, it now scans `templates/hl1-as-mod/scripts/`, rejects any anonymous C++ `namespace {` block in first-party headers/sources, and rejects legacy client shortcuts (`gHUD_`, `pEfxAPI::`, `pEventAPI::`, `pTriAPI::`, `Client::`, `Hud::`) in `.as` files, `scripting/client/`, and `cl_dll/client_script_bridge.cpp`.
+- **1:1 client scripting API:** Client scripts now use `CHud gHUD` (`gHUD.m_scrinfo`, `gHUD.GetSpriteIndex`, `gHUD.GetSprite`, `gHUD.GetSpriteRect`, `gHUD.DrawHudNumber`, etc.), `SCREENINFO`, `cl_enginefunc_t gEngfuncs` (`gEngfuncs.pEfxAPI.*`, `gEngfuncs.pEventAPI.*`, `gEngfuncs.pTriAPI.*`, `gEngfuncs.GetClientTime()`, `gEngfuncs.pfnGetLevelName()`, `gEngfuncs.pfnGetScreenInfo(...)`), `ScreenWidth`/`ScreenHeight` global properties, `UnpackRGB`, `ScaleColors`, `FillRGBA`, `DrawString`, `ConsolePrint`, `PlaySound`, and `hud.h` constants (`RGB_YELLOWISH`, `RGB_REDISH`, `RGB_GREENISH`, `HIDEHUD_*`, `WEAPON_SUIT`, `FADE_TIME`).
+- **AOT archive preparation:** Offline AOT remains available during Stage 13 for regression parity; after Stage 13 publishes to `exp/angelscript-hl1`, that commit will be frozen on `archive/hl1-aot-legacy` before Stage 14 introduces the in-process x86-32 AsmJit JIT and deletes AOT from the active branch.

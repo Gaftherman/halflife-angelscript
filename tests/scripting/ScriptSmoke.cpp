@@ -18,7 +18,7 @@
 #include <scriptbuilder/scriptbuilder.h>
 #include <scriptstdstring/scriptstdstring.h>
 
-namespace {
+namespace hl::scripting::tests::smoke {
 
 using hl::scripting::ScriptEngine;
 using hl::scripting::ScriptEngineConfig;
@@ -1038,7 +1038,8 @@ int test_handles() {
     return true;
 }
 
-} // namespace
+} // namespace hl::scripting::tests::smoke
+using namespace hl::scripting::tests::smoke;
 
 int main(int argc, char** argv) {
     if (argc < 3 || std::strcmp(argv[1], "--case") != 0) {

@@ -12,7 +12,7 @@
 
 using namespace hl::scripting;
 
-namespace {
+namespace hl::scripting::tests::stage3_dispatch {
 
 struct MockEnt {
     bool live = false;
@@ -390,7 +390,8 @@ bool RunSuite(const std::string& fixtureDir, const std::string& genDir) {
     return Require(remaining == 0, "Stage3 shutdown remaining_refs == 0");
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage3_dispatch
+using namespace hl::scripting::tests::stage3_dispatch;
 
 int main(int argc, char** argv) {
     if (argc < 3) {

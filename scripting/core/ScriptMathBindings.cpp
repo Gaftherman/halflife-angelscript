@@ -8,7 +8,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace math_bindings_detail {
 
 static_assert(std::is_trivially_copyable_v<Vec3Value>, "Vec3Value must be trivially copyable");
 
@@ -132,7 +132,8 @@ void MathAngleVectors(const Vec3Value& angles, Vec3Value& outForward, Vec3Value&
     outUp = {cr * sp * cy + -sr * -sy, cr * sp * sy + -sr * cy, cr * cp};
 }
 
-} // namespace
+} // namespace math_bindings_detail
+using namespace math_bindings_detail;
 
 int RegisterVectorType(asIScriptEngine& engine, std::string& outError) {
     int rc = CheckRc(engine.RegisterObjectType("Vector", sizeof(Vec3Value),

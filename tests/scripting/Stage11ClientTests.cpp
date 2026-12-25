@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace {
+namespace hl::scripting::tests::stage11_client {
 
 using namespace hl::scripting;
 using namespace hl::scripting::client;
@@ -302,10 +302,10 @@ int OnKeyEvent(int down, int keynum, const string &in binding) {
 
 [Command("check_guards")]
 void CmdCheckGuards() {
-    pTriAPI::Begin(TRI_TRIANGLES);
-    pTriAPI::Color4f(1.0f, 0.0f, 0.0f, 1.0f);
-    pTriAPI::Vertex3f(0.0f, 0.0f, 0.0f);
-    pEventAPI::EV_PushPMStates();
+    gEngfuncs.pTriAPI.Begin(TRI_TRIANGLES);
+    gEngfuncs.pTriAPI.Color4f(1.0f, 0.0f, 0.0f, 1.0f);
+    gEngfuncs.pTriAPI.Vertex3f(0.0f, 0.0f, 0.0f);
+    gEngfuncs.pEventAPI.EV_PushPMStates();
     // Intentionally leave both open to test RAII auto-cleanup.
 }
 
@@ -326,9 +326,29 @@ void CmdCheckMath() {
         Log::Error("ANGLEVECTORS_BAD");
     }
     Vector scr;
-    pTriAPI::WorldToScreen(Vector(4.0f, 6.0f, 0.0f), scr);
+    gEngfuncs.pTriAPI.WorldToScreen(Vector(4.0f, 6.0f, 0.0f), scr);
     if (fabs(scr.x - 2.0f) > 0.01f || fabs(scr.y - 3.0f) > 0.01f) {
         Log::Error("W2S_BAD");
+    }
+    if (gHUD.m_scrinfo.iWidth != 1280 || gHUD.m_scrinfo.iHeight != 720 ||
+        ScreenWidth != 1280 || ScreenHeight != 720) {
+        Log::Error("HUD_SCRINFO_BAD");
+    }
+    SCREENINFO si;
+    if (gEngfuncs.pfnGetScreenInfo(si) == 0 || si.iWidth != 1280 || si.iHeight != 720) {
+        Log::Error("ENG_SCRINFO_BAD");
+    }
+    if (fabs(gEngfuncs.GetClientTime() - 10.0f) > 0.01f) {
+        Log::Error("ENG_TIME_BAD");
+    }
+    wrect_t rc = gHUD.GetSpriteRect(gHUD.GetSpriteIndex("cross"));
+    if (rc.right != 24 || rc.bottom != 24) {
+        Log::Error("HUD_SPRRECT_BAD");
+    }
+    int ur = 0, ug = 0, ub = 0;
+    UnpackRGB(ur, ug, ub, RGB_YELLOWISH);
+    if (ur != 255 || ug != 160 || ub != 0) {
+        Log::Error("UNPACK_RGB_BAD");
     }
 }
 )");
@@ -398,12 +418,12 @@ void CmdCheckMath() {
     WriteFile(clDir / "unbalanced.as", R"(
 [Command("check_unbalanced")]
 void CmdUnbalanced() {
-    pTriAPI::End();
-    pEventAPI::EV_PopPMStates();
-    pTriAPI::Begin(TRI_TRIANGLES);
-    pTriAPI::Begin(TRI_LINES);
-    pTriAPI::End();
-    pTriAPI::End();
+    gEngfuncs.pTriAPI.End();
+    gEngfuncs.pEventAPI.EV_PopPMStates();
+    gEngfuncs.pTriAPI.Begin(TRI_TRIANGLES);
+    gEngfuncs.pTriAPI.Begin(TRI_LINES);
+    gEngfuncs.pTriAPI.End();
+    gEngfuncs.pTriAPI.End();
 }
 [HookMessage("OuterMsg")]
 int OnOuterMsg(const string &in name, int size) {
@@ -581,7 +601,39 @@ void TestRejectGameRulesOnClient() {
     std::filesystem::remove_all(gameDir, ec);
 }
 
-} // namespace
+void TestRejectLegacyClientShortcuts() {
+    const std::filesystem::path gameDir = std::filesystem::temp_directory_path() / "hl_stage13_reject_shortcuts";
+    std::error_code ec;
+    std::filesystem::remove_all(gameDir, ec);
+    const std::filesystem::path cliDir = gameDir / "scripts" / "client";
+    std::filesystem::create_directories(cliDir);
+    const std::string badSnippets[] = {
+        std::string("void Bad() { gHUD") + "_DrawHudNumber(0, 0, 0, 1, 255, 255, 255); }\n",
+        std::string("void Bad() { ") + "Client" + "::GetTime(); }\n",
+        std::string("void Bad() { ") + "Hud" + "::FillRGBA(0, 0, 1, 1, 0, 0, 0, 0); }\n",
+        std::string("void Bad() { ") + "pEfxAPI" + "::R_SparkShower(Vector()); }\n",
+        std::string("void Bad() { ") + "pEventAPI" + "::EV_PushPMStates(); }\n",
+        std::string("void Bad() { ") + "pTriAPI" + "::End(); }\n",
+    };
+    for (std::size_t i = 0; i < sizeof(badSnippets) / sizeof(badSnippets[0]); ++i) {
+        const std::string name = "bad_" + std::to_string(i) + ".as";
+        WriteFile(cliDir / name, badSnippets[i]);
+        WriteFile(cliDir / "plugins.json", "{\"plugins\":[\"" + name + "\"]}\n");
+        Stage11MockHost host;
+        host.gameDir = gameDir.string();
+        host.jitMode = 0;
+        ClientScriptRuntime rt;
+        rt.AttachHost(host);
+        std::string err;
+        Require(rt.EnsureInitialized(err), "reject shortcuts init " + std::to_string(i));
+        Require(!host.errors.empty(), "Removed client shortcut must fail to compile: " + badSnippets[i]);
+        Require(rt.Shutdown() == 0, "reject shortcuts shutdown");
+    }
+    std::filesystem::remove_all(gameDir, ec);
+}
+
+} // namespace hl::scripting::tests::stage11_client
+using namespace hl::scripting::tests::stage11_client;
 
 int main(int argc, char** argv) {
     Require(argc >= 2, "usage: stage11_client_tests <mod_client_scripts_dir>");
@@ -589,6 +641,7 @@ int main(int argc, char** argv) {
 
     TestMsgReaderBounds();
     TestRejectGameRulesOnClient();
+    TestRejectLegacyClientShortcuts();
     for (int mode = 0; mode <= 2; ++mode) {
         RunModeTest(modClientDir, mode);
     }

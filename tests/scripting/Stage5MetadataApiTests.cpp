@@ -14,7 +14,7 @@
 
 using namespace hl::scripting;
 
-namespace {
+namespace hl::scripting::tests::stage5_metadata {
 
 bool Require(bool cond, const char* msg) {
     if (!cond) {
@@ -368,7 +368,8 @@ bool TestRuntimeIntegration(const std::string& genDir, int jitMode) {
     return Require(rem == 0, "Stage5 runtime shutdown remaining_refs == 0");
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage5_metadata
+using namespace hl::scripting::tests::stage5_metadata;
 
 int main(int argc, char** argv) {
     if (argc < 2) {

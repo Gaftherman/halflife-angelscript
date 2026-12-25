@@ -60,7 +60,7 @@ static_assert(offsetof(hl::scripting::ScriptSchedule, pName) == offsetof(Schedul
               "ScriptSchedule::pName mismatch");
 #endif
 
-namespace {
+namespace hl::scripting::bridge_detail {
 
 cvar_t g_cvarAsEnable = {const_cast<char*>("hl_as_enable"), const_cast<char*>("0"), FCVAR_SERVER};
 cvar_t g_cvarAsTraceLifecycle = {const_cast<char*>("hl_as_trace_lifecycle"), const_cast<char*>("0"), FCVAR_SERVER};
@@ -2397,7 +2397,8 @@ void Cmd_AsStage3GameplayDamage() {
 }
 #endif
 
-} // namespace
+} // namespace hl::scripting::bridge_detail
+using namespace hl::scripting::bridge_detail;
 
 void HL_Script_GiveFnptrsToDll() {
     g_runtime.AttachHost(g_host);
@@ -2863,7 +2864,7 @@ void HL_Script_OnFreeEntPrivateData(edict_t* pEnt) {
 
 extern DLL_GLOBAL CGameRules* g_pGameRules;
 
-namespace {
+namespace hl::scripting::bridge_detail {
 
 class CScriptedGameRulesProxy final : public CGameRules {
 public:
@@ -3544,7 +3545,7 @@ void RetireGameRulesProxy(CScriptedGameRulesProxy* proxy) noexcept {
     }
 }
 
-} // namespace
+} // namespace hl::scripting::bridge_detail
 
 CGameRules* HL_Script_WrapGameRules(CGameRules* inner) {
     FlushDeferredGameRulesDestroy();

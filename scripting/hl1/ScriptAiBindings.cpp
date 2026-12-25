@@ -16,7 +16,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace ai_bindings_detail {
 
 void ConstructTask(void* mem) {
     new (mem) TaskValue();
@@ -1624,7 +1624,8 @@ bool NativeAmmoCallBaseAddAmmo(const void* h, const void* otherH) {
     return idx >= 0 && oidx >= 0 && rt->GetHost().AmmoCallBaseAddAmmo(idx, oidx);
 }
 
-} // namespace
+} // namespace ai_bindings_detail
+using namespace ai_bindings_detail;
 
 int RegisterAiBindings(asIScriptEngine& engine, std::string& outError) {
     int rc = 0;

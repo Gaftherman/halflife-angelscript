@@ -17,7 +17,7 @@
 #include "scripting/hl1/ScriptScheduleRegistry.h"
 #include "scripting/hl1/ScriptSkillData.h"
 
-namespace {
+namespace hl::scripting::tests::stage6b_hgrunt {
 
 using namespace hl::scripting;
 
@@ -494,7 +494,8 @@ void TestHumanGrunt1to1AndVTable(const std::string& genDir, const std::string& m
     std::filesystem::remove_all(tempDir, ec);
 }
 
-} // namespace
+} // namespace hl::scripting::tests::stage6b_hgrunt
+using namespace hl::scripting::tests::stage6b_hgrunt;
 
 int main(int argc, char** argv) {
     Require(argc >= 3, "usage: stage6b_hgrunt_tests <gen_scripts_dir> <mod_scripts_dir>");

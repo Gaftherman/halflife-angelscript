@@ -1,6 +1,6 @@
 # Installing Half-Life AngelScript (Modern Directory Layout)
 
-This project ships as a clean standalone mod directory with a declarative `mod.json` manifest—no legacy VPKs or packed-module archives are required.
+This project ships as a clean standalone mod directory with a declarative `mod.json` manifest; no legacy VPKs or packed-module archives are required.
 
 ## Prerequisites
 

@@ -12,7 +12,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace entity_registry_detail {
 
 bool ParseDoubleStrict(const std::string& raw, double& outVal) noexcept {
     if (raw.empty()) {
@@ -28,7 +28,8 @@ bool ParseDoubleStrict(const std::string& raw, double& outVal) noexcept {
     return true;
 }
 
-} // namespace
+} // namespace entity_registry_detail
+using namespace entity_registry_detail;
 
 void PendingEntityClasses::Clear() noexcept {
     for (EntityClassEntry& e : entries) {

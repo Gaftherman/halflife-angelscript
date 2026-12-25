@@ -2,7 +2,7 @@
 
 namespace hl::scripting {
 
-namespace {
+namespace entity_factory_detail {
 
 struct SlotDecl {
     EntityVirtualSlot slot;
@@ -14,7 +14,8 @@ constexpr SlotDecl kVirtualSlotDecls[] = {
 #include "scripting/hl1/hl1_virtual_slots.def"
 };
 
-} // namespace
+} // namespace entity_factory_detail
+using namespace entity_factory_detail;
 
 void ReplacedEntityVTable::RetainAll() noexcept {
     for (asIScriptFunction* fn : methods) {
