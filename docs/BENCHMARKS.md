@@ -263,11 +263,11 @@ All numbers below come directly from the Stage 15 pre-commit verification runs (
 
 | Suite | Platform | C++ Inlined / Virtual (ns) | Mode 0 VM (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M1 / M2 vs VM |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `stage8_universal_api_bench` | **Win32 `asmjit-x86`** | `2.36 / 3.22` | `632.38` | **`6.10`** | **`3.75`** | **`103.67x / 168.64x`** (`1.16x` vs C++ virt) |
-| `stage8_universal_api_bench` | **Linux x86 `asmjit-x86`** | `1.28 / 2.94` | `739.50` | **`6.69`** | **`4.26`** | **`110.51x / 173.41x`** (`1.45x` vs C++ virt) |
+| `stage8_universal_api_bench` | **Win32 `asmjit-x86`** | `1.71 / 3.21` | `596.71` | **`5.91`** | **`3.67`** | **`101.05x / 162.59x`** (`1.15x` vs C++ virt) |
+| `stage8_universal_api_bench` | **Linux x86 `asmjit-x86`** | `1.27 / 2.91` | `715.72` | **`5.97`** | **`3.67`** | **`119.92x / 195.11x`** (`1.26x` vs C++ virt) |
 | `stage8_universal_api_bench` | **Linux x64 `asmjit-x64`** (ASan/UBSan) | `3.92 / 17.30` | `3226.23` | **`5.19`** | **`3.89`** | **`621.67x / 830.40x`** |
-| `stage9_jit009_bench` | **Win32 `asmjit-x86`** (5/5 runs) | `1.68-1.71 / 3.14-3.22` | `593.51-611.78` | **`6.02-6.27`** | **`3.68-4.53`** | **`94.66-100.60x / 132.56-166.25x`** (`1.17-1.44x` vs C++ virt) |
-| `stage9_jit009_bench` | **Linux x86 `asmjit-x86`** | `1.27 / 2.97` | `717.49` | **`6.59`** | **`4.16`** | **`108.81x / 172.44x`** (`1.40x` vs C++ virt) |
+| `stage9_jit009_bench` | **Win32 `asmjit-x86`** | `1.75 / 3.14` | `599.49` | **`6.46`** | **`3.80`** | **`92.80x / 157.76x`** (`1.21x` vs C++ virt) |
+| `stage9_jit009_bench` | **Linux x86 `asmjit-x86`** | `1.24 / 2.91` | `717.30` | **`7.17`** | **`3.69`** | **`100.10x / 194.34x`** (`1.27x` vs C++ virt) |
 | `stage9_jit009_bench` | **Linux x64 `asmjit-x64`** (ASan/UBSan) | `4.18 / 36.87` | `3131.41` | **`16.25`** | **`3.93`** | **`192.72x / 797.73x`** |
 | `stage11_client_tests` | **Win32 `asmjit-x86`** | client HUD/event | `10043.6` | **`359.3`** | **`245.1`** | **`27.95x / 40.98x`** |
 | `stage11_client_tests` | **Linux x86 `asmjit-x86`** | client HUD/event | `12692.0` | **`369.36`** | **`267.72`** | **`34.36x / 47.41x`** |
@@ -286,6 +286,6 @@ All numbers below come directly from the Stage 15 pre-commit verification runs (
 
 ### Fast-Call Bridge (`ExecuteVoidNoArgFast` `Think()`) & Tier 2 Telemetry
 
-- `stage9_jit009_bench` `as_think_fast`: **Win32 `21.20-21.96 ns`** (5/5 runs, down from `110.25 ns`), **Linux x86 `20.67 ns`** (down from `123.33 ns`), **Linux x64 ASan `80.03 ns`**.
+- `stage9_jit009_bench` `as_think_fast`: **Win32 `22.30 ns`** (down from `110.25 ns`), **Linux x86 `19.04 ns`** (down from `123.33 ns`), **Linux x64 ASan `80.03 ns`**.
 - `stage9_jit009_bench` JIT counters: Mode 1 `osr_upgrades=1`, `hoisted_guards=1`, `fallback_funcs=0`; Mode 2 `compiled_funcs=599`, `tier2_funcs=14`, `direct_native=507`, `hoisted_guards=3`, `fast_entries=50295`, `fallback_funcs=0`.
 - `stage15_jit_opt_tests` `ev_hoist`: `hoisted_guards=4`, `tier2=3` in both Mode 1 and Mode 2 across all 3 platforms.

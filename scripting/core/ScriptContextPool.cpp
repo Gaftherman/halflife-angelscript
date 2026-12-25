@@ -433,6 +433,10 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                     m_host->MessageAbort();
                 }
                 if (fastRc == 0) {
+                    if (m_activeBudget != nullptr && m_activeBudget->timedOut) {
+                        ++m_stats.timeoutCount;
+                        return ExecutionStatus::Timeout;
+                    }
                     return ExecutionStatus::Ok;
                 }
                 if (fastRc == 1) {

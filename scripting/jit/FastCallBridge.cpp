@@ -78,11 +78,17 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
         return -1;
     }
 
+    asCThreadLocalData* tld = asCThreadManager::GetLocalData();
+    if (tld == nullptr) {
+        return -1;
+    }
+
     ctx->m_stackIndex = 0;
     ctx->m_currentFunction = fn;
     ctx->m_callingSystemFunction = nullptr;
     ctx->m_doSuspend = false;
     ctx->m_doAbort = false;
+    ctx->m_exceptionWillBeCaught = false;
     ctx->m_status = asEXECUTION_ACTIVE;
 
     asSVMRegisters& regs = ctx->m_regs;
@@ -94,31 +100,26 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
     regs.objectType = nullptr;
     regs.doProcessSuspend = allowSuspendPoll ? 1 : 0;
 
-    asCThreadLocalData* tld = asCThreadManager::GetLocalData();
-    if (tld == nullptr) {
-        return -1;
-    }
-
     fast_bridge_detail::g_fastEntryCount.fetch_add(1, std::memory_order_relaxed);
     tld->activeContexts.PushLast(rawCtx);
 
     jitFn(&regs, 1);
+
+    if (ctx->m_status == asEXECUTION_EXCEPTION && ctx->m_exceptionWillBeCaught) {
+        ctx->CleanStack(true);
+    }
+    while (ctx->m_status == asEXECUTION_ACTIVE) {
+        ctx->ExecuteNext();
+        if (ctx->m_status == asEXECUTION_EXCEPTION && ctx->m_exceptionWillBeCaught) {
+            ctx->CleanStack(true);
+        }
+    }
 
     if (ctx->m_status == asEXECUTION_FINISHED) {
         tld->activeContexts.PopLast();
         ctx->m_currentFunction = nullptr;
         ctx->m_status = asEXECUTION_UNINITIALIZED;
         return 0;
-    }
-
-    if (ctx->m_status == asEXECUTION_ACTIVE) {
-        ctx->ExecuteNext();
-        if (ctx->m_status == asEXECUTION_FINISHED) {
-            tld->activeContexts.PopLast();
-            ctx->m_currentFunction = nullptr;
-            ctx->m_status = asEXECUTION_UNINITIALIZED;
-            return 0;
-        }
     }
 
     tld->activeContexts.PopLast();

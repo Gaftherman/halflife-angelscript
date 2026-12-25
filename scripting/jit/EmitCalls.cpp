@@ -294,9 +294,7 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
     struct LoadedArg {
         ArgKind kind;
         asmjit::x86::Gp gp;
-        asmjit::x86::Gp gpHi;
         asmjit::x86::Vec vec;
-        bool isPair32 = false;
     };
     std::vector<LoadedArg> loaded(paramCount);
     for (asUINT i = 0; i < paramCount; ++i) {
@@ -315,11 +313,7 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
                 la.gp = m_cc.new_gp64("dc_a64");
                 m_cc.mov(la.gp, SpSlot(off, 8));
             } else {
-                la.gp = m_cc.new_gp32("dc_a64lo");
-                la.gpHi = m_cc.new_gp32("dc_a64hi");
-                m_cc.mov(la.gp, SpSlot(off, 4));
-                m_cc.mov(la.gpHi, SpSlot(off + 4, 4));
-                la.isPair32 = true;
+                return false;
             }
             break;
         case ArgKind::F32:
@@ -355,9 +349,6 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
         const LoadedArg& la = loaded[i];
         if (la.kind == ArgKind::F32 || la.kind == ArgKind::F64) {
             call->set_arg(argIdx++, la.vec);
-        } else if (la.isPair32) {
-            // Pair splitting unsupported directly in single InvokeNode slot; bail out earlier for 64-bit int on x86.
-            return false;
         } else {
             call->set_arg(argIdx++, la.gp);
         }
@@ -456,6 +447,9 @@ bool JitEmitter::TryEmitDirectNativeCall(std::size_t index, const DecodedInst& i
         m_cc.mov(typeReg, asmjit::imm(callee->returnType.GetTypeInfo()));
         m_cc.mov(RegPtr(kRegObjectType, static_cast<std::uint32_t>(kPtrBytes)), typeReg);
         m_cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), retGp);
+        if constexpr (kPtrBytes == 4) {
+            m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
+        }
         break;
     }
     case RetKind::Handle: {

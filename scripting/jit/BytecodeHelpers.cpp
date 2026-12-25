@@ -129,6 +129,10 @@ asDWORD JitCallThiscall1(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     std::memcpy(&arg, regs->stackPointer, sizeof(arg));
     regs->stackPointer += 1;
 
+    if (funcId >= ctx->m_engine->scriptFunctions.GetLength() || ctx->m_engine->scriptFunctions[funcId] == nullptr) {
+        ctx->SetInternalException(TXT_UNBOUND_FUNCTION);
+        return 1u;
+    }
     ctx->m_callingSystemFunction = ctx->m_engine->scriptFunctions[funcId];
     void* ptr = nullptr;
 #ifdef AS_NO_EXCEPTIONS

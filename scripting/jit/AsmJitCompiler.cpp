@@ -195,6 +195,7 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 m_stats.activeCodeBytes += codeSize;
                 slot->tier2Fn = tier2;
                 if (impl->scriptData != nullptr) {
+                    // Single-threaded engine execution invariant: VM and FastCallBridge read jitFunction unlocked.
                     impl->scriptData->jitFunction = tier2;
                 }
             } else {

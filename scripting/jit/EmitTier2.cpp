@@ -87,8 +87,6 @@ bool IsSupportedTier2Opcode(asEBCInstr op) noexcept {
     case asBC_JNS:
     case asBC_JP:
     case asBC_JNP:
-    case asBC_JLowZ:
-    case asBC_JLowNZ:
     case asBC_TZ:
     case asBC_TNZ:
     case asBC_TS:
@@ -1111,7 +1109,8 @@ struct Tier2Context {
                             }
                             simStack[static_cast<std::size_t>(idx)].kind = VStackKind::PSF;
                         } else {
-                            simStack.clear();
+                            pure = false;
+                            break;
                         }
                     } else if (ins.opcode == asBC_GETOBJ) {
                         const int byteOff = static_cast<int>(ReadBcWordArg0(ip)) * static_cast<int>(kWordBytes);
@@ -1122,8 +1121,11 @@ struct Tier2Context {
                             if constexpr (kPtrWords == 2) {
                                 writtenSlots.insert(static_cast<short>(w - 1));
                             }
+                            simStack.clear();
+                        } else {
+                            pure = false;
+                            break;
                         }
-                        simStack.clear();
                     } else if (ins.opcode == asBC_GETOBJREF) {
                         const int byteOff = static_cast<int>(ReadBcWordArg0(ip)) * static_cast<int>(kWordBytes);
                         const int idx = FindStackIndexAtByteOffset(simStack, byteOff);
@@ -1133,10 +1135,16 @@ struct Tier2Context {
                             simStack.clear();
                         }
                     } else if (ins.opcode == asBC_COPY) {
-                        if (simStack.size() >= 2) {
+                        const asWORD dwords = ReadBcWordArg0(ip);
+                        if (simStack.size() >= 2 && simStack.back().kind == VStackKind::PSF) {
+                            const short dstSlot = simStack.back().slot;
+                            for (asWORD dw = 0; dw < dwords; ++dw) {
+                                writtenSlots.insert(static_cast<short>(dstSlot - static_cast<short>(dw)));
+                            }
                             popSim(1);
                         } else {
-                            simStack.clear();
+                            pure = false;
+                            break;
                         }
                     } else if (ins.opcode == asBC_ChkNullV || ins.opcode == asBC_ChkNullS ||
                                ins.opcode == asBC_ChkRefS || ins.opcode == asBC_LABEL || ins.opcode == asBC_Block ||
@@ -1159,6 +1167,10 @@ struct Tier2Context {
                             pure = false;
                             break;
                         }
+                        if (ev.kind == EvOpKind::Release) {
+                            pure = false;
+                            break;
+                        }
                         if (ev.kind == EvOpKind::FloatGet || ev.kind == EvOpKind::FloatSet ||
                             ev.kind == EvOpKind::IntGet || ev.kind == EvOpKind::IntSet || ev.kind == EvOpKind::VecGet ||
                             ev.kind == EvOpKind::VecSet) {
@@ -1168,7 +1180,7 @@ struct Tier2Context {
                             const std::size_t popN =
                                 (ev.kind == EvOpKind::FloatGet || ev.kind == EvOpKind::IntGet) ? 1u : 2u;
                             popSim(popN);
-                        } else if (ev.kind == EvOpKind::AddRef || ev.kind == EvOpKind::Release) {
+                        } else if (ev.kind == EvOpKind::AddRef) {
                             popSim(1);
                         } else if (vk != VecOpKind::None) {
                             std::size_t popN = 1u;
@@ -1205,11 +1217,44 @@ struct Tier2Context {
                         } else {
                             simStack.clear();
                         }
-                    } else if (ins.opcode == asBC_Thiscall1 || ins.opcode == asBC_FREE) {
+                    } else if (ins.opcode == asBC_LoadVObjR) {
+                        if (k + 1 <= loop.backedgeIndex && analysis.insts[k + 1].opcode == asBC_RDR4) {
+                            const asDWORD* nip = bc + analysis.insts[k + 1].wordOffset;
+                            writtenSlots.insert(ReadBcSWordArg0(nip));
+                            ++k;
+                            simStack.clear();
+                        } else {
+                            pure = false;
+                            break;
+                        }
+                    } else if (ins.opcode == asBC_SetV1 || ins.opcode == asBC_SetV2 || ins.opcode == asBC_IncVi ||
+                               ins.opcode == asBC_DecVi || ins.opcode == asBC_NEGi || ins.opcode == asBC_NEGf ||
+                               ins.opcode == asBC_BNOT || ins.opcode == asBC_ADDi || ins.opcode == asBC_SUBi ||
+                               ins.opcode == asBC_MULi || ins.opcode == asBC_DIVi || ins.opcode == asBC_MODi ||
+                               ins.opcode == asBC_DIVu || ins.opcode == asBC_MODu || ins.opcode == asBC_BAND ||
+                               ins.opcode == asBC_BOR || ins.opcode == asBC_BXOR || ins.opcode == asBC_BSLL ||
+                               ins.opcode == asBC_BSRL || ins.opcode == asBC_BSRA || ins.opcode == asBC_ADDIi ||
+                               ins.opcode == asBC_SUBIi || ins.opcode == asBC_MULIi || ins.opcode == asBC_ADDf ||
+                               ins.opcode == asBC_SUBf || ins.opcode == asBC_MULf || ins.opcode == asBC_DIVf ||
+                               ins.opcode == asBC_ADDIf || ins.opcode == asBC_SUBIf || ins.opcode == asBC_MULIf ||
+                               ins.opcode == asBC_iTOf || ins.opcode == asBC_fTOi || ins.opcode == asBC_sbTOi ||
+                               ins.opcode == asBC_swTOi || ins.opcode == asBC_ubTOi || ins.opcode == asBC_uwTOi ||
+                               ins.opcode == asBC_iTOb || ins.opcode == asBC_iTOw || ins.opcode == asBC_RDR4) {
+                        writtenSlots.insert(ReadBcSWordArg0(ip));
+                        simStack.clear();
+                    } else if (ins.opcode == asBC_CMPi || ins.opcode == asBC_CMPIi || ins.opcode == asBC_CMPu ||
+                               ins.opcode == asBC_CMPIu || ins.opcode == asBC_CMPf || ins.opcode == asBC_CMPIf ||
+                               ins.opcode == asBC_CmpPtr || ins.opcode == asBC_JMP || ins.opcode == asBC_JZ ||
+                               ins.opcode == asBC_JNZ || ins.opcode == asBC_JS || ins.opcode == asBC_JNS ||
+                               ins.opcode == asBC_JP || ins.opcode == asBC_JNP || ins.opcode == asBC_TZ ||
+                               ins.opcode == asBC_TNZ || ins.opcode == asBC_TS || ins.opcode == asBC_TNS ||
+                               ins.opcode == asBC_TP || ins.opcode == asBC_TNP || ins.opcode == asBC_CpyVtoR4 ||
+                               ins.opcode == asBC_CpyVtoG4 || ins.opcode == asBC_ClrHi || ins.opcode == asBC_CHKREF ||
+                               ins.opcode == asBC_PshG4 || ins.opcode == asBC_LDG || ins.opcode == asBC_JitEntry) {
+                        simStack.clear();
+                    } else {
                         pure = false;
                         break;
-                    } else {
-                        simStack.clear();
                     }
                 }
 
@@ -2436,7 +2481,7 @@ struct Tier2Context {
             }
             case asBC_COPY: {
                 const asWORD dwords = ReadBcWordArg0(ip);
-                if (dwords == 3 && vStack.size() >= 2) {
+                if (dwords == 3 && IsContiguousVec3(config.vec3) && vStack.size() >= 2) {
                     const VStackItem srcIt = vStack[vStack.size() - 2];
                     const VStackItem dstIt = vStack[vStack.size() - 1];
                     if (srcIt.kind == VStackKind::PSF && dstIt.kind == VStackKind::PSF) {
@@ -2450,12 +2495,22 @@ struct Tier2Context {
                 asmjit::x86::Gp d = cc.new_gp_ptr("t2_cp_d");
                 asmjit::x86::Gp s = cc.new_gp_ptr("t2_cp_s");
                 asmjit::Label ok = cc.new_label();
+                asmjit::Label nullErr = cc.new_label();
                 cc.mov(d, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
                 cc.mov(s, SpSlot(static_cast<int>(kPtrBytes), static_cast<std::uint32_t>(kPtrBytes)));
                 cc.test(d, d);
-                cc.jz(exitLabel);
+                cc.jz(nullErr);
                 cc.test(s, s);
                 cc.jnz(ok);
+                cc.bind(nullErr);
+                FlushVmState();
+                {
+                    asmjit::InvokeNode* call = nullptr;
+                    cc.invoke(asmjit::Out(call), asmjit::imm(&JitChkRef),
+                              asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                    call->set_arg(0, regsPtr);
+                    call->set_arg(1, asmjit::imm(ip));
+                }
                 cc.jmp(exitLabel);
                 cc.bind(ok);
                 cc.add(spPtr, asmjit::imm(static_cast<std::int32_t>(kPtrBytes)));
