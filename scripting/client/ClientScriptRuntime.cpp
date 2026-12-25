@@ -1845,6 +1845,7 @@ void ClientScriptRuntime::OnCalcRefdef(ClientRefParams& params) {
     ClientRefParamsProxy* proxy = nullptr;
     if (m_refParamsProxy != nullptr && m_refParamsProxy->HasUniqueRef() && m_refParamsProxy->Ptr() == nullptr) {
         proxy = m_refParamsProxy;
+        proxy->AddRef();
     } else {
         proxy = new ClientRefParamsProxy();
         if (m_refParamsProxy == nullptr) {
@@ -1852,7 +1853,6 @@ void ClientScriptRuntime::OnCalcRefdef(ClientRefParams& params) {
             proxy->AddRef();
         }
     }
-    proxy->AddRef();
     proxy->Bind(&params);
     struct UnbindGuard {
         ClientRefParamsProxy* p;
@@ -1897,6 +1897,7 @@ void ClientScriptRuntime::OnCreateMove(float frametime, ClientUserCmd& cmd, int 
     ClientUserCmdProxy* proxy = nullptr;
     if (m_userCmdProxy != nullptr && m_userCmdProxy->HasUniqueRef() && m_userCmdProxy->Ptr() == nullptr) {
         proxy = m_userCmdProxy;
+        proxy->AddRef();
     } else {
         proxy = new ClientUserCmdProxy();
         if (m_userCmdProxy == nullptr) {
@@ -1904,7 +1905,6 @@ void ClientScriptRuntime::OnCreateMove(float frametime, ClientUserCmd& cmd, int 
             proxy->AddRef();
         }
     }
-    proxy->AddRef();
     proxy->Bind(&cmd);
     struct UnbindGuard {
         ClientUserCmdProxy* p;
@@ -1953,6 +1953,7 @@ int ClientScriptRuntime::OnAddEntity(int type, ClientEntityView& ent, const std:
     ClientEntityProxy* proxy = nullptr;
     if (m_entityProxy != nullptr && m_entityProxy->HasUniqueRef() && m_entityProxy->Ptr() == nullptr) {
         proxy = m_entityProxy;
+        proxy->AddRef();
     } else {
         proxy = new ClientEntityProxy();
         if (m_entityProxy == nullptr) {
@@ -1960,7 +1961,6 @@ int ClientScriptRuntime::OnAddEntity(int type, ClientEntityView& ent, const std:
             proxy->AddRef();
         }
     }
-    proxy->AddRef();
     proxy->Bind(&ent);
     struct UnbindGuard {
         ClientEntityProxy* p;
