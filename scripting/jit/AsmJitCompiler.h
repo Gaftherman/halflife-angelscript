@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -26,7 +27,7 @@ public:
     void NewFunction(asIScriptFunction* scriptFunc) override;
     void CleanFunction(asIScriptFunction* scriptFunc, asJITFunction jitFunc) override;
 
-    const JitCompilerStats& GetStats() const noexcept;
+    JitCompilerStats GetStats() const noexcept;
     const CpuCapabilities& GetCpuCapabilities() const noexcept;
     std::string GetCpuSummary() const;
     bool IsSupported() const noexcept;
@@ -43,7 +44,8 @@ private:
     struct LazySlot {
         AsmJitCompiler* owner = nullptr;
         asIScriptFunction* func = nullptr;
-        std::size_t countdown = 0;
+        std::atomic<std::size_t> countdown{0};
+        std::atomic<bool> resolved{false};
         std::vector<std::size_t> entryWordOffsets;
     };
 

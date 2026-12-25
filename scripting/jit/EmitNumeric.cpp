@@ -281,35 +281,6 @@ bool JitEmitter::EmitNumeric(std::size_t index, const DecodedInst& inst, bool& c
             asmjit::x86::Vec b = m_cc.new_xmm("fp_b");
             m_cc.movss(b, FpSlot(ReadBcSWordArg2(ip), 4));
             switch (inst.opcode) {
-            case asBC_ADDIf:
-            case asBC_SUBIf:
-            case asBC_MULIf: {
-                asmjit::x86::Vec a = m_cc.new_xmm("fp_ia");
-                asmjit::x86::Vec b = m_cc.new_xmm("fp_ib");
-                asmjit::x86::Gp bits = m_cc.new_gp32("fp_ibits");
-                m_cc.movss(a, FpSlot(ReadBcSWordArg1(ip), 4));
-                m_cc.mov(bits, asmjit::imm(ReadBcDWordArg(ip, 2)));
-                m_cc.movd(b, bits);
-                if (m_useAvx) {
-                    if (inst.opcode == asBC_ADDIf) {
-                        m_cc.vaddss(a, a, b);
-                    } else if (inst.opcode == asBC_SUBIf) {
-                        m_cc.vsubss(a, a, b);
-                    } else {
-                        m_cc.vmulss(a, a, b);
-                    }
-                } else {
-                    if (inst.opcode == asBC_ADDIf) {
-                        m_cc.addss(a, b);
-                    } else if (inst.opcode == asBC_SUBIf) {
-                        m_cc.subss(a, b);
-                    } else {
-                        m_cc.mulss(a, b);
-                    }
-                }
-                m_cc.movss(FpSlot(ReadBcSWordArg0(ip), 4), a);
-                return true;
-            }
             case asBC_ADDf:
                 m_cc.vaddss(a, a, b);
                 break;
@@ -327,35 +298,6 @@ bool JitEmitter::EmitNumeric(std::size_t index, const DecodedInst& inst, bool& c
             }
         } else {
             switch (inst.opcode) {
-            case asBC_ADDIf:
-            case asBC_SUBIf:
-            case asBC_MULIf: {
-                asmjit::x86::Vec a = m_cc.new_xmm("fp_ia");
-                asmjit::x86::Vec b = m_cc.new_xmm("fp_ib");
-                asmjit::x86::Gp bits = m_cc.new_gp32("fp_ibits");
-                m_cc.movss(a, FpSlot(ReadBcSWordArg1(ip), 4));
-                m_cc.mov(bits, asmjit::imm(ReadBcDWordArg(ip, 2)));
-                m_cc.movd(b, bits);
-                if (m_useAvx) {
-                    if (inst.opcode == asBC_ADDIf) {
-                        m_cc.vaddss(a, a, b);
-                    } else if (inst.opcode == asBC_SUBIf) {
-                        m_cc.vsubss(a, a, b);
-                    } else {
-                        m_cc.vmulss(a, a, b);
-                    }
-                } else {
-                    if (inst.opcode == asBC_ADDIf) {
-                        m_cc.addss(a, b);
-                    } else if (inst.opcode == asBC_SUBIf) {
-                        m_cc.subss(a, b);
-                    } else {
-                        m_cc.mulss(a, b);
-                    }
-                }
-                m_cc.movss(FpSlot(ReadBcSWordArg0(ip), 4), a);
-                return true;
-            }
             case asBC_ADDf:
                 m_cc.addss(a, FpSlot(ReadBcSWordArg2(ip), 4));
                 break;
@@ -595,9 +537,18 @@ bool JitEmitter::EmitNumeric(std::size_t index, const DecodedInst& inst, bool& c
         m_cc.mov(FpSlot(ReadBcSWordArg0(ip), 4), v);
         return true;
     }
-    case asBC_iTOb:
-    case asBC_iTOw:
+    case asBC_iTOb: {
+        asmjit::x86::Gp v = m_cc.new_gp32("itob");
+        m_cc.movzx(v, FpSlot(ReadBcSWordArg0(ip), 1));
+        m_cc.mov(FpSlot(ReadBcSWordArg0(ip), 4), v);
         return true;
+    }
+    case asBC_iTOw: {
+        asmjit::x86::Gp v = m_cc.new_gp32("itow");
+        m_cc.movzx(v, FpSlot(ReadBcSWordArg0(ip), 2));
+        m_cc.mov(FpSlot(ReadBcSWordArg0(ip), 4), v);
+        return true;
+    }
     case asBC_ClrHi:
         m_cc.mov(RegPtr(kRegValueRegister + 1, 1), asmjit::imm(0));
         m_cc.mov(RegPtr(kRegValueRegister + 2, 2), asmjit::imm(0));

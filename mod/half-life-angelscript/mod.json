@@ -2,14 +2,14 @@
   "schema_version": 1,
   "id": "half-life-angelscript",
   "name": "Half-Life AngelScript",
-  "version": "1.0.0-stage12",
+  "version": "1.0.0-stage14",
   "engine": {
     "target": "goldsrc",
     "base_game": "valve",
     "angelscript": "2.39.0",
     "jit_backend": {
-      "x86": "aot",
-      "x64": "mir-jit"
+      "x86": "asmjit-x86",
+      "x64": "asmjit-x64"
     }
   },
   "runtime": {
@@ -19,8 +19,7 @@
       "cvar_enable": "hl_as_enable",
       "cvar_jit_mode": "hl_as_jit_mode",
       "default_jit_mode": 1,
-      "plugins_manifest": "scripts/plugins.cfg",
-      "aot_dir": "scripts/aot"
+      "plugins_manifest": "scripts/plugins.cfg"
     },
     "client": {
       "library_win32": "cl_dlls/client.dll",
@@ -29,8 +28,7 @@
       "cvar_jit_mode": "cl_as_jit_mode",
       "default_jit_mode": 1,
       "plugins_manifest": "scripts/client/plugins.json",
-      "map_scripts_dir": "scripts/client/maps",
-      "aot_dir": "scripts/client/aot"
+      "map_scripts_dir": "scripts/client/maps"
     }
   },
   "policies": {

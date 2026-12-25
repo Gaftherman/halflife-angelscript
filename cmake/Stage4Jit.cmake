@@ -205,6 +205,7 @@ if(HL_BUILD_STAGE4_TESTS)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/test_feature_jit"
   )
   set(_hl_tfj_shim_sources "")
+  # Exclude test files coupled to non-JIT offsets/CRC32/v1 interface; see docs/JIT_ISSUES.md.
   foreach(_hl_src IN LISTS _hl_tfj_sources)
     if(_hl_src MATCHES "/test_feature/source/"
        AND NOT _hl_src MATCHES "/test_addon_debugger\\.cpp$"

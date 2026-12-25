@@ -88,10 +88,22 @@ asDWORD JitCallSysFunc(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     }
 #endif
     regs->stackPointer += stackDelta;
+    regs->programPointer = curIp + 2;
     if (ctx->m_status != asEXECUTION_ACTIVE) {
         return 1u;
     }
-    regs->programPointer = curIp + 2;
+    if (regs->doProcessSuspend && ctx->m_doSuspend) {
+        if (ctx->m_currentFunction != nullptr && ctx->m_currentFunction->scriptData != nullptr) {
+            asUINT bcLen = 0;
+            asDWORD* bcStart = ctx->m_currentFunction->GetByteCode(&bcLen);
+            if (bcStart != nullptr && regs->programPointer < bcStart + bcLen &&
+                static_cast<asEBCInstr>(*regs->programPointer & 0xFFu) == asBC_JitEntry) {
+                regs->programPointer += 1 + AS_PTR_SIZE;
+            }
+        }
+        ctx->m_status = asEXECUTION_SUSPENDED;
+        return 1u;
+    }
     return 0u;
 }
 
@@ -121,11 +133,23 @@ asDWORD JitCallThiscall1(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     }
 #endif
     ctx->m_callingSystemFunction = nullptr;
+    regs->programPointer = curIp + 2;
     if (ctx->m_status != asEXECUTION_ACTIVE) {
         return 1u;
     }
     regs->valueRegister = static_cast<asQWORD>(reinterpret_cast<asPWORD>(ptr));
-    regs->programPointer = curIp + 2;
+    if (regs->doProcessSuspend && ctx->m_doSuspend) {
+        if (ctx->m_currentFunction != nullptr && ctx->m_currentFunction->scriptData != nullptr) {
+            asUINT bcLen = 0;
+            asDWORD* bcStart = ctx->m_currentFunction->GetByteCode(&bcLen);
+            if (bcStart != nullptr && regs->programPointer < bcStart + bcLen &&
+                static_cast<asEBCInstr>(*regs->programPointer & 0xFFu) == asBC_JitEntry) {
+                regs->programPointer += 1 + AS_PTR_SIZE;
+            }
+        }
+        ctx->m_status = asEXECUTION_SUSPENDED;
+        return 1u;
+    }
     return 0u;
 }
 
@@ -148,6 +172,10 @@ asDWORD JitCallScriptFunc(asSVMRegisters* regs, asDWORD* nextIp, asDWORD funcId)
 asDWORD JitCallIntfMethod(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
     regs->programPointer = curIp + 2;
+    if (ctx->m_engine->scriptFunctions.GetLength() <= static_cast<asUINT>(funcId)) {
+        ctx->SetInternalException(TXT_UNBOUND_FUNCTION);
+        return 1u;
+    }
     asCScriptFunction* target = ctx->m_engine->scriptFunctions[funcId];
     if (target == nullptr) {
         ctx->SetInternalException(TXT_UNBOUND_FUNCTION);
@@ -161,6 +189,12 @@ asDWORD JitCallBoundFunc(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
     regs->programPointer = curIp;
     const asUINT impIdx = static_cast<asUINT>(funcId & ~FUNC_IMPORTED);
+    if (ctx->m_engine->importedFunctions.GetLength() <= impIdx || ctx->m_engine->importedFunctions[impIdx] == nullptr) {
+        regs->programPointer = curIp + 2;
+        ctx->m_needToCleanupArgs = true;
+        ctx->SetInternalException(TXT_UNBOUND_FUNCTION);
+        return 1u;
+    }
     const int boundId = ctx->m_engine->importedFunctions[impIdx]->boundFunctionId;
     if (boundId == -1) {
         regs->programPointer = curIp + 2;

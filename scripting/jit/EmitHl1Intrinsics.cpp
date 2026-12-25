@@ -27,18 +27,21 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
                 m_cc.movss(x, SpSlot(0, 4));
                 m_cc.add(m_spPtr, asmjit::imm(4));
                 m_cc.xorps(zero, zero);
-                // Match MathSqrt(x): clamp x <= 0 to 0 before sqrtss.
-                m_cc.maxss(x, zero);
-                m_cc.sqrtss(x, x);
-                m_cc.movss(RegPtr(kRegValueRegister, 4), x);
+                // MAXSS dst, src returns src on NaN, matching x <= 0 ? 0 : sqrt(x).
+                m_cc.maxss(zero, x);
+                m_cc.sqrtss(zero, zero);
+                m_cc.movss(RegPtr(kRegValueRegister, 4), zero);
                 return true;
             }
             if (typeId == asTYPEID_DOUBLE && callee->GetReturnTypeId() == asTYPEID_DOUBLE) {
                 asmjit::x86::Vec x = m_cc.new_xmm("sqrtd_x");
+                asmjit::x86::Vec zero = m_cc.new_xmm("sqrtd_zero");
                 m_cc.movsd(x, SpSlot(0, 8));
                 m_cc.add(m_spPtr, asmjit::imm(8));
-                m_cc.sqrtsd(x, x);
-                m_cc.movsd(RegPtr(kRegValueRegister, 8), x);
+                m_cc.xorpd(zero, zero);
+                m_cc.maxsd(zero, x);
+                m_cc.sqrtsd(zero, zero);
+                m_cc.movsd(RegPtr(kRegValueRegister, 8), zero);
                 return true;
             }
         }
@@ -102,6 +105,11 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
                 return true;
             }
             if (fnName == "DotProduct" && callee->GetParamCount() == 1 && callee->GetReturnTypeId() == asTYPEID_FLOAT) {
+                int paramTypeId = 0;
+                callee->GetParam(0, &paramTypeId);
+                if (paramTypeId != callee->GetObjectType()->GetTypeId()) {
+                    return false;
+                }
                 asmjit::x86::Gp a = m_cc.new_gp_ptr("vd_a");
                 asmjit::x86::Gp b = m_cc.new_gp_ptr("vd_b");
                 asmjit::Label slow = m_cc.new_label();
@@ -152,9 +160,11 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
         asITypeInfo* objType = callee->GetObjectType();
         if (objType != nullptr && objType->GetSubTypeCount() == 1) {
             const char* objName = objType->GetName();
+            const char* objNs = objType->GetNamespace();
+            const std::string_view nsView(objNs != nullptr ? objNs : "");
             if (objName != nullptr && m_config.arrayAccess.templateName == objName &&
-                m_config.arrayAccess.indexMethod == name && callee->GetParamCount() == 1 &&
-                callee->GetReturnTypeId() != asTYPEID_VOID) {
+                m_config.arrayAccess.templateNamespace == nsView && m_config.arrayAccess.indexMethod == name &&
+                callee->GetParamCount() == 1 && callee->GetReturnTypeId() != asTYPEID_VOID) {
                 asDWORD flags = 0;
                 const int retTypeId = callee->GetReturnTypeId(&flags);
                 if ((flags & asTM_INOUTREF) != 0) {
@@ -301,16 +311,19 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
                     }
 
                     if (isSetter) {
-                        asmjit::x86::Gp loadPtr = m_cc.new_gp_ptr("ev_load_ptr");
-                        asmjit::Label notLoading = m_cc.new_label();
-                        m_cc.mov(loadPtr, asmjit::x86::ptr(
-                                              wrapper, static_cast<std::int32_t>(m_config.entVars.isLoadingPtrOffset),
-                                              static_cast<std::uint32_t>(kPtrBytes)));
-                        m_cc.test(loadPtr, loadPtr);
-                        m_cc.jz(notLoading);
-                        m_cc.cmp(asmjit::x86::byte_ptr(loadPtr), asmjit::imm(0));
-                        m_cc.jne(slowPath);
-                        m_cc.bind(notLoading);
+                        if (!m_config.entVars.unchecked) {
+                            asmjit::x86::Gp loadPtr = m_cc.new_gp_ptr("ev_load_ptr");
+                            asmjit::Label notLoading = m_cc.new_label();
+                            m_cc.mov(loadPtr,
+                                     asmjit::x86::ptr(wrapper,
+                                                      static_cast<std::int32_t>(m_config.entVars.isLoadingPtrOffset),
+                                                      static_cast<std::uint32_t>(kPtrBytes)));
+                            m_cc.test(loadPtr, loadPtr);
+                            m_cc.jz(notLoading);
+                            m_cc.cmp(asmjit::x86::byte_ptr(loadPtr), asmjit::imm(0));
+                            m_cc.jne(slowPath);
+                            m_cc.bind(notLoading);
+                        }
 
                         asmjit::x86::Gp val = m_cc.new_gp32("ev_sval");
                         m_cc.mov(val, SpSlot(static_cast<int>(kPtrBytes), 4));
@@ -321,6 +334,7 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
                         asmjit::x86::Gp val = m_cc.new_gp32("ev_gval");
                         m_cc.mov(val, asmjit::x86::dword_ptr(raw, static_cast<std::int32_t>(field.rawOffset)));
                         m_cc.mov(RegPtr(kRegValueRegister, 4), val);
+                        m_cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
                     }
                     m_cc.jmp(done);
 

@@ -197,7 +197,7 @@ bool JitEmitter::EmitInstruction(std::size_t index, bool& consumedNext) {
     if (inst.opcode == asBC_JitEntry) {
         if (index == m_analysis.jitEntries[0].instIndex && m_analysis.hasCallsOrAllocs && !m_config.ignoreSuspend &&
             m_config.backedgeSuspendPoll) {
-            EmitEntryPoll(m_bc + inst.wordOffset);
+            EmitEntryPoll(m_bc + inst.wordOffset + inst.sizeWords);
         }
         return true;
     }

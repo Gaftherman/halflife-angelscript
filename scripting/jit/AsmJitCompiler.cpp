@@ -31,7 +31,8 @@ bool AsmJitCompiler::IsSupported() const noexcept {
     return m_caps.hasSse2;
 }
 
-const JitCompilerStats& AsmJitCompiler::GetStats() const noexcept {
+JitCompilerStats AsmJitCompiler::GetStats() const noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
     return m_stats;
 }
 
@@ -104,10 +105,14 @@ void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg)
         return;
     }
 
-    if (slot->countdown > 0) {
-        --slot->countdown;
-        regs->programPointer += (1 + kPtrWords);
-        return;
+    if (!slot->resolved.load(std::memory_order_acquire)) {
+        std::size_t rem = slot->countdown.load(std::memory_order_relaxed);
+        while (rem > 0) {
+            if (slot->countdown.compare_exchange_weak(rem, rem - 1, std::memory_order_relaxed)) {
+                regs->programPointer += (1 + kPtrWords);
+                return;
+            }
+        }
     }
 
     AsmJitCompiler* owner = slot->owner;
@@ -115,30 +120,39 @@ void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg)
     asJITFunction compiled = nullptr;
     {
         std::lock_guard<std::mutex> lock(owner->m_mutex);
+        auto it = owner->m_lazySlots.find(func);
+        if (it == owner->m_lazySlots.end() || it->second != slot) {
+            regs->programPointer += (1 + kPtrWords);
+            return;
+        }
         auto* impl = static_cast<asCScriptFunction*>(func);
-        std::size_t codeSize = 0;
-        compiled = owner->CompileFunctionImpl(func, codeSize);
-        if (compiled != nullptr) {
-            owner->m_entries[compiled] = CompiledEntry{func, compiled, codeSize, false};
-            ++owner->m_stats.compiledFunctions;
-            owner->m_stats.totalCodeBytes += codeSize;
-            owner->m_stats.activeCodeBytes += codeSize;
-            impl->scriptData->jitFunction = compiled;
+        if (slot->resolved.load(std::memory_order_relaxed)) {
+            asJITFunction existing = impl->scriptData != nullptr ? impl->scriptData->jitFunction : nullptr;
+            compiled = (existing != &LazyCompileTrampoline) ? existing : nullptr;
         } else {
-            asUINT bcLen = 0;
-            asDWORD* bc = impl->GetByteCode(&bcLen);
-            if (bc != nullptr) {
-                for (const std::size_t off : slot->entryWordOffsets) {
-                    if (off + 1 + static_cast<std::size_t>(kPtrWords) <= bcLen) {
-                        WriteBcPtrArg(bc + off, 0, 1);
+            std::size_t codeSize = 0;
+            compiled = owner->CompileFunctionImpl(func, codeSize);
+            if (compiled != nullptr) {
+                owner->m_entries[compiled] = CompiledEntry{func, compiled, codeSize, false};
+                ++owner->m_stats.compiledFunctions;
+                owner->m_stats.totalCodeBytes += codeSize;
+                owner->m_stats.activeCodeBytes += codeSize;
+                impl->scriptData->jitFunction = compiled;
+            } else {
+                asUINT bcLen = 0;
+                asDWORD* bc = impl->GetByteCode(&bcLen);
+                if (bc != nullptr) {
+                    for (const std::size_t off : slot->entryWordOffsets) {
+                        if (off + 1 + static_cast<std::size_t>(kPtrWords) <= bcLen) {
+                            WriteBcPtrArg(bc + off, 0, 1);
+                        }
                     }
                 }
+                impl->scriptData->jitFunction = nullptr;
+                ++owner->m_stats.fallbackFunctions;
             }
-            impl->scriptData->jitFunction = nullptr;
-            ++owner->m_stats.fallbackFunctions;
+            slot->resolved.store(true, std::memory_order_release);
         }
-        owner->m_lazySlots.erase(func);
-        delete slot;
     }
 
     if (compiled != nullptr) {
@@ -150,6 +164,7 @@ void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg)
 
 void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
     if (!m_caps.hasSse2 || scriptFunc == nullptr) {
+        std::lock_guard<std::mutex> lock(m_mutex);
         ++m_stats.fallbackFunctions;
         return;
     }
@@ -177,6 +192,7 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
 
     FunctionAnalysis analysis;
     if (!AnalyzeBytecode(scriptFunc, m_config, analysis) || analysis.jitEntries.empty()) {
+        std::lock_guard<std::mutex> lock(m_mutex);
         ++m_stats.fallbackFunctions;
         return;
     }
@@ -190,7 +206,7 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
     auto* slot = new LazySlot();
     slot->owner = this;
     slot->func = scriptFunc;
-    slot->countdown = m_config.hitsBeforeCompile;
+    slot->countdown.store(m_config.hitsBeforeCompile, std::memory_order_relaxed);
     slot->entryWordOffsets.reserve(analysis.jitEntries.size());
     for (const auto& entry : analysis.jitEntries) {
         slot->entryWordOffsets.push_back(entry.wordOffset);
