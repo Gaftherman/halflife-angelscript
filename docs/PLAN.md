@@ -136,3 +136,14 @@ Stage 10 replaces duplicated hand-maintained HL1 field/message/slot tables and `
 3. Add `tools/as_codegen/emit_adapters.py` to generate deterministic `cpp/scripted_adapters_gen.h` containing `kGeneratedReplacementDenylist`, 11 `CScripted*` adapters (including `CScriptedGrenade : public CGrenade`), `SpawnScriptedAdapter`, and `TrySpawnScriptedEntityTrampoline`. Switch `HL_CallBaseSpawn` and `HL_CallBasePrecache` on `baseClass`.
 4. Add `[SaveField]` QoL metadata support (supporting `int`, `float`, `bool`, `string`, and `Vector`, inheriting base-chain fields, deduplicating upserts, and rejecting class/function/unsupported-type annotations).
 5. Add strict parity checks in `tests/codegen/test_codegen.py` (`[10-cg]`) and runtime tests in `tests/scripting/Stage10CodegenTests.cpp` (`stage10_codegen_tests`).
+
+## Stage 11. 1:1 Client Scripting API and `cl_dll` AOT
+
+Stage 11 expands client-side scripting in `cl_dll` to a full 1:1 GoldSrc surface backed by AOT compilation on Win32 and Linux x86, without modifying Valve logic beyond minimal `#ifdef HL_ENABLE_CLIENT_SCRIPTING` guards.
+
+1. Share `Vector` and math helpers in `scripting/core/ScriptMathBindings.{h,cpp}` between server (`ScriptEntVars.cpp`) and client (`ClientScriptRuntime.cpp`), including `M_PI`, `AngleVectors`, `DotProduct`, scalar/float trig helpers, `floor`, `ceil`, and `clamp`.
+2. Add single-source `scripting/client/hl1_hud_elements.def` (15 stock `CHud` elements from `Health` to `Spectator`) and bounds-checked `scripting/client/ClientMsgReader.h` (subtraction-based `HasBytes`, signed `ReadWord()`, and `ReadString()` matching `parsemsg.cpp`).
+3. Extend `ScriptMetadata` with `[ReplaceHud]`, `[HookMessage]`, and `[HookEvent]` (rejected on server by `ScriptMetadataBinder.cpp`).
+4. Expand `IClientHost.h` and `ClientScriptRuntime.{h,cpp}` with sprites, `pEfxAPI`, `pEventAPI`, `pTriAPI`, `ClientCmd`/`ServerCmd`/`CenterPrint`/RNG helpers, deferred native user-message and event hooks, and scoped reference-counted proxies (`ref_params_t`, `usercmd_t`, `cl_entity_t`) with read-only metadata properties, `GuardScope`, and safe `const T &in` validation (`(f & asTM_INOUTREF) == asTM_INREF`).
+5. Route `HOOK_MESSAGE` through 128-slot `g_userMsgSlots` with stock fallbacks and 64-slot `g_eventSlots` in `cl_dll/client_script_bridge.{h,cpp}`; add minimal hooks in `cl_util.h`, `hud_redraw.cpp`, `cdll_int.cpp`, `hl/hl_events.cpp`, `view.cpp`, `input.cpp` (after `Bench_SetViewAngles`), and `entity.cpp`; add `cl_as_jit_status`.
+6. Add `hud_health_1to1.as` and `ev_glock_1to1.as` under `mod/half-life-angelscript/scripts/client/`, `--client` AOT support in `tools/hl_as_aot_compiler.cpp` (`SetAutoLoadPlugins(false)`) and `tools/build_mod_aot.py` (symlink checks + `.externs` cleanup), CI steps in `.github/workflows/hl1-stage4.yml`, and `stage11_client_tests`.

@@ -323,3 +323,14 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
 - **Generated adapters:** `tools/as_codegen/emit_adapters.py` emits deterministic `generated/cpp/scripted_adapters_gen.h` from `codegen/hl1_types.json` (`kGeneratedReplacementDenylist`, 11 `CScripted*` adapters, `SpawnScriptedAdapter`, and `TrySpawnScriptedEntityTrampoline`).
 - **Dynamic user messages & QoL metadata:** `ScriptAiBindings.cpp` exposes all 37 `gmsg*` as `const int` plus `REG_USER_MSG` / `GetUserMsgId`. `[SaveField]` marks persistent script entity properties (`int`, `float`, `bool`, `string`, `Vector`) for `CaptureSaveFields` / `RestoreSaveFields`.
 - **Additional CTest target:** `cmake/AsCodegen.cmake` registers `stage10_codegen_tests` (Win32/Linux x86 `14/14`, Linux x64 strict sanitizers `17/17`). `tests/codegen/test_codegen.py` enforces exact header parity against `engine/progdefs.h`, `dlls/skill.h`, and `dlls/player.cpp`.
+
+## Stage 11. 1:1 Client Scripting API and `cl_dll` AOT
+
+- **Shared math & client headers:** `scripting/core/ScriptMathBindings.{h,cpp}` is compiled into `Stage2Runtime.cmake` and reused by server and client. Client-only metadata attributes (`[ReplaceHud]`, `[HookMessage]`, `[HookEvent]`) are defined in `scripting/core/ScriptMetadata.{h,cpp}` and rejected on server by `ScriptMetadataBinder.cpp`. Stock `CHud` elements live in `scripting/client/hl1_hud_elements.def` (15 elements), and message parsing lives in `scripting/client/ClientMsgReader.h`.
+- **Client AOT compiler & builder:** `hl_as_aot_compiler` links `hl_client_script_runtime` (`HL_ENABLE_CLIENT_AOT=1`) and supports `--client` mode (with `SetAutoLoadPlugins(false)` to avoid cross-module ambiguity with `plugins.json`). Build and verify all 5 client scripts (`example_hud`, `map_c1a1b`, `map_crossfire`, `hud_health_1to1`, `ev_glock_1to1`) with:
+  ```bash
+  python tools/build_mod_aot.py --client --game-dir mod/half-life-angelscript --build-dir <build-dir> --out-dir <out-dir> --mode 1 --extra hud_health_1to1.as --extra ev_glock_1to1.as
+  ```
+- **Client diagnostics:** `cl_as_jit_status` prints the attached client JIT backend, mode, and loaded AOT module/function counts.
+- **Additional CTest & benchmark:** `cmake/Stage4Client.cmake` registers `stage11_client_tests` (Win32/Linux x86 `15/15`, Linux x64 strict sanitizers `18/18`). Export `stage11_client_m1.c` / `stage11_client_m2.c` using `HL_STAGE11_EXPORT_AOT_DIR=<dir>`, compile without any extra Linux shim (`gcc-13 -m32 -O3 -msse2 -mfpmath=sse -fno-math-errno -fvisibility=hidden -flto -shared -fPIC -fno-strict-aliasing -DASEA_SUPPORT=1 ... -lm`) or on Win32 with `/FI<msvc_shim.h>`, then run with `HL_STAGE11_AOT_DIR=<dir>` to measure AOT throughput.
+- **GitHub Actions CI:** `.github/workflows/hl1-stage4.yml` builds and verifies the 5 client AOT modules on Win32 and Linux x86 and uploads `stage11_client_tests` from Linux x64 sanitizers.

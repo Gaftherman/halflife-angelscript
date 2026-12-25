@@ -216,6 +216,16 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
   - Codegen determinism: `hl_generated_base.as` (`644e08afad47cd19025255e6bb3ea1ec8763fca5fc541318b4e850611f283a50`), `hl_generated_extern.as` (`c7aef465901391ccf464058408d1e4e7a8df4523f0f9732b5264967efced70dd`), and `cpp/scripted_adapters_gen.h` (`ec83a9704965365eee0fbb20b7caa9515a1fff092fd9cf0ac675bfcf805ecebb`) matched byte-for-byte.
   - Linux x64 `stage4-linux-x64-jit-sanitizers`: `17/17` CTest PASS (`188.85s`), `0` ASan/LSan/UBSan findings (`stage9` `mir-jit-x64`: `safefast=190.779ns / maxperf=189.766ns`).
 
+## Stage 11 Verified Candidate (`870729b6154fd7b85b1073132688441be9ead0a6`)
+
+- **Scope:** Shared `ScriptMathBindings.{h,cpp}`, `scripting/client/hl1_hud_elements.def` (15 stock `CHud` elements), bounds-checked `scripting/client/ClientMsgReader.h`, client-only attributes `[ReplaceHud]`/`[HookMessage]`/`[HookEvent]`, expanded `IClientHost.h` and `ClientScriptRuntime.{h,cpp}` (`SPR`/`pEfxAPI`/`pEventAPI`/`pTriAPI`, deferred native hooks, scoped reference-counted proxies with read-only metadata), 128-slot `g_userMsgSlots` / 64-slot `g_eventSlots` in `cl_dll/client_script_bridge.{h,cpp}`, minimal `#ifdef HL_ENABLE_CLIENT_SCRIPTING` hooks in `cl_dll`, `hud_health_1to1.as` and `ev_glock_1to1.as`, `--client` AOT support in `hl_as_aot_compiler.cpp` and `tools/build_mod_aot.py`, CI updates in `.github/workflows/hl1-stage4.yml`, and `stage11_client_tests`.
+- **Review and Pass 1 fixes:** Resolved all findings from the Stage 11 read-only design review (incl. `(f & asTM_INOUTREF) == asTM_INREF` for `const T &in`, `SetAutoLoadPlugins(false)` in `RunClientAot`, `HOOK_MESSAGE` routing with stock fallback, `HL_ClientScript_CreateMove` after `Bench_SetViewAngles`, and symlink checks in `build_mod_aot.py`). Pass 1 (`36dc688a`) caught a 12-allocation (192-byte) LeakSanitizer leak on the 3 scoped proxies in `ClientScriptRuntime.cpp`; fixed in `870729b6` by moving `proxy->AddRef()` inside the cache-reuse branch.
+- **Independent `pass2` verification (`E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage11-evidence/pass2/STATUS.md`, `VERDICT: PASS`):**
+  - Win32 `server-stage4-win32`: `15/15` CTest PASS (`62.94s`), `hl.dll` (`02b83771...`), `client.dll` (`0f4a129a...`), `5/5` client `.aot.dll` (0 warnings, `fallbacks=0`), `stage11_client_tests` AOT `safefast=759.8ns` (`14.97x`), `maxperf=408.1ns` (`27.88x`).
+  - Linux x86 `server-stage4-linux-x86`: `15/15` CTest PASS (`96.77s`), `hl.so` (`07c7934d...`), `client.so` (`6fb48cf2...`), `5/5` client `.aot.so` (0 compiler `-W*` warnings, `fallbacks=0`), `stage11_client_tests` AOT `safefast=590.826ns` (`25.28x`), `maxperf=236.945ns` (`63.04x`).
+  - Linux x64 `stage4-linux-x64-jit-sanitizers`: `18/18` CTest PASS (`184.56s`), **0** ASan/LSan/UBSan findings (`mir-jit-x64`: `safefast=10393.9ns`, `maxperf=10410.8ns`).
+  - Carried forward from Pass 1 (unchanged inputs): Stage 0 `scout` (`104/104`, `hl.so` `1c24d94c...`), Win32 `hlds.exe` A/B (`exit 0`, `aot_funcs=2213`), Docker `hlds_linux` A/B (`/proc/63/maps`, `aot_funcs=2213`, pre-existing `steamengine.cpp (3319)` exit `139`), and 3/3 codegen determinism.
+
 ## Candidate Record Template
 
 Fill out for every attempt retained as evidence, including blocked attempts.
