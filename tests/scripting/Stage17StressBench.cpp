@@ -1819,6 +1819,9 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
                 case 1:
                     s = 55;
                     break;
+                case 2:
+                    s = 77;
+                    break;
                 default:
                     s = -1;
                     break;
@@ -1925,7 +1928,31 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
                         .status;
             return val;
         };
-        for (int w = 0; w < 5; ++w) {
+        auto funcHasOpcode = [](asIScriptFunction* fn, asEBCInstr target) -> bool {
+            if (fn == nullptr) {
+                return false;
+            }
+            asUINT bcLen = 0;
+            asDWORD* bc = fn->GetByteCode(&bcLen);
+            if (bc == nullptr) {
+                return false;
+            }
+            for (asUINT pos = 0; pos < bcLen;) {
+                const asEBCInstr op = static_cast<asEBCInstr>(*reinterpret_cast<const asBYTE*>(bc + pos));
+                if (op == target) {
+                    return true;
+                }
+                const int sz = asBCTypeSize[asBCInfo[op].type];
+                if (sz <= 0) {
+                    break;
+                }
+                pos += static_cast<asUINT>(sz);
+            }
+            return false;
+        };
+        Require(funcHasOpcode(m2->GetFunctionByName("SwitchToHoistedLoop"), asBC_JMPP),
+                "SwitchToHoistedLoop must emit asBC_JMPP");
+        for (int w = 0; w < 30; ++w) {
             ExecutionStatus sw;
             Require(runInt1(env3, m3, "TestCallIntfHoistedArrayResize", 1, sw) == 1699 && sw == ExecutionStatus::Ok,
                     "M3 warmup grow resize mismatch");
@@ -1933,7 +1960,10 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
                     "M3 warmup BoolBranchToHoistedLoop mismatch");
             Require(runInt2(env3, m3, "SwitchToHoistedLoop", 0, 3, sw) == 66 && sw == ExecutionStatus::Ok,
                     "M3 warmup SwitchToHoistedLoop mismatch");
+            env3.jit.NotifyFrameBoundary();
         }
+        Require(env3.jit.GetStats().autoPromotions >= 3,
+                "M3 warmup must promote all three hoisted-loop test functions");
         ExecutionStatus s3;
         const int g0 = runInt1(env0, m0, "TestCallIntfHoistedArrayResize", 1, s0);
         const int g2 = runInt1(env2, m2, "TestCallIntfHoistedArrayResize", 1, s2);
@@ -1959,6 +1989,18 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
         Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && s3 == ExecutionStatus::Ok && w0 == 66 &&
                     w2 == 66 && w3 == 66,
                 "SwitchToHoistedLoop mismatch");
+        const int w2_0 = runInt2(env0, m0, "SwitchToHoistedLoop", 2, 3, s0);
+        const int w2_2 = runInt2(env2, m2, "SwitchToHoistedLoop", 2, 3, s2);
+        const int w2_3 = runInt2(env3, m3, "SwitchToHoistedLoop", 2, 3, s3);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && s3 == ExecutionStatus::Ok && w2_0 == 77 &&
+                    w2_2 == 77 && w2_3 == 77,
+                "SwitchToHoistedLoop(case 2) mismatch");
+        const int wd_0 = runInt2(env0, m0, "SwitchToHoistedLoop", 99, 3, s0);
+        const int wd_2 = runInt2(env2, m2, "SwitchToHoistedLoop", 99, 3, s2);
+        const int wd_3 = runInt2(env3, m3, "SwitchToHoistedLoop", 99, 3, s3);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && s3 == ExecutionStatus::Ok && wd_0 == -1 &&
+                    wd_2 == -1 && wd_3 == -1,
+                "SwitchToHoistedLoop(default) mismatch");
     }
     const int d0 = runI(env0, m0, "TestRefSelfAssignAndDtor", s0);
     const int d2 = runI(env2, m2, "TestRefSelfAssignAndDtor", s2);

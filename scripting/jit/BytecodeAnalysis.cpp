@@ -123,14 +123,12 @@ bool AnalyzeBytecode(asIScriptFunction* func, const JitConfig& config, FunctionA
                 }
             }
         } else if (op == asBC_JMPP) {
-            // Mark every following JMP inside the jump table as a target.
             std::size_t tablePos = pos + size;
             while (tablePos < length) {
                 const auto tblOp = static_cast<asEBCInstr>(bc[tablePos] & 0xFFu);
                 if (tblOp != asBC_JMP) {
                     break;
                 }
-                jumpTargets.insert(tablePos);
                 const int rel = ReadBcIntArg(bc + tablePos, 1);
                 const std::int64_t tblTarget = static_cast<std::int64_t>(tablePos) + 2 + rel;
                 if (tblTarget >= 0 && tblTarget < static_cast<std::int64_t>(length)) {
