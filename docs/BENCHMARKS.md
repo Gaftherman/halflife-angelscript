@@ -415,3 +415,8 @@ Counters confirmed effective fast paths on all three platforms: `stressA` `inlin
 ### Stage 18.5 `HL_AS_JIT_OPT_PATCH` Verdict
 
 The patch remains opt-in (`OFF` default). It delivers a lock-free `jitThinFunction` read and fixes the upstream AngelScript 2.39.0 `asBC_REFCPY`/`asBC_RefCpyV` self-assignment UAF, with modest throughput deltas on synthetic microbenchmarks (`0.5%` to `8%`, overlapping IQR noise on some cases). See `halflife-angelscript-stage18-evidence/18.5-patch/SUMMARY.md`.
+
+## Stage 18.8 Note: Guard-Miss Fast-Path Overhead and Pending Paired Comparison
+
+- In `scripting/jit/EmitTier2.cpp`, `notifyAdaptiveGuardMiss` is placed solely inside the cold `typeMissFallback` block after every arm `cmp`/`je` check in both poly-inline and mono-inline `EmitCallIntfPic`, adding zero instructions to the speculative hit fast path (recorded in `halflife-angelscript-stage18-8-evidence/working/req2-hit-path-proof.txt`).
+- Full 11-round paired randomized benchmarks plus fresh-process repeat comparing the frozen Stage 18.8 candidate against published Stage 18 (`f63bac3cd4cddc7ada9c65571127401f9140a167`) are executed by the independent Helium High verifier on the frozen SHA and stored in `halflife-angelscript-stage18-8-evidence/<sha>/pass1/`.

@@ -54,6 +54,9 @@ struct JitOptions {
     bool enableArrayLicm = false;
     bool enableRefcountElision = false;
     bool adaptiveAuto = false;
+    std::uint32_t adaptiveGuardMissThreshold = 16;
+    std::uint32_t adaptiveGuardWindowFrames = 16;
+    std::uint32_t adaptiveCooldownFrames = 60;
     bool enableTieredOsr = true;
     bool eager = false;
     bool eagerTier2 = false;
@@ -85,6 +88,8 @@ struct JitStats {
     std::uint64_t guardExits = 0;
     std::size_t autoPromotions = 0;
     std::size_t autoDemotions = 0;
+    std::size_t retiredFunctions = 0;
+    std::size_t retiredCodeBytes = 0;
 };
 
 class ScriptJitManager {
@@ -113,6 +118,8 @@ public:
     void SetSuppressPromotion(bool suppress) noexcept;
     void NotifyAdaptiveFault(asIScriptFunction* func) noexcept;
     void NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept;
+    void NotifyAdaptiveGuardMiss(asIScriptFunction* func, std::uint32_t generation) noexcept;
+    void ReclaimRetiredCode() noexcept;
     static void AdaptiveFaultTrampoline(void* userData, asIScriptFunction* func) noexcept;
 
     std::string FormatStatus() const;

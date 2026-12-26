@@ -130,6 +130,9 @@ struct JitConfig {
     bool enableArrayLicm = false;
     bool enableRefcountElision = false;
     bool adaptiveAuto = false;
+    std::uint32_t adaptiveGuardMissThreshold = 16;
+    std::uint32_t adaptiveGuardWindowFrames = 16;
+    std::uint32_t adaptiveCooldownFrames = 60;
     bool allowAvx2 = true;
     std::uint32_t backedgePollStride = 256;
     std::uint32_t entryPollSteps = 64;
@@ -164,6 +167,8 @@ struct JitCompilerStats {
     std::uint64_t guardExits = 0;
     std::size_t autoPromotions = 0;
     std::size_t autoDemotions = 0;
+    std::size_t retiredFunctions = 0;
+    std::size_t retiredCodeBytes = 0;
 };
 
 } // namespace hl::scripting::jit

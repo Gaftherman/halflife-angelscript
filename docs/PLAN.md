@@ -232,6 +232,16 @@ Implemented on `codex/hl1-stage18-jit-m2-m3-patch` from `aa4d816dbb7cdf6c2b1d6a7
 7. **18.6 `AdaptiveAuto` Mode 3:** Protected start, heat-based promotion capped at 2/frame, fault demotion with 60-frame cooldown, decoupled `steady_clock::now()`, poll-stride calibration (`4096`), `stage18_jit_ceiling_tests`, and `ctx` suspend fix achieving `90.5%-100.35%` of `M2` across Win32, Linux x86-32, and Win64.
 8. **18.7 Verification gates:** 13/13 valid non-equivalent mutants killed (`1` proven equivalent), updated docs, pending final Neon High review, independent 6-track Helium High verification (incl. 2,000 fresh holdouts per Release arch and live 6-plugin Win32/Linux x86 HLDS `c1a3a` in M1/M2/M3), publication, and green CI.
 
+## Stage 18.8. Validation Hardening (Local Candidate, Publication Pending Confirmation)
+
+Implemented on `codex/hl1-stage18-8-validation` from published Stage 18 `f63bac3cd4cddc7ada9c65571127401f9140a167` following [STAGE18.8-AGENT-PLAN.md](STAGE18.8-AGENT-PLAN.md):
+
+1. Upgraded `stage18_diff_fuzzer` (`rev=s18.8-v1`) with `--self-test`, `--timeout-lane`, ownership/GC/weakref verification, enforced exception category and line mapping, per-step traces, all-family metamorphic transforms, `--coverage-report`, and Stage 17 `M0` cross-build trace comparison (`64/64, diffs=0`).
+2. Wired live production `AdaptiveAuto` guard-miss notifications (`16/16/60` configurable defaults, generation pinning, window reset, cooldown, safe-point retired-code reclamation, zero hit-path instructions) and expanded `TestAdaptiveGuardMissProductionWiring` edge cases.
+3. Caught and fixed three real JIT bugs (`asBC_fTOi`/`asBC_iTOf`, `JitArrayOutOfBounds` message parity, and missing array list-init bail-to-VM opcodes enabling `SwitchToHoistedLoop` and `BoolBranchToHoistedLoop` Tier 2 promotion and loop hoisting).
+4. Completed 63-run Linux HLDS exit `139` single-variable isolation across Stage 0, Stage 17, Stage 18, and Stage 18.8 (proving offline `steamengine.cpp (3319)` trigger when omitting both `-nomaster` and `+sv_lan 1`, and 100% clean `rc=0` / `remaining_refs=0` with either flag).
+5. Verified 196/196 full updated CTest `OFF` and `ON` across all four platforms (`0` sanitizer findings). Remaining gates on frozen SHA: multi-ABI mutation matrix (`M01..M20`), Neon High review, independent Helium High 6-track verification (2,000 fresh holdouts per Release arch and 11-round paired benches vs `f63bac3`). Publication to `exp/angelscript-hl1` remains pending explicit owner confirmation.
+
 ## Stage 19 and Stage 20 Roadmap (Planned)
 
 - **Stage 19:** Full category port of all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind general macro `HL_SCRIPTED_WEAPONS` (replacing the `CRpg` cast in `dlls/client.cpp:1802-1803` with a virtual method), zero C++ weapon symbols, and A/B HLDS 1:1 parity.

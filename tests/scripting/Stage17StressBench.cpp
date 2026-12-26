@@ -1952,18 +1952,39 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
         };
         Require(funcHasOpcode(m2->GetFunctionByName("SwitchToHoistedLoop"), asBC_JMPP),
                 "SwitchToHoistedLoop must emit asBC_JMPP");
+        const std::size_t beforeGrowPromo = env3.jit.GetStats().autoPromotions;
         for (int w = 0; w < 30; ++w) {
             ExecutionStatus sw;
             Require(runInt1(env3, m3, "TestCallIntfHoistedArrayResize", 1, sw) == 1699 && sw == ExecutionStatus::Ok,
                     "M3 warmup grow resize mismatch");
+            env3.jit.NotifyFrameBoundary();
+        }
+        Require(env3.jit.GetStats().autoPromotions >= beforeGrowPromo + 2,
+                "M3 warmup must promote TestCallIntfHoistedArrayResize and its callee");
+        const std::size_t beforeBoolPromo = env3.jit.GetStats().autoPromotions;
+        const std::size_t beforeBoolHoisted = env3.jit.GetStats().hoistedGuards;
+        for (int w = 0; w < 30; ++w) {
+            ExecutionStatus sw;
             Require(runBoolInt(env3, m3, "BoolBranchToHoistedLoop", false, 3, sw) == 60 && sw == ExecutionStatus::Ok,
                     "M3 warmup BoolBranchToHoistedLoop mismatch");
+            env3.jit.NotifyFrameBoundary();
+        }
+        Require(env3.jit.GetStats().autoPromotions >= beforeBoolPromo + 1,
+                "M3 warmup must promote BoolBranchToHoistedLoop");
+        Require(env3.jit.GetStats().hoistedGuards >= beforeBoolHoisted + 1,
+                "M3 warmup must hoist BoolBranchToHoistedLoop");
+        const std::size_t beforeSwitchPromo = env3.jit.GetStats().autoPromotions;
+        const std::size_t beforeSwitchHoisted = env3.jit.GetStats().hoistedGuards;
+        for (int w = 0; w < 40; ++w) {
+            ExecutionStatus sw;
             Require(runInt2(env3, m3, "SwitchToHoistedLoop", 0, 3, sw) == 66 && sw == ExecutionStatus::Ok,
                     "M3 warmup SwitchToHoistedLoop mismatch");
             env3.jit.NotifyFrameBoundary();
         }
-        Require(env3.jit.GetStats().autoPromotions >= 3,
-                "M3 warmup must promote all three hoisted-loop test functions");
+        Require(env3.jit.GetStats().autoPromotions >= beforeSwitchPromo + 1,
+                "M3 warmup must promote SwitchToHoistedLoop");
+        Require(env3.jit.GetStats().hoistedGuards >= beforeSwitchHoisted + 1,
+                "M3 warmup must hoist SwitchToHoistedLoop");
         ExecutionStatus s3;
         const int g0 = runInt1(env0, m0, "TestCallIntfHoistedArrayResize", 1, s0);
         const int g2 = runInt1(env2, m2, "TestCallIntfHoistedArrayResize", 1, s2);

@@ -12,9 +12,12 @@ namespace hl::scripting::jit {
 
 struct Tier2CompileHooks {
     void* userData = nullptr;
+    std::uint32_t codeGeneration = 0;
     void (*registerInlineDep)(void* userData, asIScriptFunction* callee, asIScriptFunction* caller) = nullptr;
     void (*registerInlineModuleDep)(void* userData, asIScriptModule* depModule, asIScriptFunction* caller) = nullptr;
     JitInlineCacheSlot* (*allocPicSlot)(void* userData, asIScriptFunction* caller) = nullptr;
+    void (*notifyAdaptiveGuardMiss)(void* userData, asIScriptFunction* func,
+                                    std::uint32_t generation) noexcept = nullptr;
 };
 
 using FastThinVoidFn = void (*)(void* obj);

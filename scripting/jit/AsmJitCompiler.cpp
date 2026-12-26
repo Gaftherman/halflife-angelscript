@@ -76,6 +76,65 @@ void AsmJitCompiler::NotifyFrameBoundary() noexcept {
     std::lock_guard<std::mutex> lock(m_mutex);
     ++m_frameIndex;
     m_promotionsThisFrame = 0;
+    if (asGetActiveContext() == nullptr) {
+        ReclaimRetiredLocked(m_frameIndex);
+    }
+}
+
+void AsmJitCompiler::ReclaimRetiredCode() noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (asGetActiveContext() == nullptr) {
+        ReclaimRetiredLocked(m_frameIndex + 1);
+    }
+}
+
+void AsmJitCompiler::RetireEntryLocked(asIScriptFunction* func, asJITFunction jitFunc) noexcept {
+    if (func == nullptr || jitFunc == nullptr || jitFunc == &LazyCompileTrampoline) {
+        return;
+    }
+    std::size_t bytes = 0;
+    auto it = m_entries.find(jitFunc);
+    if (it != m_entries.end()) {
+        bytes = it->second.codeSize + it->second.thinCodeSize;
+    }
+    auto& list = m_retiredByFunc[func];
+    for (const RetiredEntry& existing : list) {
+        if (existing.code == jitFunc) {
+            return;
+        }
+    }
+    list.push_back(RetiredEntry{jitFunc, m_frameIndex, bytes});
+    ++m_stats.retiredFunctions;
+    m_stats.retiredCodeBytes += bytes;
+}
+
+void AsmJitCompiler::ReclaimRetiredLocked(std::uint64_t safeBeforeFrame) noexcept {
+    for (auto it = m_retiredByFunc.begin(); it != m_retiredByFunc.end();) {
+        auto& list = it->second;
+        for (std::size_t i = 0; i < list.size();) {
+            if (list[i].retiredAtFrame < safeBeforeFrame) {
+                const RetiredEntry ent = list[i];
+                list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+                if (m_stats.retiredFunctions > 0) {
+                    --m_stats.retiredFunctions;
+                }
+                if (m_stats.retiredCodeBytes >= ent.codeSize) {
+                    m_stats.retiredCodeBytes -= ent.codeSize;
+                } else {
+                    m_stats.retiredCodeBytes = 0;
+                }
+                ClearPicRefsLocked(nullptr, ent.code);
+                ReleaseEntryLocked(ent.code);
+            } else {
+                ++i;
+            }
+        }
+        if (list.empty()) {
+            it = m_retiredByFunc.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 void AsmJitCompiler::SetSuppressPromotion(bool suppress) noexcept {
@@ -83,17 +142,12 @@ void AsmJitCompiler::SetSuppressPromotion(bool suppress) noexcept {
     m_suppressPromotion = suppress;
 }
 
-void AsmJitCompiler::NotifyAdaptiveFault(asIScriptFunction* func) noexcept {
-    if (func == nullptr) {
-        return;
-    }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_config.adaptiveAuto) {
-        return;
-    }
+void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     auto& st = m_adaptiveState[func];
     ++st.instabilityCount;
-    st.cooldownUntilFrame = m_frameIndex + 60;
+    st.guardMissCount = 0;
+    st.guardWindowStartFrame = m_frameIndex;
+    st.cooldownUntilFrame = m_frameIndex + m_config.adaptiveCooldownFrames;
     auto osrIt = m_osrSlots.find(func);
     asJITFunction activeTier2 =
         (osrIt != m_osrSlots.end() && osrIt->second != nullptr) ? osrIt->second->tier2Fn : nullptr;
@@ -107,9 +161,10 @@ void AsmJitCompiler::NotifyAdaptiveFault(asIScriptFunction* func) noexcept {
         fallbackTier1 = t1It->second;
     }
     if (activeTier2 != nullptr && activeTier2 != fallbackTier1) {
-        m_retiredByFunc[func].push_back(activeTier2);
+        RetireEntryLocked(func, activeTier2);
     }
     ClearPicRefsLocked(func, activeTier2);
+    InvalidateInlineDependentsLocked(func);
     m_thinVoidByFunc.erase(func);
     if (impl->scriptData != nullptr) {
         impl->scriptData->jitFunction = fallbackTier1;
@@ -125,27 +180,60 @@ void AsmJitCompiler::NotifyAdaptiveFault(asIScriptFunction* func) noexcept {
         std::atomic_ref<std::int32_t> failedRef(osrIt->second->failed);
         failedRef.store(0, std::memory_order_release);
     }
+    ++st.codeGeneration;
     st.promoted = false;
     ++m_stats.autoDemotions;
     m_codeEpoch.fetch_add(1, std::memory_order_release);
 }
 
-void AsmJitCompiler::NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept {
-    bool shouldDemote = false;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        ++m_stats.guardExits;
-        if (m_config.adaptiveAuto && func != nullptr) {
-            auto& st = m_adaptiveState[func];
-            ++st.guardMissCount;
-            if (st.promoted && st.guardMissCount >= 16u) {
-                st.guardMissCount = 0;
-                shouldDemote = true;
-            }
-        }
+void AsmJitCompiler::NotifyAdaptiveFault(asIScriptFunction* func) noexcept {
+    if (func == nullptr) {
+        return;
     }
-    if (shouldDemote) {
-        NotifyAdaptiveFault(func);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_config.adaptiveAuto) {
+        return;
+    }
+    DemoteAdaptiveLocked(func);
+}
+
+void AsmJitCompiler::NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept {
+    NotifyAdaptiveGuardMiss(func, 0u);
+}
+
+void AsmJitCompiler::NotifyAdaptiveGuardMiss(asIScriptFunction* func, std::uint32_t generation) noexcept {
+    if (func == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_config.adaptiveAuto) {
+        return;
+    }
+    auto it = m_adaptiveState.find(func);
+    if (it == m_adaptiveState.end() || !it->second.promoted) {
+        return;
+    }
+    if (generation != 0u && it->second.codeGeneration != generation) {
+        return;
+    }
+    ++m_stats.guardExits;
+    const std::uint32_t window = m_config.adaptiveGuardWindowFrames > 0u ? m_config.adaptiveGuardWindowFrames : 16u;
+    const std::uint32_t threshold =
+        m_config.adaptiveGuardMissThreshold > 0u ? m_config.adaptiveGuardMissThreshold : 16u;
+    if (it->second.guardMissCount == 0u || (m_frameIndex - it->second.guardWindowStartFrame) >= window) {
+        it->second.guardMissCount = 0u;
+        it->second.guardWindowStartFrame = m_frameIndex;
+    }
+    ++it->second.guardMissCount;
+    if (it->second.guardMissCount >= threshold) {
+        DemoteAdaptiveLocked(func);
+    }
+}
+
+void AsmJitCompiler::NotifyAdaptiveGuardMissThunk(void* userData, asIScriptFunction* func,
+                                                  std::uint32_t generation) noexcept {
+    if (userData != nullptr) {
+        static_cast<AsmJitCompiler*>(userData)->NotifyAdaptiveGuardMiss(func, generation);
     }
 }
 
@@ -326,7 +414,7 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
                 continue;
             }
             ClearPicRefsLocked(caller, curJit);
-            m_retiredByFunc[caller].push_back(curJit);
+            RetireEntryLocked(caller, curJit);
             asJITFunction fallback = nullptr;
             if (auto t1It = m_tier1ByFunc.find(caller); t1It != m_tier1ByFunc.end()) {
                 fallback = t1It->second;
@@ -373,7 +461,7 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
             auto eIt = m_entries.find(curJit);
             if (eIt != m_entries.end() && eIt->second.isTier2 && eIt->second.func == caller) {
                 ClearPicRefsLocked(caller, curJit);
-                m_retiredByFunc[caller].push_back(curJit);
+                RetireEntryLocked(caller, curJit);
                 asJITFunction fallback = nullptr;
                 if (auto t1It = m_tier1ByFunc.find(caller); t1It != m_tier1ByFunc.end()) {
                     fallback = t1It->second;
@@ -441,7 +529,7 @@ FastThinVoidFn AsmJitCompiler::CompileThinVoidLocked(asIScriptFunction* scriptFu
 }
 
 asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
-                                                 const JitConfig* overrideCfg) {
+                                                 const JitConfig* overrideCfg, std::uint32_t codeGeneration) {
     const JitConfig& effectiveCfg = (overrideCfg != nullptr) ? *overrideCfg : m_config;
     const auto tStart = std::chrono::steady_clock::now();
     outCodeSize = 0;
@@ -525,9 +613,11 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
 
     Tier2CompileHooks hooks;
     hooks.userData = this;
+    hooks.codeGeneration = codeGeneration;
     hooks.registerInlineDep = &AsmJitCompiler::RegisterInlineDepThunk;
     hooks.registerInlineModuleDep = &AsmJitCompiler::RegisterInlineModuleDepThunk;
     hooks.allocPicSlot = &AsmJitCompiler::AllocPicSlotThunk;
+    hooks.notifyAdaptiveGuardMiss = effectiveCfg.adaptiveAuto ? &AsmJitCompiler::NotifyAdaptiveGuardMissThunk : nullptr;
 
     asmjit::x86::Compiler cc(&code);
     if (!EmitTier2Function(cc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats, &hooks)) {
@@ -599,8 +689,13 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 promoCfg.entVarsUnchecked = false;
                 cfgPtr = &promoCfg;
             }
+            std::uint32_t promoGen = 0u;
+            if (m_config.adaptiveAuto) {
+                auto& st = m_adaptiveState[slot->func];
+                promoGen = st.codeGeneration + 1u;
+            }
             std::size_t codeSize = 0;
-            tier2 = CompileTier2Locked(slot->func, codeSize, cfgPtr);
+            tier2 = CompileTier2Locked(slot->func, codeSize, cfgPtr, promoGen);
             if (tier2 != nullptr) {
                 asJITFunction oldFn = impl->scriptData != nullptr ? impl->scriptData->jitFunction : nullptr;
                 asJITFunction retainedTier1 = nullptr;
@@ -611,7 +706,7 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                     }
                 }
                 if (oldFn != nullptr && oldFn != &LazyCompileTrampoline && oldFn != tier2 && oldFn != retainedTier1) {
-                    m_retiredByFunc[slot->func].push_back(oldFn);
+                    RetireEntryLocked(slot->func, oldFn);
                 }
                 ClearPicRefsLocked(slot->func, oldFn);
                 std::size_t thinCodeSize = 0;
@@ -627,6 +722,9 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 ++m_stats.osrUpgrades;
                 if (m_config.adaptiveAuto) {
                     auto& st = m_adaptiveState[slot->func];
+                    st.codeGeneration = promoGen;
+                    st.guardMissCount = 0u;
+                    st.guardWindowStartFrame = m_frameIndex;
                     st.promoted = true;
                     ++m_promotionsThisFrame;
                     ++m_stats.autoPromotions;
@@ -935,8 +1033,8 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
             bool alreadyRetired = false;
             auto retChk = m_retiredByFunc.find(scriptFunc);
             if (retChk != m_retiredByFunc.end()) {
-                for (asJITFunction oldFn : retChk->second) {
-                    if (oldFn == t1Fn) {
+                for (const RetiredEntry& oldEnt : retChk->second) {
+                    if (oldEnt.code == t1Fn) {
                         alreadyRetired = true;
                         break;
                     }
@@ -960,9 +1058,17 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     }
     auto retIt = m_retiredByFunc.find(scriptFunc);
     if (retIt != m_retiredByFunc.end()) {
-        for (asJITFunction oldFn : retIt->second) {
-            ClearPicRefsLocked(nullptr, oldFn);
-            ReleaseEntryLocked(oldFn);
+        for (const RetiredEntry& oldEnt : retIt->second) {
+            if (m_stats.retiredFunctions > 0) {
+                --m_stats.retiredFunctions;
+            }
+            if (m_stats.retiredCodeBytes >= oldEnt.codeSize) {
+                m_stats.retiredCodeBytes -= oldEnt.codeSize;
+            } else {
+                m_stats.retiredCodeBytes = 0;
+            }
+            ClearPicRefsLocked(nullptr, oldEnt.code);
+            ReleaseEntryLocked(oldEnt.code);
         }
         m_retiredByFunc.erase(retIt);
     }

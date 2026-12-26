@@ -90,7 +90,8 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 15 | **Finished, published, and verified** | Published at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`; 5/5 workflows green (`51852429146`, `51852429129`, `51852429208`, `51852429203`, `51852429159`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage15-evidence/publish/RELEASE.md`. |
 | 16 | **Finished, published, and verified** | Published at `92c6d2f9f25e353cd763e43fb3a45e28639ce114`; 5/5 workflows green (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`. |
 | 17 | **Finished, published, and verified** | Published at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`; 5/5 workflows green; evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage17-evidence/publish/RELEASE.md`. |
-| 18 | **Candidate frozen (pending final review/verifier/CI)** | Branch `codex/hl1-stage18-jit-m2-m3-patch` from `aa4d816`; Phases 18.0-18.6 verified on all 4 platforms (`OFF` & `ON`), mutation testing `13/13` killed (`1` proven equivalent); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/`. |
+| 18 | **Finished, published, and verified** | Published at `f63bac3cd4cddc7ada9c65571127401f9140a167`; 5/5 workflows green (`51989214240`, `51989214378`, `51989214348`, `51989214292`, `51989214222`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/publish/RELEASE.md`. |
+| 18.8 | **Local candidate (publication pending confirmation)** | Branch `codex/hl1-stage18-8-validation` from `f63bac3`; 3 real JIT bugs fixed, M3 guard-miss wiring (`16/16/60`), 63-run Linux HLDS `139` isolation, Stage 17 `M0` comparison (`64/64`), 196/196 CTest `OFF` & `ON`; pending `M01..M20` mutation matrix, Neon High review, and Helium High 6-track verifier. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
 
@@ -289,6 +290,14 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
 - **Scope:** Concurrent `MaxPerf` (M2) and `AdaptiveAuto` (M3) across server and client, `FastThinVoidFn`, 4-way poly inlining, selective native sync, `NativeEffectFlags`, array LICM, handle idiom elision, poll-stride calibration (`4096`), `stage18_diff_fuzzer`, `stage18_jit_ceiling_tests`, mutation ledger (`13/13` killed, `1` equivalent), and CI job `stage4-linux-x64-jit-opt-patch-sanitizers`.
 - **Evidence root:** `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/` (`18.0-control/`, `18.5-patch/`, `18.6-adaptive/`, `mutations/LEDGER.md`, `reviews/`, `pass1/`, `publish/`).
 - **Pending:** Final Neon High read-only review, independent 6-track Helium High verification (incl. 2,000 fresh holdouts per Release arch and live 6-plugin Win32/Linux x86 HLDS `c1a3a` in M1/M2/M3), fast-forward publication to `exp/angelscript-hl1`, and green CI.
+
+## Stage 18.8 Validation Candidate (`codex/hl1-stage18-8-validation`)
+
+- **Base SHA:** `f63bac3cd4cddc7ada9c65571127401f9140a167` (Stage 18 published on `exp/angelscript-hl1`, left untouched pending explicit publication confirmation).
+- **Submodules (immutable):** `external/angelscript` `4857f0b48a3122967478417c1270ecef1f4fe590`, `external/asbind20` `345570625e978efc0fe1a6f1536f9450490708a4`, `external/asmjit` `c5e044a02494a0f01c2399940b7cd50e59880d67`.
+- **Evidence root:** `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-8-evidence/`.
+- **Verified pre-freeze results:** 196/196 CTest `OFF` & `ON` across Win32 (`23/23` each), Win64 (`26/26` each), Linux x86-32 (`23/23` each), Linux x64 strict ASan/LSan/UBSan (`26/26` each, `0` findings); Stage 17 `M0` cross-build trace comparison (`64/64, diffs=0`); Win32 `OFF` == Win64 `ON` trace determinism (`802EB742...`); 63-run Linux HLDS exit `139` isolation matrix (proving `-nomaster`/`+sv_lan 1` offline `steamengine.cpp (3319)` trigger across all four binaries and clean `rc=0` / `remaining_refs=0` with either flag).
+- **Pending on frozen SHA:** Multi-ABI mutation matrix (`M01..M20`), Neon High read-only review, independent Helium High 6-track verifier (2,000 fresh holdouts per Release arch, 11-round paired benches vs `f63bac3`, live HLDS/client parity), and owner confirmation before any push or fast-forward.
 
 ## Candidate Record Template
 

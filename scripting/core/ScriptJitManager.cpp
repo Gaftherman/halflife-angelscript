@@ -102,6 +102,8 @@ JitStats CopyStats(const jit::JitCompilerStats& src) noexcept {
     dst.guardExits = src.guardExits;
     dst.autoPromotions = src.autoPromotions;
     dst.autoDemotions = src.autoDemotions;
+    dst.retiredFunctions = src.retiredFunctions;
+    dst.retiredCodeBytes = src.retiredCodeBytes;
     return dst;
 }
 
@@ -201,6 +203,9 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.enableArrayLicm = false;
         opts.enableRefcountElision = false;
         opts.adaptiveAuto = true;
+        opts.adaptiveGuardMissThreshold = 16;
+        opts.adaptiveGuardWindowFrames = 16;
+        opts.adaptiveCooldownFrames = 60;
         opts.enableTieredOsr = true;
         opts.eager = false;
         opts.eagerTier2 = false;
@@ -338,6 +343,9 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.enableArrayLicm = options.enableArrayLicm && fastPathsAllowed;
     cfg.enableRefcountElision = options.enableRefcountElision && fastPathsAllowed;
     cfg.adaptiveAuto = options.adaptiveAuto;
+    cfg.adaptiveGuardMissThreshold = options.adaptiveGuardMissThreshold;
+    cfg.adaptiveGuardWindowFrames = options.adaptiveGuardWindowFrames;
+    cfg.adaptiveCooldownFrames = options.adaptiveCooldownFrames;
     cfg.backedgePollStride = options.backedgePollStride > 0 ? options.backedgePollStride : 256u;
     cfg.arrayAccessFastPath = options.arrayAccessFastPath && fastPathsAllowed;
     if (cfg.arrayAccessFastPath) {
@@ -487,6 +495,22 @@ void ScriptJitManager::NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept
 #endif
 }
 
+void ScriptJitManager::NotifyAdaptiveGuardMiss(asIScriptFunction* func, std::uint32_t generation) noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->NotifyAdaptiveGuardMiss(func, generation);
+    }
+#endif
+}
+
+void ScriptJitManager::ReclaimRetiredCode() noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->ReclaimRetiredCode();
+    }
+#endif
+}
+
 void ScriptJitManager::AdaptiveFaultTrampoline(void* userData, asIScriptFunction* func) noexcept {
     if (userData != nullptr) {
         static_cast<ScriptJitManager*>(userData)->NotifyAdaptiveFault(func);
@@ -507,7 +531,8 @@ std::string ScriptJitManager::FormatStatus() const {
         << " pic_sites=" << s.picSites << " inlined_callees=" << s.inlinedCallees
         << " hoisted_guards=" << s.hoistedGuards << " fast_entries=" << s.fastEntries << " compile_us=" << s.compileUs
         << " thin_entries=" << s.thinEntries << " thin_misses=" << s.thinMisses << " guard_exits=" << s.guardExits
-        << " auto_promotions=" << s.autoPromotions << " auto_demotions=" << s.autoDemotions;
+        << " auto_promotions=" << s.autoPromotions << " auto_demotions=" << s.autoDemotions
+        << " retired_funcs=" << s.retiredFunctions << " retired_bytes=" << s.retiredCodeBytes;
     return oss.str();
 }
 

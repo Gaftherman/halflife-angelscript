@@ -261,6 +261,7 @@ if(HL_BUILD_STAGE4_TESTS)
   target_include_directories(stage18_diff_fuzzer PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
   target_compile_features(stage18_diff_fuzzer PRIVATE cxx_std_20)
   target_link_libraries(stage18_diff_fuzzer PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
+  target_sources(stage18_diff_fuzzer PRIVATE "${HL_AS_ADDON_DIR}/weakref/weakref.cpp")
   set_target_properties(stage18_diff_fuzzer PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
@@ -284,7 +285,7 @@ if(HL_BUILD_STAGE4_TESTS)
       -fno-omit-frame-pointer
     )
   endif()
-  add_test(NAME stage18_diff_fuzzer COMMAND stage18_diff_fuzzer --count 64)
+  add_test(NAME stage18_diff_fuzzer COMMAND stage18_diff_fuzzer --self-test --timeout-lane --count 64)
 
   add_executable(stage18_jit_ceiling_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18JitCeilingTests.cpp")
   target_include_directories(stage18_jit_ceiling_tests PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")

@@ -537,7 +537,7 @@ asDWORD JitDivZero(asSVMRegisters* regs, asDWORD* curIp) {
 asDWORD JitArrayOutOfBounds(asSVMRegisters* regs, asDWORD* curIp) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
     regs->programPointer = curIp;
-    ctx->SetInternalException(TXT_OUT_OF_BOUNDS);
+    ctx->SetInternalException("Index out of bounds");
     return 1u;
 }
 

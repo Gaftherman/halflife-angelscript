@@ -54,6 +54,8 @@ public:
     void SetSuppressPromotion(bool suppress) noexcept;
     void NotifyAdaptiveFault(asIScriptFunction* func) noexcept;
     void NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept;
+    void NotifyAdaptiveGuardMiss(asIScriptFunction* func, std::uint32_t generation) noexcept;
+    void ReclaimRetiredCode() noexcept;
     FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
     void RecordThinEntry() noexcept {
         // Single-threaded engine execution invariant avoids locked RMW on hot thin calls.
@@ -87,17 +89,30 @@ private:
         std::uint64_t callCount = 0;
         std::uint64_t stableExecutions = 0;
         std::uint32_t guardMissCount = 0;
+        std::uint64_t guardWindowStartFrame = 0;
+        std::uint32_t codeGeneration = 0;
         std::uint32_t instabilityCount = 0;
         std::uint64_t cooldownUntilFrame = 0;
         bool promoted = false;
     };
 
+    struct RetiredEntry {
+        asJITFunction code = nullptr;
+        std::uint64_t retiredAtFrame = 0;
+        std::size_t codeSize = 0;
+    };
+
     asJITFunction CompileTier1Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize, Tier1OsrSlot* osrSlot);
     asJITFunction CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
-                                     const JitConfig* overrideCfg = nullptr);
+                                     const JitConfig* overrideCfg = nullptr, std::uint32_t codeGeneration = 0);
     FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
                                          const JitConfig* overrideCfg = nullptr);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
+    void RetireEntryLocked(asIScriptFunction* func, asJITFunction jitFunc) noexcept;
+    void ReclaimRetiredLocked(std::uint64_t safeBeforeFrame) noexcept;
+    void DemoteAdaptiveLocked(asIScriptFunction* func) noexcept;
+    static void NotifyAdaptiveGuardMissThunk(void* userData, asIScriptFunction* func,
+                                             std::uint32_t generation) noexcept;
     static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
     static void RegisterInlineModuleDepThunk(void* userData, asIScriptModule* depModule, asIScriptFunction* caller);
     static JitInlineCacheSlot* AllocPicSlotThunk(void* userData, asIScriptFunction* caller);
@@ -118,7 +133,7 @@ private:
     std::unordered_map<asJITFunction, CompiledEntry> m_entries;
     std::unordered_map<asIScriptFunction*, asJITFunction> m_tier1ByFunc;
     std::unordered_map<asIScriptFunction*, FastThinVoidFn> m_thinVoidByFunc;
-    std::unordered_map<asIScriptFunction*, std::vector<asJITFunction>> m_retiredByFunc;
+    std::unordered_map<asIScriptFunction*, std::vector<RetiredEntry>> m_retiredByFunc;
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;
     std::unordered_map<asIScriptFunction*, std::vector<asIScriptFunction*>> m_inlineDependents;

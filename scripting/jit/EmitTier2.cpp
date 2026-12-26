@@ -268,6 +268,10 @@ bool IsSupportedTier2Opcode(asEBCInstr op) noexcept {
     case asBC_ChkNullS:
     case asBC_CmpPtr:
     case asBC_ALLOC:
+    case asBC_AllocMem:
+    case asBC_SetListSize:
+    case asBC_PshListElmnt:
+    case asBC_SetListType:
     case asBC_FREE:
     case asBC_Cast:
     case asBC_REFCPY:
@@ -1180,6 +1184,16 @@ struct Tier2Context {
         }
     }
 
+    void StoreAny32FromXmm(short slot, const asmjit::x86::Vec& src) {
+        if (auto it = floatRegs.find(slot); it != floatRegs.end()) {
+            cc.movss(it->second, src);
+        } else if (auto iit = intRegs.find(slot); iit != intRegs.end()) {
+            cc.movd(iit->second, src);
+        } else {
+            cc.movss(FpSlot(slot, 4), src);
+        }
+    }
+
     void StoreIntVal(short slot, const asmjit::x86::Gp& src) {
         if (auto it = intRegs.find(slot); it != intRegs.end()) {
             cc.mov(it->second, src);
@@ -1584,6 +1598,9 @@ struct Tier2Context {
                 markWord(ReadBcSWordArg1(ip), scalarFloatWords);
             } else if (inst.opcode == asBC_NEGf || inst.opcode == asBC_CMPIf) {
                 markWord(ReadBcSWordArg0(ip), scalarFloatWords);
+            } else if (inst.opcode == asBC_fTOi || inst.opcode == asBC_fTOu || inst.opcode == asBC_iTOf ||
+                       inst.opcode == asBC_uTOf) {
+                markWord(ReadBcSWordArg0(ip), taintedWords);
             }
         }
 
@@ -4916,6 +4933,8 @@ struct Tier2Context {
             if (!arms.empty()) {
                 MaterializeVReg();
                 FlushVStack();
+                asmjit::Label nullFallback = cc.new_label();
+                asmjit::Label typeMissFallback = cc.new_label();
                 asmjit::Label picFallback = cc.new_label();
                 asmjit::Label done = cc.new_label();
 
@@ -4923,7 +4942,7 @@ struct Tier2Context {
                 asmjit::x86::Gp gOt = cc.new_gp_ptr("t2_pi_got");
                 cc.mov(gObj, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
                 cc.test(gObj, gObj);
-                cc.jz(picFallback);
+                cc.jz(nullFallback);
                 cc.mov(gOt, asmjit::x86::ptr(gObj, static_cast<std::int32_t>(kScriptObjObjType),
                                              static_cast<std::uint32_t>(kPtrBytes)));
 
@@ -4935,7 +4954,7 @@ struct Tier2Context {
                     cc.cmp(gOt, gExp);
                     cc.je(armLabels[w]);
                 }
-                cc.jmp(picFallback);
+                cc.jmp(typeMissFallback);
 
                 for (std::size_t w = 0; w < arms.size(); ++w) {
                     PolyArm& arm = arms[w];
@@ -4947,11 +4966,11 @@ struct Tier2Context {
                                             static_cast<std::uint32_t>(kPtrBytes)));
                         if (ep.writes && !config.entVars.unchecked) {
                             asmjit::x86::Gp st = cc.new_gp32("t2_pi_evs");
-                            EmitEntVarsCheckRaw(wrap, ep.rawReg, &st, picFallback);
+                            EmitEntVarsCheckRaw(wrap, ep.rawReg, &st, nullFallback);
                             cc.cmp(st, asmjit::imm(2));
-                            cc.jl(picFallback);
+                            cc.jl(nullFallback);
                         } else {
-                            EmitEntVarsCheckRaw(wrap, ep.rawReg, nullptr, picFallback);
+                            EmitEntVarsCheckRaw(wrap, ep.rawReg, nullptr, nullFallback);
                         }
                     }
                     if (!arm.plan.noCallerStackEscape) {
@@ -4974,6 +4993,18 @@ struct Tier2Context {
                     cc.jmp(done);
                 }
 
+                cc.bind(typeMissFallback);
+                if (config.adaptiveAuto && hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
+                    asmjit::InvokeNode* missCall = nullptr;
+                    cc.invoke(asmjit::Out(missCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
+                              asmjit::FuncSignature::build<void, void*, void*, std::uint32_t>());
+                    missCall->set_arg(0, asmjit::imm(hooks->userData));
+                    missCall->set_arg(1, asmjit::imm(func));
+                    missCall->set_arg(2, asmjit::imm(hooks->codeGeneration));
+                }
+                cc.jmp(picFallback);
+
+                cc.bind(nullFallback);
                 cc.bind(picFallback);
                 SyncAllRegsToFrame();
                 cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
@@ -5004,6 +5035,8 @@ struct Tier2Context {
             if (target != nullptr && AnalyzeInlineCallee(target, 0, expectedType, plan)) {
                 MaterializeVReg();
                 FlushVStack();
+                asmjit::Label nullFallback = cc.new_label();
+                asmjit::Label typeMissFallback = cc.new_label();
                 asmjit::Label picFallback = cc.new_label();
                 asmjit::Label done = cc.new_label();
 
@@ -5011,13 +5044,13 @@ struct Tier2Context {
                 asmjit::x86::Gp gOt = cc.new_gp_ptr("t2_pi_got");
                 cc.mov(gObj, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
                 cc.test(gObj, gObj);
-                cc.jz(picFallback);
+                cc.jz(nullFallback);
                 cc.mov(gOt, asmjit::x86::ptr(gObj, static_cast<std::int32_t>(kScriptObjObjType),
                                              static_cast<std::uint32_t>(kPtrBytes)));
                 asmjit::x86::Gp gExpected = cc.new_gp_ptr("t2_pi_gexp");
                 cc.mov(gExpected, asmjit::imm(expectedType));
                 cc.cmp(gOt, gExpected);
-                cc.jne(picFallback);
+                cc.jne(typeMissFallback);
 
                 for (auto& ep : plan.evParams) {
                     asmjit::x86::Gp wrap = cc.new_gp_ptr("t2_pi_evw");
@@ -5026,11 +5059,11 @@ struct Tier2Context {
                            SpSlot((-ep.slot) * static_cast<int>(kWordBytes), static_cast<std::uint32_t>(kPtrBytes)));
                     if (ep.writes && !config.entVars.unchecked) {
                         asmjit::x86::Gp st = cc.new_gp32("t2_pi_evs");
-                        EmitEntVarsCheckRaw(wrap, ep.rawReg, &st, picFallback);
+                        EmitEntVarsCheckRaw(wrap, ep.rawReg, &st, nullFallback);
                         cc.cmp(st, asmjit::imm(2));
-                        cc.jl(picFallback);
+                        cc.jl(nullFallback);
                     } else {
-                        EmitEntVarsCheckRaw(wrap, ep.rawReg, nullptr, picFallback);
+                        EmitEntVarsCheckRaw(wrap, ep.rawReg, nullptr, nullFallback);
                     }
                 }
 
@@ -5043,6 +5076,18 @@ struct Tier2Context {
                 ++stats.inlinedCallees;
                 cc.jmp(done);
 
+                cc.bind(typeMissFallback);
+                if (config.adaptiveAuto && hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
+                    asmjit::InvokeNode* missCall = nullptr;
+                    cc.invoke(asmjit::Out(missCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
+                              asmjit::FuncSignature::build<void, void*, void*, std::uint32_t>());
+                    missCall->set_arg(0, asmjit::imm(hooks->userData));
+                    missCall->set_arg(1, asmjit::imm(func));
+                    missCall->set_arg(2, asmjit::imm(hooks->codeGeneration));
+                }
+                cc.jmp(picFallback);
+
+                cc.bind(nullFallback);
                 cc.bind(picFallback);
                 SyncAllRegsToFrame();
                 cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
@@ -6092,8 +6137,8 @@ struct Tier2Context {
             const std::size_t idx = work.back();
             work.pop_back();
             const auto& rinst = analysis.insts[idx];
-            if (rinst.opcode != asBC_JMP && rinst.opcode != asBC_RET && idx + 1 < analysis.insts.size() &&
-                !reachable[idx + 1]) {
+            if (rinst.opcode != asBC_JMP && rinst.opcode != asBC_JMPP && rinst.opcode != asBC_RET &&
+                idx + 1 < analysis.insts.size() && !reachable[idx + 1]) {
                 reachable[idx + 1] = true;
                 work.push_back(idx + 1);
             }
@@ -7612,7 +7657,7 @@ struct Tier2Context {
                 asmjit::x86::Vec v = cc.new_xmm("t2_itof_v");
                 LoadAny32(i, s);
                 cc.cvtsi2ss(v, i);
-                StoreFloatVal(s, v);
+                StoreAny32FromXmm(s, v);
                 break;
             }
             case asBC_fTOi: {
@@ -7621,7 +7666,7 @@ struct Tier2Context {
                 asmjit::x86::Gp v = cc.new_gp32("t2_ftoi_v");
                 LoadFloatVal(f, s);
                 cc.cvttss2si(v, f);
-                StoreIntVal(s, v);
+                StoreAny32(s, v);
                 break;
             }
             case asBC_sbTOi: {
@@ -8319,6 +8364,10 @@ struct Tier2Context {
                 break;
             }
             case asBC_ALLOC:
+            case asBC_AllocMem:
+            case asBC_SetListSize:
+            case asBC_PshListElmnt:
+            case asBC_SetListType:
             case asBC_Cast:
             case asBC_CallPtr:
             case asBC_INCf:

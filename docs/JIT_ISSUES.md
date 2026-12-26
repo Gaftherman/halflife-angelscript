@@ -215,3 +215,22 @@ All remaining official test suites in `test_feature_jit` pass 100% on Win32 x86 
    - **Missing `.gitattributes` LF rule for `angelscript-2.39.0-jit-opt.patch` (18.7a):** Caught by the fresh Windows disposable clone during mutation testing; added `cmake/patches/angelscript-2.39.0-jit-opt.patch text eol=lf`.
 5. **Remaining C++ boundary gaps (synthetic vs HLDS transfer):**
    - Synthetic microbenchmarks now sit at `1.17x-1.23x` (`stressB_ray_aabb`), `2.47x-4.76x` (`stressC_client_frame`), `4.17x-11.34x` (`stressA_het_ent`), and `9.98x-15.75x` (`stressD_think_500`) relative to `cpp_equiv` (down sharply from Stage 17's `15x-45x`). Remaining delta in `stressD` is dominated by C++-to-script call boundary validation (`m_codeEpoch`, `objType`, `m_depth`, `m_scriptMsgOpen`). On real HLDS `c1a3a`, script dispatch represents microseconds per frame (`frame_p50_us=1`).
+
+## Stage 18.8: Three Real JIT Defects Caught and Production `AdaptiveAuto` Guard-Miss Wiring
+
+1. **`asBC_fTOi` / `asBC_iTOf` float-bits-stored-as-int register caching bug (`scripting/jit/EmitTier2.cpp`):**
+   - Caught by the upgraded `stage18_diff_fuzzer` (`vec_float_s0_3`, mode 1: `ref=89424`, `got=1202628608` = IEEE bits of `89424.0f`).
+   - Root cause: `asBC_fTOi` called `StoreIntVal` while `floatRegs` cached the slot, and `asBC_iTOf` called `StoreFloatVal` while `intRegs` cached the slot.
+   - Fix: tainted `fTOi`/`fTOu`/`iTOf`/`uTOf` in local promotion analysis, used `StoreAny32` in `asBC_fTOi`, and added `StoreAny32FromXmm` for `asBC_iTOf`.
+2. **`JitArrayOutOfBounds` exception string mismatch (`scripting/jit/BytecodeHelpers.cpp:540`):**
+   - Caught by `stage18_diff_fuzzer` (`exc_oob_s0_7`, mode 2: `ref=IndexOutOfBounds`, `got=Other`).
+   - Root cause: `JitArrayOutOfBounds` emitted `TXT_OUT_OF_BOUNDS` (`"Out of range"`), whereas `CScriptArray::At` (`scriptarray.cpp:959`) emits `"Index out of bounds"`.
+   - Fix: updated `JitArrayOutOfBounds` to emit `"Index out of bounds"`, matching `CScriptArray::At` across all modes.
+3. **Missing array list-initializer bail-to-VM opcodes (`scripting/jit/EmitTier2.cpp`):**
+   - Found while tightening per-function M3 promotion assertions for `SwitchToHoistedLoop` and `BoolBranchToHoistedLoop` in `stage17_stress_bench`.
+   - Root cause: `asBC_AllocMem`, `asBC_SetListSize`, `asBC_PshListElmnt`, and `asBC_SetListType` were omitted from `IsSupportedTier2Opcode` and the rare-opcode bail-to-VM block, silently blocking Tier 2 promotion and loop hoisting (`hoisted_guards=0`) for functions containing `{...}` array initializers.
+   - Fix: added all four opcodes to `IsSupportedTier2Opcode` and the existing `FlushVmState()` + bail-to-VM case (VM executes the initializer once and re-enters Tier 2 at the subsequent `asBC_JitEntry`). Verified: both `BoolBranchToHoistedLoop` and `SwitchToHoistedLoop` promote and hoist (`hoisted_guards` increases), and `TestPolyInlineFiveTypesAndInterface` rose from `inlined=30 pic=5` to `inlined=42 pic=7`.
+4. **Production `AdaptiveAuto` guard-miss wiring (`scripting/jit/AsmJitCompiler.{h,cpp}`, `EmitTier2.{h,cpp}`, `JitConfig.h`, `ScriptJitManager.{h,cpp}`):**
+   - Split `nullFallback` vs `typeMissFallback` in both poly-inline and mono-inline `EmitCallIntfPic` blocks so `notifyAdaptiveGuardMiss` runs strictly on cold non-null type misses in `AdaptiveAuto` mode (zero instructions added to the speculative hit fast path).
+   - Added generation-pinned window-resetting `NotifyAdaptiveGuardMiss(func, generation)` with configurable `16/16/60` defaults (`adaptiveGuardMissThreshold`, `adaptiveGuardWindowFrames`, `adaptiveCooldownFrames`), inline-dependent invalidation on demotion, and safe-point retired-code reclamation (`ReclaimRetiredLocked` when `asGetActiveContext() == nullptr`).
+   - Added `&& rinst.opcode != asBC_JMPP` in `EmitTier2.cpp` reachability BFS so switch jump-table entries are not treated as fall-through code.

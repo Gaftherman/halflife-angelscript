@@ -388,3 +388,10 @@ Stage 18 adds `option(HL_AS_JIT_OPT_PATCH "Apply optional AngelScript 2.39.0 JIT
   - `stage18_diff_fuzzer`: deterministic differential fuzzer (`--count <N>`, `--seed <S>`).
   - `stage18_jit_ceiling_tests`: `AdaptiveAuto` Mode 3 lifecycle/cooldown, isolated infinite-loop watchdog, weak handles/dtor order, IEEE float edge cases, metamorphic/unseen sizes, and `--poll-calib`.
 - **GitHub Actions CI:** `.github/workflows/hl1-stage4.yml` adds job `stage4-linux-x64-jit-opt-patch-sanitizers` to verify `HL_AS_JIT_OPT_PATCH=ON` under strict ASan/LSan/UBSan alongside the existing `OFF` job.
+
+## Stage 18.8. Validation Hardening Notes
+
+- `cmake/Stage4Jit.cmake` links `weakref/weakref.cpp` into `stage18_diff_fuzzer` and configures its CTest command as `stage18_diff_fuzzer --self-test --timeout-lane --count 64`.
+- `JitOptions` exposes configurable `AdaptiveAuto` guard-miss parameters (`adaptiveGuardMissThreshold=16`, `adaptiveGuardWindowFrames=16`, `adaptiveCooldownFrames=60`) and `JitStats` / `FormatStatus()` add `retired_funcs` and `retired_bytes`.
+- Headless Linux HLDS runs require `-nomaster` or `+sv_lan 1` (single-variable isolation across Stage 0, Stage 17, Stage 18, and Stage 18.8 proved omitting both triggers Valve's offline `steamengine.cpp (3319)` teardown assertion on all four binaries).
+- Full updated CTest inventory verified across all four platforms (`OFF` and `ON`): `23/23` on `server-stage4-win32`, `26/26` on `stage4-win64-jit`, `23/23` on `server-stage4-linux-x86`, and `26/26` on `stage4-linux-x64-jit-sanitizers`.

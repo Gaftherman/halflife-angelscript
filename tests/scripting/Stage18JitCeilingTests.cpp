@@ -600,6 +600,502 @@ void TestMode3SuspendAfterZeroBookkeepingNative() {
               << " ret=" << retVal << ")\n";
 }
 
+void TestAdaptiveGuardMissProductionWiring() {
+    const char* kCode = R"(
+        class BaseRx {
+            int val = 10;
+            int Step(int x) { return val + x; }
+        }
+        class Sub1 : BaseRx {
+            int Step(int x) override { val += x; return val + 1; }
+        }
+        class Sub2 : BaseRx {
+            int Step(int x) override { val += x; return val + 2; }
+        }
+        class Sub3 : BaseRx {
+            int Step(int x) override { val += x; return val + 3; }
+        }
+        class Sub4 : BaseRx {
+            int Step(int x) override { val += x; return val + 4; }
+        }
+        class Sub5 : BaseRx {
+            int Step(int x) override { val += x; return val + 5; }
+        }
+        int g_sideEffects = 0;
+        int CallSpeculative(BaseRx@ r, int n) {
+            int acc = 0;
+            for (int i = 0; i < n; ++i) {
+                acc += r.Step(1);
+                ++g_sideEffects;
+            }
+            return acc;
+        }
+        int UnrelatedHot(int n) {
+            int s = 0;
+            for (int i = 0; i < n; ++i) {
+                s += (i * 2 + 3);
+            }
+            return s;
+        }
+    )";
+    CeilingHost host;
+    ScriptEngine engine;
+    ScriptContextPool pool;
+    ScriptJitManager jit;
+    std::string err;
+    Require(engine.Initialize(ScriptEngineConfig{}, err), ("Initialize failed: " + err).c_str());
+    JitOptions opts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+    Require(opts.adaptiveGuardMissThreshold == 16 && opts.adaptiveGuardWindowFrames == 16 &&
+                opts.adaptiveCooldownFrames == 60,
+            "Default M3 adaptive parameters must be 16/16/60");
+    Require(jit.Attach(engine.Ref(), opts, err, nullptr), ("JIT attach failed: " + err).c_str());
+    BudgetConfig bc;
+    bc.budgetMs = 500;
+    bc.budgetSteps = 5000000;
+    Require(pool.Attach(engine.Ref(), host, bc, err), ("Pool attach failed: " + err).c_str());
+    pool.SetFastJitPolicy(true, true);
+    pool.SetAdaptiveFaultCallback(&jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+
+    asIScriptModule* mod = engine.Ref().GetModule("m3_gmiss", asGM_ALWAYS_CREATE);
+    Require(mod != nullptr && mod->AddScriptSection("s18gm", kCode) >= 0 && mod->Build() >= 0, "Build failed");
+    Require(pool.ResetGlobalVars(*mod, 1, false).status == ExecutionStatus::Ok, "ResetGlobalVars failed");
+    asIScriptFunction* fn = mod->GetFunctionByName("CallSpeculative");
+    asIScriptFunction* unrelatedFn = mod->GetFunctionByName("UnrelatedHot");
+    Require(fn != nullptr && unrelatedFn != nullptr, "Missing functions");
+
+    asITypeInfo* t1 = mod->GetTypeInfoByName("Sub1");
+    asITypeInfo* t2 = mod->GetTypeInfoByName("Sub2");
+    asITypeInfo* t3 = mod->GetTypeInfoByName("Sub3");
+    asITypeInfo* t4 = mod->GetTypeInfoByName("Sub4");
+    asITypeInfo* t5 = mod->GetTypeInfoByName("Sub5");
+    Require(t1 && t2 && t3 && t4 && t5, "Missing subtype info");
+    auto* o1 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(t1));
+    auto* o2 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(t2));
+    auto* o3 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(t3));
+    auto* o4 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(t4));
+    auto* o5 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(t5));
+
+    auto runSpec = [&](asIScriptObject* obj, int n, int& outRet) -> ExecutionStatus {
+        return pool
+            .ExecuteFunction(
+                *fn, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, obj);
+                    c.SetArgDWord(1, static_cast<asDWORD>(n));
+                },
+                [&](asIScriptContext& c) { outRet = static_cast<int>(c.GetReturnDWord()); })
+            .status;
+    };
+
+    int ret = 0;
+    for (int w = 0; w < 6; ++w) {
+        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "Sub1 warmup failed");
+        Require(
+            pool.ExecuteFunction(*unrelatedFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 20); }).status ==
+                ExecutionStatus::Ok,
+            "UnrelatedHot warmup failed");
+        jit.NotifyFrameBoundary();
+    }
+    const auto afterPromo = jit.GetStats();
+    Require(afterPromo.autoPromotions >= 2, "CallSpeculative and UnrelatedHot must promote");
+
+    Require(runSpec(o5, 1, ret) == ExecutionStatus::Ok, "Isolated miss failed");
+    const auto afterOneMiss = jit.GetStats();
+    Require(afterOneMiss.guardExits == afterPromo.guardExits + 1,
+            "Production type-miss fallback must increment guardExits");
+    Require(afterOneMiss.autoDemotions == afterPromo.autoDemotions, "Single isolated miss must not demote");
+
+    for (int m = 0; m < 14; ++m) {
+        Require(runSpec(o5, 1, ret) == ExecutionStatus::Ok, "Pre-threshold miss failed");
+    }
+    const auto atThresholdMinus1 = jit.GetStats();
+    Require(atThresholdMinus1.guardExits == afterPromo.guardExits + 15, "Expected 15 guard exits before threshold");
+    Require(atThresholdMinus1.autoDemotions == afterPromo.autoDemotions, "Threshold-1 (15) misses must not demote");
+
+    for (int f = 0; f < 16; ++f) {
+        jit.NotifyFrameBoundary();
+    }
+    Require(runSpec(o5, 1, ret) == ExecutionStatus::Ok, "Post-window miss failed");
+    const auto afterWindowReset = jit.GetStats();
+    Require(afterWindowReset.guardExits == atThresholdMinus1.guardExits + 1, "Expected 16th total guard exit");
+    Require(afterWindowReset.autoDemotions == afterPromo.autoDemotions,
+            "Miss after 16-frame stability window must reset count without demotion");
+
+    for (int m = 0; m < 15; ++m) {
+        Require(runSpec(o5, 1, ret) == ExecutionStatus::Ok, "Window burst miss failed");
+    }
+    const auto afterDemote = jit.GetStats();
+    Require(afterDemote.autoDemotions == afterPromo.autoDemotions + 1,
+            "16th miss inside one window must demote promoted function to Tier 1");
+    Require(afterDemote.retiredFunctions >= 1 && afterDemote.retiredCodeBytes > 0,
+            "Demotion must record retired code pending safe-point reclamation");
+
+    int unrelatedRet = 0;
+    Require(pool.ExecuteFunction(
+                    *unrelatedFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+                    [&](asIScriptContext& c) {
+                        unrelatedRet = static_cast<int>(c.GetReturnDWord());
+                    }).status == ExecutionStatus::Ok &&
+                unrelatedRet == 120,
+            "UnrelatedHot must remain healthy after sibling demotion");
+
+    jit.NotifyFrameBoundary();
+    const auto afterReclaim = jit.GetStats();
+    Require(afterReclaim.retiredFunctions == 0 && afterReclaim.retiredCodeBytes == 0,
+            "Safe-point frame boundary must reclaim retired Tier 2 code");
+
+    for (int f = 0; f < 58; ++f) {
+        jit.NotifyFrameBoundary();
+    }
+    for (int w = 0; w < 6; ++w) {
+        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "Cooldown run failed");
+    }
+    Require(jit.GetStats().autoPromotions == afterDemote.autoPromotions,
+            "Function must not re-promote before 60-frame cooldown expires");
+
+    jit.NotifyFrameBoundary();
+    jit.NotifyFrameBoundary();
+    for (int w = 0; w < 6; ++w) {
+        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "Recovery warmup failed");
+    }
+    const auto afterRecovery = jit.GetStats();
+    Require(afterRecovery.autoPromotions > afterDemote.autoPromotions,
+            "Function must re-promote after 60-frame cooldown");
+
+    int sideIdx = mod->GetGlobalVarIndexByName("g_sideEffects");
+    int* gSide = static_cast<int*>(mod->GetAddressOfGlobalVar(sideIdx));
+    Require(gSide != nullptr, "Missing g_sideEffects");
+    const int sideBefore = *gSide;
+    for (int m = 0; m < 16; ++m) {
+        Require(runSpec(o5, 1, ret) == ExecutionStatus::Ok, "Second burst miss failed");
+    }
+    Require(*gSide == sideBefore + 16, "Side effects must execute once per call across demotion");
+    Require(jit.GetStats().autoDemotions == afterDemote.autoDemotions + 1,
+            "Repeated instability must demote a second time");
+    jit.NotifyFrameBoundary();
+    Require(jit.GetStats().retiredFunctions == 0 && jit.GetStats().retiredCodeBytes == 0,
+            "Retired code must reclaim cleanly on repeated cycles");
+
+    o1->Release();
+    o2->Release();
+    o3->Release();
+    o4->Release();
+    o5->Release();
+
+    engine.Ref().DiscardModule("m3_gmiss");
+    pool.EnterShutdownMode();
+    pool.DrainAndRelease();
+    jit.SetSuppressPromotion(true);
+    const int rem = engine.Shutdown();
+    jit.ResetAfterEngineShutdown();
+    pool.ResetAfterEngineShutdown();
+    Require(rem == 0, "Engine shutdown leaked references in guard-miss test");
+
+    {
+        CeilingHost hEdge;
+        ScriptEngine eEdge;
+        ScriptContextPool pEdge;
+        ScriptJitManager jEdge;
+        std::string errEdge;
+        Require(eEdge.Initialize(ScriptEngineConfig{}, errEdge), "eEdge init failed");
+        JitOptions edgeOpts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+        edgeOpts.adaptiveGuardMissThreshold = 4;
+        edgeOpts.adaptiveGuardWindowFrames = 4;
+        edgeOpts.adaptiveCooldownFrames = 8;
+        Require(jEdge.Attach(eEdge.Ref(), edgeOpts, errEdge, nullptr), "eEdge jit attach failed");
+        Require(pEdge.Attach(eEdge.Ref(), hEdge, bc, errEdge), "eEdge pool attach failed");
+        pEdge.SetFastJitPolicy(true, true);
+        pEdge.SetAdaptiveFaultCallback(&jEdge, &ScriptJitManager::AdaptiveFaultTrampoline);
+        static bool s_pendingUnload = false;
+        s_pendingUnload = false;
+        auto markUnload = +[]() { s_pendingUnload = true; };
+        Require(eEdge.Ref().RegisterGlobalFunction("void RequestDeferredUnload()", asFUNCTION(markUnload),
+                                                   asCALL_CDECL) >= 0,
+                "Register RequestDeferredUnload failed");
+        const char* kEdgeCode = R"(
+            class EBase { int Step(int x) { return x; } }
+            class E1 : EBase { int Step(int x) override { return x + 1; } }
+            class E2 : EBase { int Step(int x) override { return x + 2; } }
+            class E3 : EBase { int Step(int x) override { return x + 3; } }
+            class E4 : EBase { int Step(int x) override { return x + 4; } }
+            class E5 : EBase { int Step(int x) override { return x + 5; } }
+            array<int> g_ebuf = {10, 20};
+            int EdgeRun(EBase@ r, int n, int doThrow, int doUnload) {
+                int s = 0;
+                for (int i = 0; i < n; ++i) {
+                    s += r.Step(1);
+                }
+                if (doUnload != 0) {
+                    RequestDeferredUnload();
+                }
+                if (doThrow != 0) {
+                    return g_ebuf[9];
+                }
+                return s;
+            }
+        )";
+        asIScriptModule* mEdge = eEdge.Ref().GetModule("m3_edge", asGM_ALWAYS_CREATE);
+        Require(mEdge != nullptr && mEdge->AddScriptSection("s18e", kEdgeCode) >= 0 && mEdge->Build() >= 0,
+                "mEdge build failed");
+        Require(pEdge.ResetGlobalVars(*mEdge, 1, false).status == ExecutionStatus::Ok, "mEdge ResetGlobalVars failed");
+        asIScriptFunction* fEdge = mEdge->GetFunctionByName("EdgeRun");
+        auto* e1 = static_cast<asIScriptObject*>(eEdge.Ref().CreateScriptObject(mEdge->GetTypeInfoByName("E1")));
+        auto* e2 = static_cast<asIScriptObject*>(eEdge.Ref().CreateScriptObject(mEdge->GetTypeInfoByName("E2")));
+        for (int w = 0; w < 6; ++w) {
+            Require(pEdge.ExecuteFunction(*fEdge, 1, false,
+                                          [&](asIScriptContext& c) {
+                                              c.SetArgObject(0, e1);
+                                              c.SetArgDWord(1, 20);
+                                              c.SetArgDWord(2, 0);
+                                              c.SetArgDWord(3, 0);
+                                          })
+                            .status == ExecutionStatus::Ok,
+                    "EdgeRun warmup failed");
+        }
+        const auto stPromoted = jEdge.GetStats();
+        Require(stPromoted.autoPromotions >= 1, "EdgeRun must promote");
+
+        asIScriptModule* badMod = eEdge.Ref().GetModule("m3_edge_bad", asGM_ALWAYS_CREATE);
+        Require(badMod != nullptr && badMod->AddScriptSection("bad", "int broken( @@@") >= 0 && badMod->Build() < 0,
+                "Failed reload probe unexpectedly succeeded");
+        eEdge.Ref().DiscardModule("m3_edge_bad");
+        Require(pEdge.ExecuteFunction(*fEdge, 1, false,
+                                      [&](asIScriptContext& c) {
+                                          c.SetArgObject(0, e1);
+                                          c.SetArgDWord(1, 5);
+                                          c.SetArgDWord(2, 0);
+                                          c.SetArgDWord(3, 0);
+                                      })
+                        .status == ExecutionStatus::Ok,
+                "EdgeRun must stay healthy after failed reload");
+        Require(jEdge.GetStats().autoDemotions == stPromoted.autoDemotions,
+                "Failed staging reload must not demote live module");
+
+        const auto stPreExc = jEdge.GetStats();
+        Require(pEdge.ExecuteFunction(*fEdge, 1, false,
+                                      [&](asIScriptContext& c) {
+                                          c.SetArgObject(0, e1);
+                                          c.SetArgDWord(1, 2);
+                                          c.SetArgDWord(2, 1);
+                                          c.SetArgDWord(3, 0);
+                                      })
+                        .status == ExecutionStatus::Exception,
+                "EdgeRun exception expected");
+        Require(jEdge.GetStats().autoDemotions == stPreExc.autoDemotions + 1,
+                "Runtime exception must demote promoted function");
+        jEdge.NotifyFrameBoundary();
+        Require(jEdge.GetStats().retiredFunctions == 0 && jEdge.GetStats().retiredCodeBytes == 0,
+                "Exception demotion must reclaim retired code at safe point");
+
+        for (int f = 0; f < 10; ++f) {
+            jEdge.NotifyFrameBoundary();
+        }
+        for (int w = 0; w < 6; ++w) {
+            Require(pEdge.ExecuteFunction(*fEdge, 1, false,
+                                          [&](asIScriptContext& c) {
+                                              c.SetArgObject(0, e1);
+                                              c.SetArgDWord(1, 20);
+                                              c.SetArgDWord(2, 0);
+                                              c.SetArgDWord(3, 0);
+                                          })
+                            .status == ExecutionStatus::Ok,
+                    "EdgeRun re-warmup failed");
+        }
+        Require(pEdge.ExecuteFunction(*fEdge, 1, false,
+                                      [&](asIScriptContext& c) {
+                                          c.SetArgObject(0, e1);
+                                          c.SetArgDWord(1, 2);
+                                          c.SetArgDWord(2, 0);
+                                          c.SetArgDWord(3, 1);
+                                      })
+                        .status == ExecutionStatus::Ok,
+                "Deferred unload callback failed");
+        Require(s_pendingUnload, "Deferred unload flag not set");
+        e1->Release();
+        e2->Release();
+        pEdge.DiscardModuleBounded("m3_edge");
+        jEdge.NotifyFrameBoundary();
+        Require(jEdge.GetStats().retiredFunctions == 0 && jEdge.GetStats().retiredCodeBytes == 0,
+                "Deferred unload must leave 0 retired code bytes");
+
+        mEdge = eEdge.Ref().GetModule("m3_edge", asGM_ALWAYS_CREATE);
+        Require(mEdge != nullptr && mEdge->AddScriptSection("s18e2", kEdgeCode) >= 0 && mEdge->Build() >= 0,
+                "mEdge rebuild failed");
+        Require(pEdge.ResetGlobalVars(*mEdge, 2, false).status == ExecutionStatus::Ok,
+                "mEdge rebuild ResetGlobalVars failed");
+        fEdge = mEdge->GetFunctionByName("EdgeRun");
+        auto* ne1 = static_cast<asIScriptObject*>(eEdge.Ref().CreateScriptObject(mEdge->GetTypeInfoByName("E1")));
+        auto* ne5 = static_cast<asIScriptObject*>(eEdge.Ref().CreateScriptObject(mEdge->GetTypeInfoByName("E5")));
+        const auto stRebuiltBefore = jEdge.GetStats();
+        for (int w = 0; w < 6; ++w) {
+            Require(pEdge.ExecuteFunction(*fEdge, 2, false,
+                                          [&](asIScriptContext& c) {
+                                              c.SetArgObject(0, ne1);
+                                              c.SetArgDWord(1, 20);
+                                              c.SetArgDWord(2, 0);
+                                              c.SetArgDWord(3, 0);
+                                          })
+                            .status == ExecutionStatus::Ok,
+                    "Rebuilt EdgeRun warmup failed");
+        }
+        jEdge.NotifyAdaptiveGuardMiss(fEdge, 999u);
+        Require(jEdge.GetStats().guardExits == stRebuiltBefore.guardExits,
+                "Stale generation miss after module rebuild must be ignored");
+        Require(pEdge.ExecuteFunction(*fEdge, 2, false,
+                                      [&](asIScriptContext& c) {
+                                          c.SetArgObject(0, ne5);
+                                          c.SetArgDWord(1, 1);
+                                          c.SetArgDWord(2, 0);
+                                          c.SetArgDWord(3, 0);
+                                      })
+                        .status == ExecutionStatus::Ok,
+                "Rebuilt EdgeRun E5 miss failed");
+        Require(jEdge.GetStats().guardExits >= stRebuiltBefore.guardExits + 1,
+                ("Live generation miss after rebuild must still be attributed: " + jEdge.FormatStatus()).c_str());
+        ne1->Release();
+        ne5->Release();
+        pEdge.DiscardModuleBounded("m3_edge");
+        pEdge.EnterShutdownMode();
+        pEdge.DrainAndRelease();
+        jEdge.SetSuppressPromotion(true);
+        const int remEdge = eEdge.Shutdown();
+        jEdge.ResetAfterEngineShutdown();
+        pEdge.ResetAfterEngineShutdown();
+        Require(remEdge == 0, "Edge guard-miss engine leaked references");
+    }
+
+    {
+        CeilingHost h2;
+        ScriptEngine e2;
+        ScriptContextPool p2;
+        ScriptJitManager j2;
+        std::string err2;
+        Require(e2.Initialize(ScriptEngineConfig{}, err2), "e2 init failed");
+        JitOptions customOpts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+        customOpts.adaptiveGuardMissThreshold = 4;
+        customOpts.adaptiveGuardWindowFrames = 4;
+        customOpts.adaptiveCooldownFrames = 8;
+        Require(j2.Attach(e2.Ref(), customOpts, err2, nullptr), "e2 jit attach failed");
+        Require(p2.Attach(e2.Ref(), h2, bc, err2), "e2 pool attach failed");
+        p2.SetFastJitPolicy(true, true);
+        p2.SetAdaptiveFaultCallback(&j2, &ScriptJitManager::AdaptiveFaultTrampoline);
+        asIScriptModule* m2 = e2.Ref().GetModule("m3_custom", asGM_ALWAYS_CREATE);
+        Require(m2 != nullptr && m2->AddScriptSection("s18c", kCode) >= 0 && m2->Build() >= 0, "m2 build failed");
+        asIScriptFunction* f2 = m2->GetFunctionByName("CallSpeculative");
+        auto* c1 = static_cast<asIScriptObject*>(e2.Ref().CreateScriptObject(m2->GetTypeInfoByName("Sub1")));
+        auto* c5 = static_cast<asIScriptObject*>(e2.Ref().CreateScriptObject(m2->GetTypeInfoByName("Sub5")));
+        for (int cycle = 0; cycle < 4; ++cycle) {
+            for (int w = 0; w < 6; ++w) {
+                Require(p2.ExecuteFunction(
+                              *f2, 1, false,
+                              [&](asIScriptContext& c) {
+                                  c.SetArgObject(0, c1);
+                                  c.SetArgDWord(1, 20);
+                              }).status == ExecutionStatus::Ok,
+                        "custom warmup failed");
+            }
+            const auto pStart = j2.GetStats();
+            for (int m = 0; m < 3; ++m) {
+                Require(p2.ExecuteFunction(
+                              *f2, 1, false,
+                              [&](asIScriptContext& c) {
+                                  c.SetArgObject(0, c5);
+                                  c.SetArgDWord(1, 1);
+                              }).status == ExecutionStatus::Ok,
+                        "custom miss failed");
+            }
+            Require(j2.GetStats().autoDemotions == pStart.autoDemotions, "Custom threshold-1 must not demote");
+            if (cycle == 0) {
+                for (int f = 0; f < 4; ++f) {
+                    j2.NotifyFrameBoundary();
+                }
+                Require(p2.ExecuteFunction(
+                              *f2, 1, false,
+                              [&](asIScriptContext& c) {
+                                  c.SetArgObject(0, c5);
+                                  c.SetArgDWord(1, 1);
+                              }).status == ExecutionStatus::Ok,
+                        "custom post-window miss failed");
+                Require(j2.GetStats().autoDemotions == pStart.autoDemotions, "Custom window reset must prevent demote");
+                for (int m = 0; m < 3; ++m) {
+                    Require(p2.ExecuteFunction(
+                                  *f2, 1, false,
+                                  [&](asIScriptContext& c) {
+                                      c.SetArgObject(0, c5);
+                                      c.SetArgDWord(1, 1);
+                                  }).status == ExecutionStatus::Ok,
+                            "custom burst miss failed");
+                }
+            } else {
+                Require(p2.ExecuteFunction(
+                              *f2, 1, false,
+                              [&](asIScriptContext& c) {
+                                  c.SetArgObject(0, c5);
+                                  c.SetArgDWord(1, 1);
+                              }).status == ExecutionStatus::Ok,
+                        "custom 4th miss failed");
+            }
+            Require(j2.GetStats().autoDemotions == pStart.autoDemotions + 1, "Custom threshold=4 must demote");
+            for (int f = 0; f < 8; ++f) {
+                j2.NotifyFrameBoundary();
+            }
+            Require(j2.GetStats().retiredFunctions == 0 && j2.GetStats().retiredCodeBytes == 0,
+                    "Custom cycle retired memory must stay bounded at 0");
+        }
+        c1->Release();
+        c5->Release();
+        p2.EnterShutdownMode();
+        p2.DrainAndRelease();
+        j2.SetSuppressPromotion(true);
+        const int rem2 = e2.Shutdown();
+        j2.ResetAfterEngineShutdown();
+        p2.ResetAfterEngineShutdown();
+        Require(rem2 == 0, "Custom guard-miss engine leaked references");
+    }
+
+    for (JitMode nonAuto : {JitMode::SafeFast, JitMode::MaxPerf}) {
+        CeilingHost hx;
+        ScriptEngine ex;
+        ScriptContextPool px;
+        ScriptJitManager jx;
+        std::string errx;
+        Require(ex.Initialize(ScriptEngineConfig{}, errx), "ex init failed");
+        Require(jx.Attach(ex.Ref(), ScriptJitManager::MakePreset(nonAuto), errx, nullptr), "ex jit attach failed");
+        Require(px.Attach(ex.Ref(), hx, bc, errx), "ex pool attach failed");
+        px.SetFastJitPolicy(true, nonAuto == JitMode::SafeFast);
+        asIScriptModule* mx = ex.Ref().GetModule("nonauto", asGM_ALWAYS_CREATE);
+        Require(mx != nullptr && mx->AddScriptSection("sx", kCode) >= 0 && mx->Build() >= 0, "mx build failed");
+        asIScriptFunction* fx = mx->GetFunctionByName("CallSpeculative");
+        auto* x1 = static_cast<asIScriptObject*>(ex.Ref().CreateScriptObject(mx->GetTypeInfoByName("Sub1")));
+        auto* x5 = static_cast<asIScriptObject*>(ex.Ref().CreateScriptObject(mx->GetTypeInfoByName("Sub5")));
+        for (int w = 0; w < 6; ++w) {
+            px.ExecuteFunction(*fx, 1, false, [&](asIScriptContext& c) {
+                c.SetArgObject(0, x1);
+                c.SetArgDWord(1, 20);
+            });
+        }
+        for (int m = 0; m < 20; ++m) {
+            px.ExecuteFunction(*fx, 1, false, [&](asIScriptContext& c) {
+                c.SetArgObject(0, x5);
+                c.SetArgDWord(1, 1);
+            });
+        }
+        Require(jx.GetStats().autoDemotions == 0 && jx.GetStats().guardExits == 0,
+                "M1/M2 must remain unaffected by AdaptiveAuto guard-miss wiring");
+        x1->Release();
+        x5->Release();
+        px.EnterShutdownMode();
+        px.DrainAndRelease();
+        const int remx = ex.Shutdown();
+        jx.ResetAfterEngineShutdown();
+        px.ResetAfterEngineShutdown();
+        Require(remx == 0, "M1/M2 guard-miss isolation engine leaked references");
+    }
+
+    std::cout << "[stage18_ceiling] TestAdaptiveGuardMissProductionWiring PASS (exits=" << afterRecovery.guardExits
+              << " demotos=" << afterRecovery.autoDemotions << ")\n";
+}
+
 } // namespace hl::scripting::tests::stage18_ceiling
 
 int main(int argc, char** argv) {
@@ -613,6 +1109,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     TestAdaptiveAutoLifecycleAndCooldown();
+    TestAdaptiveGuardMissProductionWiring();
     TestMode3SuspendAfterZeroBookkeepingNative();
     TestPromotedInfiniteLoopIsolated(argv[0]);
     TestWeakHandlesAndDtorOrderParity();
