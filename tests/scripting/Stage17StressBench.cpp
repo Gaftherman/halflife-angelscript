@@ -579,6 +579,7 @@ void TestCallIntfInlineCrossModuleReload() {
 void TestSelectiveNativeSyncAliasing() {
     const char* kCode = R"(
         float TestAlias(entvars_t@ pev, int n) {
+            entvars_t@ tmp = pev;
             AliasedPair p;
             p.a = 7;
             p.b = 1.5f;
@@ -594,7 +595,7 @@ void TestSelectiveNativeSyncAliasing() {
                 BumpIntOut(localAliased);
                 localKeep += 3;
                 localFloat += 0.5f;
-                acc += float(p.a) * 0.01f + p.b + float(localKeep) * 0.1f + float(localAliased) * 0.001f + localFloat + pev.health * 0.001f;
+                acc += float(p.a) * 0.01f + p.b + float(localKeep) * 0.1f + float(localAliased) * 0.001f + localFloat + tmp.health * 0.001f;
             }
             return acc;
         }
@@ -1753,6 +1754,14 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
             }
             return s;
         }
+        int TestHoistedArrayOob(int n) {
+            array<int> b = {10, 20, 30};
+            int s = 0;
+            for (int i = 0; i < n; ++i) {
+                s += b[i];
+            }
+            return s;
+        }
         int TestRefSelfAssignAndDtor() {
             g_dtorCount = 0;
             DtorObj@ a = DtorObj(7);
@@ -1789,6 +1798,26 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
     runI(env2, m2, "TestResizeAliasBoundsThrow", s2);
     Require(s0 == ExecutionStatus::Exception && s2 == ExecutionStatus::Exception,
             "TestResizeAliasBoundsThrow must throw on both M0 and M2");
+    {
+        auto runOob = [](Stage17Env& env, asIScriptModule* m, int n, ExecutionStatus& outSt) -> int {
+            int val = 0;
+            asIScriptFunction* fn = m->GetFunctionByName("TestHoistedArrayOob");
+            outSt = env.pool
+                        .ExecuteFunction(
+                            *fn, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(n)); },
+                            [&](asIScriptContext& c) { val = static_cast<int>(c.GetReturnDWord()); })
+                        .status;
+            return val;
+        };
+        const int o0 = runOob(env0, m0, 3, s0);
+        const int o2 = runOob(env2, m2, 3, s2);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && o0 == 60 && o2 == 60,
+                "TestHoistedArrayOob(3) mismatch");
+        runOob(env0, m0, 5, s0);
+        runOob(env2, m2, 5, s2);
+        Require(s0 == ExecutionStatus::Exception && s2 == ExecutionStatus::Exception,
+                "TestHoistedArrayOob(5) must throw on both M0 and M2");
+    }
     const int d0 = runI(env0, m0, "TestRefSelfAssignAndDtor", s0);
     const int d2 = runI(env2, m2, "TestRefSelfAssignAndDtor", s2);
     Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && d0 == d2 && d2 == 7,
