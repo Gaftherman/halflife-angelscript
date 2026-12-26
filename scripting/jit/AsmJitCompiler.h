@@ -84,9 +84,11 @@ private:
     FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
     static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
+    static void RegisterInlineModuleDepThunk(void* userData, asIScriptModule* depModule, asIScriptFunction* caller);
     static JitInlineCacheSlot* AllocPicSlotThunk(void* userData, asIScriptFunction* caller);
     void ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunction targetJit) noexcept;
     void InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc);
+    void InvalidateInlineModuleDependentsLocked(asIScriptModule* depModule);
 
     JitConfig m_config;
     asIScriptEngine& m_engine;
@@ -105,6 +107,7 @@ private:
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;
     std::unordered_map<asIScriptFunction*, std::vector<asIScriptFunction*>> m_inlineDependents;
+    std::unordered_map<asIScriptModule*, std::vector<asIScriptFunction*>> m_inlineModuleDeps;
     std::unordered_map<asIScriptFunction*, std::vector<JitInlineCacheSlot*>> m_picSlotsByFunc;
 };
 

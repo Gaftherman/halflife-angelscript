@@ -4071,6 +4071,186 @@ struct Tier2Context {
         asCScriptFunction* intfFunc = (engine != nullptr && funcId < engine->scriptFunctions.GetLength())
                                           ? engine->scriptFunctions[funcId]
                                           : nullptr;
+        if (config.enablePolyInline && engine != nullptr && intfFunc != nullptr &&
+            (intfFunc->funcType == asFUNC_VIRTUAL || intfFunc->funcType == asFUNC_SCRIPT ||
+             intfFunc->funcType == asFUNC_INTERFACE) &&
+            intfFunc->objectType != nullptr && intfFunc->vfTableIdx >= 0 && hooks != nullptr &&
+            hooks->registerInlineDep != nullptr) {
+            constexpr std::size_t kMaxPolyWays = 4;
+            constexpr std::size_t kMaxPolyTotalInsts = 320;
+            struct PolyArm {
+                asCObjectType* subType = nullptr;
+                asCScriptFunction* target = nullptr;
+                InlineCalleePlan plan;
+            };
+            asCObjectType* baseOt = intfFunc->objectType;
+            const bool isInterface = (intfFunc->funcType == asFUNC_INTERFACE);
+            auto resolveTarget = [&](asCObjectType* sub) -> asCScriptFunction* {
+                if (sub == nullptr || sub->IsInterface()) {
+                    return nullptr;
+                }
+                asUINT vidx = 0;
+                if (isInterface) {
+                    bool found = false;
+                    for (asUINT k = 0; k < sub->interfaces.GetLength(); ++k) {
+                        if (sub->interfaces[k] == baseOt) {
+                            vidx = sub->interfaceVFTOffsets[k] + static_cast<asUINT>(intfFunc->vfTableIdx);
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        return nullptr;
+                    }
+                } else {
+                    if (sub != baseOt && !sub->DerivesFrom(baseOt)) {
+                        return nullptr;
+                    }
+                    vidx = static_cast<asUINT>(intfFunc->vfTableIdx);
+                }
+                if (vidx >= sub->virtualFunctionTable.GetLength()) {
+                    return nullptr;
+                }
+                return sub->virtualFunctionTable[vidx];
+            };
+
+            std::vector<asCObjectType*> derivedCandidates;
+            std::vector<asCObjectType*> baseCandidates;
+            auto* callerImpl = static_cast<asCScriptFunction*>(func);
+            auto collectFromModule = [&](asCModule* mod) {
+                if (mod == nullptr) {
+                    return;
+                }
+                for (asUINT ci = 0; ci < mod->m_classTypes.GetLength(); ++ci) {
+                    asCObjectType* ot = mod->m_classTypes[ci];
+                    if (ot == nullptr || ot->IsInterface() || (ot->flags & asOBJ_SCRIPT_OBJECT) == 0) {
+                        continue;
+                    }
+                    if (isInterface) {
+                        if (!ot->Implements(baseOt)) {
+                            continue;
+                        }
+                        derivedCandidates.push_back(ot);
+                    } else if (ot == baseOt) {
+                        baseCandidates.push_back(ot);
+                    } else if (ot->DerivesFrom(baseOt)) {
+                        derivedCandidates.push_back(ot);
+                    }
+                }
+            };
+            if (callerImpl != nullptr && callerImpl->module != nullptr) {
+                collectFromModule(callerImpl->module);
+            }
+            for (asUINT mi = 0; mi < engine->scriptModules.GetLength(); ++mi) {
+                asCModule* mod = engine->scriptModules[mi];
+                if (callerImpl != nullptr && mod == callerImpl->module) {
+                    continue;
+                }
+                collectFromModule(mod);
+            }
+
+            std::vector<PolyArm> arms;
+            std::size_t totalInsts = 0;
+            auto tryAddCandidate = [&](asCObjectType* sub) {
+                if (arms.size() >= kMaxPolyWays) {
+                    return;
+                }
+                for (const auto& existing : arms) {
+                    if (existing.subType == sub) {
+                        return;
+                    }
+                }
+                asCScriptFunction* target = resolveTarget(sub);
+                if (target == nullptr || target == func) {
+                    return;
+                }
+                InlineCalleePlan plan;
+                if (!AnalyzeInlineCallee(target, 0, sub, plan)) {
+                    return;
+                }
+                if (totalInsts + plan.ca.insts.size() > kMaxPolyTotalInsts) {
+                    return;
+                }
+                totalInsts += plan.ca.insts.size();
+                arms.push_back(PolyArm{sub, target, std::move(plan)});
+            };
+            for (asCObjectType* sub : derivedCandidates) {
+                tryAddCandidate(sub);
+            }
+            for (asCObjectType* sub : baseCandidates) {
+                tryAddCandidate(sub);
+            }
+
+            if (!arms.empty()) {
+                MaterializeVReg();
+                FlushVStack();
+                asmjit::Label picFallback = cc.new_label();
+                asmjit::Label done = cc.new_label();
+
+                asmjit::x86::Gp gObj = cc.new_gp_ptr("t2_pi_gobj");
+                asmjit::x86::Gp gOt = cc.new_gp_ptr("t2_pi_got");
+                cc.mov(gObj, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
+                cc.test(gObj, gObj);
+                cc.jz(picFallback);
+                cc.mov(gOt, asmjit::x86::ptr(gObj, static_cast<std::int32_t>(kScriptObjObjType),
+                                             static_cast<std::uint32_t>(kPtrBytes)));
+
+                std::vector<asmjit::Label> armLabels(arms.size());
+                for (std::size_t w = 0; w < arms.size(); ++w) {
+                    armLabels[w] = cc.new_label();
+                    asmjit::x86::Gp gExp = cc.new_gp_ptr("t2_pi_gexp");
+                    cc.mov(gExp, asmjit::imm(arms[w].subType));
+                    cc.cmp(gOt, gExp);
+                    cc.je(armLabels[w]);
+                }
+                cc.jmp(picFallback);
+
+                for (std::size_t w = 0; w < arms.size(); ++w) {
+                    PolyArm& arm = arms[w];
+                    cc.bind(armLabels[w]);
+                    for (auto& ep : arm.plan.evParams) {
+                        asmjit::x86::Gp wrap = cc.new_gp_ptr("t2_pi_evw");
+                        ep.rawReg = cc.new_gp_ptr("t2_pi_evr");
+                        cc.mov(wrap, SpSlot((-ep.slot) * static_cast<int>(kWordBytes),
+                                            static_cast<std::uint32_t>(kPtrBytes)));
+                        if (ep.writes && !config.entVars.unchecked) {
+                            asmjit::x86::Gp st = cc.new_gp32("t2_pi_evs");
+                            EmitEntVarsCheckRaw(wrap, ep.rawReg, &st, picFallback);
+                            cc.cmp(st, asmjit::imm(2));
+                            cc.jl(picFallback);
+                        } else {
+                            EmitEntVarsCheckRaw(wrap, ep.rawReg, nullptr, picFallback);
+                        }
+                    }
+                    if (!arm.plan.noCallerStackEscape) {
+                        SyncAllRegsToFrame();
+                    }
+                    EmitInlinedBody(arm.plan, arm.target, ip, 0);
+                    ClearVReg();
+                    hooks->registerInlineDep(hooks->userData, arm.target, func);
+                    if (hooks->registerInlineModuleDep != nullptr && arm.subType->module != nullptr) {
+                        hooks->registerInlineModuleDep(hooks->userData, arm.subType->module, func);
+                    }
+                    if (arm.subType->beh.factories.GetLength() > 0) {
+                        const int facId = arm.subType->beh.factories[0];
+                        if (facId >= 0 && static_cast<asUINT>(facId) < engine->scriptFunctions.GetLength() &&
+                            engine->scriptFunctions[facId] != nullptr) {
+                            hooks->registerInlineDep(hooks->userData, engine->scriptFunctions[facId], func);
+                        }
+                    }
+                    ++stats.inlinedCallees;
+                    cc.jmp(done);
+                }
+
+                cc.bind(picFallback);
+                SyncAllRegsToFrame();
+                cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
+                cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
+                EmitCallIntfPicSlowBody(ip, nextIp, funcId, done);
+                cc.bind(done);
+                return;
+            }
+        }
         if (intfFunc != nullptr && (intfFunc->funcType == asFUNC_VIRTUAL || intfFunc->funcType == asFUNC_SCRIPT) &&
             intfFunc->objectType != nullptr && intfFunc->vfTableIdx >= 0) {
             asCObjectType* expectedType = intfFunc->objectType;

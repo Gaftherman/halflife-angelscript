@@ -1174,11 +1174,13 @@ void RunStressA(const BenchOptions& opt) {
     RecordJsonCase("stressA_het_ent", "m0", sM0, stM0);
     RecordJsonCase("stressA_het_ent", "m1", sM1, stM1);
     RecordJsonCase("stressA_het_ent", "m2", sM2, stM2);
+    const auto a2Stats = env2.jit.GetStats();
     std::cout << "[stage17][stressA_het_ent] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
               << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
               << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
-              << "x sum=" << sums[4] << "\n";
+              << "x inlined=" << a2Stats.inlinedCallees << " pic=" << a2Stats.picSites
+              << " bytes=" << a2Stats.activeCodeBytes << " comp_us=" << a2Stats.compileUs << " sum=" << sums[4] << "\n";
 }
 
 void RunStressB(const BenchOptions& opt) {
@@ -1553,6 +1555,72 @@ void RunStressD(const BenchOptions& opt) {
     std::cout << " sum=" << (expectedPerObj * kEnts) << "\n";
 }
 
+void TestPolyInlineFiveTypesAndInterface() {
+    const char* kPoly5 = R"(
+        interface ICalc {
+            int Step(int x);
+        }
+        class CBase {
+            int acc = 0;
+            int Bump(int x) { acc += x; return acc; }
+        }
+        class C1 : CBase, ICalc { int Step(int x) { return Bump(x + 1); } }
+        class C2 : CBase, ICalc { int Step(int x) { return Bump(x + 2); } }
+        class C3 : CBase, ICalc { int Step(int x) { return Bump(x + 3); } }
+        class C4 : CBase, ICalc { int Step(int x) { return Bump(x + 4); } }
+        class C5 : CBase, ICalc { int Step(int x) { return Bump(x + 5); } }
+        class D1 : CBase { int Bump(int x) override { acc += x * 2; return acc; } }
+        class D2 : CBase { int Bump(int x) override { acc += x * 3; return acc; } }
+        class D3 : CBase { int Bump(int x) override { acc += x * 4; return acc; } }
+        class D4 : CBase { int Bump(int x) override { acc += x * 5; return acc; } }
+        class D5 : CBase { int Bump(int x) override { acc += x * 6; return acc; } }
+        int RunIntf(int rounds) {
+            array<ICalc@> objs = { C1(), C2(), C3(), C4(), C5() };
+            int s = 0;
+            for (int r = 0; r < rounds; ++r) {
+                for (uint i = 0; i < objs.length(); ++i) {
+                    s += objs[i].Step(r & 7);
+                }
+            }
+            return s;
+        }
+        int RunBase5(int rounds) {
+            array<CBase@> objs = { D1(), D2(), D3(), D4(), D5() };
+            int s = 0;
+            for (int r = 0; r < rounds; ++r) {
+                for (uint i = 0; i < objs.length(); ++i) {
+                    s += objs[i].Bump(r & 7);
+                }
+            }
+            return s;
+        }
+    )";
+    Stage17Env env0(JitMode::Off);
+    Stage17Env env2(JitMode::MaxPerf);
+    asIScriptModule* m0 = env0.BuildModule("s18_poly5", kPoly5);
+    asIScriptModule* m2 = env2.BuildModule("s18_poly5", kPoly5);
+    int i0 = 0, i2 = 0, b0 = 0, b2 = 0;
+    auto runInt = [](Stage17Env& env, asIScriptFunction* fn, int rounds) -> int {
+        int out = 0;
+        Require(env.pool.ExecuteFunction(
+                            *fn, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, rounds); },
+                            [&](asIScriptContext& c) { out = static_cast<int>(c.GetReturnDWord()); })
+                        .status == ExecutionStatus::Ok,
+                "Poly5 call failed");
+        return out;
+    };
+    i0 = runInt(env0, m0->GetFunctionByName("RunIntf"), 64);
+    i2 = runInt(env2, m2->GetFunctionByName("RunIntf"), 64);
+    b0 = runInt(env0, m0->GetFunctionByName("RunBase5"), 64);
+    b2 = runInt(env2, m2->GetFunctionByName("RunBase5"), 64);
+    Require(i0 == i2, "Poly5 interface mismatch");
+    Require(b0 == b2, "Poly5 virtual mismatch");
+    const auto st = env2.jit.GetStats();
+    Require(st.inlinedCallees >= 4, "Expected at least 4 polymorphic inlined callees");
+    std::cout << "[stage18] TestPolyInlineFiveTypesAndInterface PASS (intf=" << i2 << " base5=" << b2
+              << " inlined=" << st.inlinedCallees << " pic=" << st.picSites << ")\n";
+}
+
 } // namespace hl::scripting::tests::stage17_stress
 
 int main(int argc, char** argv) {
@@ -1560,6 +1628,7 @@ int main(int argc, char** argv) {
     InitTargets();
     TestCallIntfSpeculativeGuardSubclass();
     TestCallIntfInlineCrossModuleReload();
+    TestPolyInlineFiveTypesAndInterface();
     TestSelectiveNativeSyncAliasing();
     TestPreparedFastCallLeafAndNonLeaf();
     bool runBench = false;
