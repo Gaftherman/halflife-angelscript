@@ -384,7 +384,6 @@ struct FuzzCase {
     bool exerciseReload = false;
     bool exerciseFailedReload = false;
     bool isFloatRet = false;
-    bool intentionallyIneligible = false;
     bool checkGlobalsAndArray = true;
 };
 
@@ -481,7 +480,6 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
                << "  return g_state;\n"
                << "}\n";
         } else {
-            fc.intentionallyIneligible = true;
             fc.warmupCalls = 6;
             os << "int " << pfx << "Entry(int n, float f) {\n"
                << "  int acc = " << cB << ";\n"
@@ -1323,12 +1321,16 @@ int main(int argc, char** argv) {
         VerifyParity(fc, JitMode::Off, ref, ref, dumpDir);
 
         if (!runM0Only) {
+            std::array<std::size_t, 4> origCompiled{};
+            std::array<std::size_t, 4> origTier2{};
             for (JitMode m : {JitMode::SafeFast, JitMode::MaxPerf, JitMode::AdaptiveAuto}) {
                 const int mi = static_cast<int>(m);
                 if (!runAll && modeFilter != ("m" + std::to_string(mi))) {
                     continue;
                 }
                 const RunOutcome r = ExecuteCase(fc, m);
+                origCompiled[mi] = r.compiledFuncs;
+                origTier2[mi] = r.tier2Funcs;
                 ++totalReplays;
                 auto& b = cov[fc.family][fc.subcase][mi];
                 ++b.generated;
@@ -1371,8 +1373,15 @@ int main(int argc, char** argv) {
                             "Metamorphic line-offset mapping mismatch on " + meta.name);
                 }
                 for (JitMode m : {JitMode::SafeFast, JitMode::MaxPerf, JitMode::AdaptiveAuto}) {
+                    const int mi = static_cast<int>(m);
                     const RunOutcome mr = ExecuteCase(meta, m);
                     VerifyParity(meta, m, mRef, mr, dumpDir, true);
+                    Require(mr.compiledFuncs >= origCompiled[mi], "Metamorphic eligibility regression (compiled) on " +
+                                                                      meta.name + " mode=" + std::to_string(mi));
+                    if (m == JitMode::MaxPerf || xform == 1 || xform == 2) {
+                        Require(mr.tier2Funcs >= origTier2[mi], "Metamorphic eligibility regression (tier2) on " +
+                                                                    meta.name + " mode=" + std::to_string(mi));
+                    }
                     ++metamorphicChecks;
                     ++totalReplays;
                 }
