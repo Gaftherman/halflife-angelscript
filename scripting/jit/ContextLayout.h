@@ -9,6 +9,7 @@
 
 #include <as_callfunc.h>
 #include <as_context.h>
+#include <as_module.h>
 #include <as_scriptengine.h>
 #include <as_scriptfunction.h>
 #include <as_scriptobject.h>
@@ -48,6 +49,11 @@ inline constexpr std::size_t kScriptDataVariableSpace = offsetof(asCScriptFuncti
 inline constexpr std::size_t kScriptDataStackNeeded = offsetof(asCScriptFunction::ScriptFunctionData, stackNeeded);
 inline constexpr std::size_t kScriptDataByteCodeArray =
     offsetof(asCScriptFunction::ScriptFunctionData, byteCode) + offsetof(asCArray<asDWORD>, array);
+inline constexpr std::size_t kEngineImportedFuncsArray =
+    offsetof(asCScriptEngine, importedFunctions) + offsetof(asCArray<sBindInfo*>, array);
+inline constexpr std::size_t kEngineImportedFuncsLen =
+    offsetof(asCScriptEngine, importedFunctions) + offsetof(asCArray<sBindInfo*>, length);
+inline constexpr std::size_t kBindInfoBoundFuncId = offsetof(sBindInfo, boundFunctionId);
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif

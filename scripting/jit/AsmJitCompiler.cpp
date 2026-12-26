@@ -162,6 +162,9 @@ void AsmJitCompiler::ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunc
                     slot->cachedVarSpace[i] = 0;
                     slot->cachedStackNeed[i] = 0;
                     slot->cachedBc[i] = nullptr;
+                    if (i == 0) {
+                        slot->cachedBoundId = -1;
+                    }
                 }
             }
         }
@@ -246,6 +249,21 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
         }
         if (slots.empty()) {
             m_picSlotsByFunc.erase(scriptFunc);
+        }
+        for (auto it = m_inlineDependents.begin(); it != m_inlineDependents.end();) {
+            auto& vec = it->second;
+            for (std::size_t idx = 0; idx < vec.size();) {
+                if (vec[idx] == scriptFunc) {
+                    vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(idx));
+                } else {
+                    ++idx;
+                }
+            }
+            if (vec.empty()) {
+                it = m_inlineDependents.erase(it);
+            } else {
+                ++it;
+            }
         }
         m_stats.picSites = prevPicSites;
         m_stats.inlinedCallees = prevInlined;

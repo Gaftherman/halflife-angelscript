@@ -129,10 +129,20 @@ int ExecuteFastJitCall(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asISc
     const int argWords = fastZeroVoid ? 0 : fn->GetSpaceNeededForArguments();
     const asUINT needSize = fn->scriptData->stackNeeded + RESERVE_STACK + static_cast<asUINT>(AS_PTR_SIZE) +
                             static_cast<asUINT>(argWords) + 16u;
-    if (ctx->m_stackBlocks.GetLength() == 0 || ctx->m_stackBlockSize < static_cast<int>(needSize)) {
-        if (!ctx->ReserveStackSpace(std::max<asUINT>(256u, needSize))) {
+    const asUINT totalNeeded = needSize + RESERVE_STACK;
+    if (ctx->m_engine == nullptr) {
+        return -1;
+    }
+    if (ctx->m_stackBlocks.GetLength() == 0) {
+        if (ctx->m_engine->ep.initContextStackSize < totalNeeded) {
             return -1;
         }
+        if (!ctx->ReserveStackSpace(0)) {
+            return -1;
+        }
+    }
+    if (ctx->m_stackBlockSize < totalNeeded) {
+        return -1;
     }
 
     asDWORD* stackBase = ctx->m_stackBlocks[0];

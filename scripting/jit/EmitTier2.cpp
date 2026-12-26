@@ -3139,8 +3139,31 @@ struct Tier2Context {
         ++stats.picSites;
         asmjit::Label slow = cc.new_label();
         asmjit::Label done = cc.new_label();
+        const asUINT impIdx = static_cast<asUINT>(funcId & ~FUNC_IMPORTED);
+        asmjit::x86::Gp ctx = cc.new_gp_ptr("t2_pb_ctx");
+        asmjit::x86::Gp eng = cc.new_gp_ptr("t2_pb_eng");
+        asmjit::x86::Gp impArr = cc.new_gp_ptr("t2_pb_arr");
+        asmjit::x86::Gp bindInfo = cc.new_gp_ptr("t2_pb_bi");
+        asmjit::x86::Gp curId = cc.new_gp32("t2_pb_id");
         asmjit::x86::Gp slotReg = cc.new_gp_ptr("t2_pb_slot");
+        cc.mov(ctx, RegPtr(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
+        cc.mov(eng,
+               asmjit::x86::ptr(ctx, static_cast<std::int32_t>(kCtxEngine), static_cast<std::uint32_t>(kPtrBytes)));
+        cc.cmp(asmjit::x86::dword_ptr(eng, static_cast<std::int32_t>(kEngineImportedFuncsLen)), asmjit::imm(impIdx));
+        cc.jbe(slow);
+        cc.mov(impArr, asmjit::x86::ptr(eng, static_cast<std::int32_t>(kEngineImportedFuncsArray),
+                                        static_cast<std::uint32_t>(kPtrBytes)));
+        cc.mov(bindInfo, asmjit::x86::ptr(impArr, static_cast<std::int32_t>(impIdx * kPtrBytes),
+                                          static_cast<std::uint32_t>(kPtrBytes)));
+        cc.test(bindInfo, bindInfo);
+        cc.jz(slow);
+        cc.mov(curId, asmjit::x86::dword_ptr(bindInfo, static_cast<std::int32_t>(kBindInfoBoundFuncId)));
+        cc.test(curId, curId);
+        cc.js(slow);
         cc.mov(slotReg, asmjit::imm(slot));
+        cc.cmp(curId,
+               asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(JitInlineCacheSlot, cachedBoundId))));
+        cc.jne(slow);
         asmjit::x86::Gp cFunc = cc.new_gp_ptr("t2_pb_fn");
         asmjit::x86::Gp cJit = cc.new_gp_ptr("t2_pb_jit");
         cc.mov(cFunc, asmjit::x86::ptr(slotReg, static_cast<std::int32_t>(offsetof(JitInlineCacheSlot, cachedFunc[0])),
@@ -3179,6 +3202,7 @@ struct Tier2Context {
         const asDWORD funcId = ReadBcDWordArg(ip, 1);
 
         if (vk == VecOpKind::ZeroInit && vStack.size() >= 1 && vStack.back().kind == VStackKind::PSF) {
+            pendingFma.active = false;
             const short slot = vStack.back().slot;
             vStack.pop_back();
             if (auto vit = vecRegs.find(slot); vit != vecRegs.end()) {
@@ -3224,6 +3248,7 @@ struct Tier2Context {
         }
 
         if (vk == VecOpKind::InitXYZ && vStack.size() >= 4) {
+            pendingFma.active = false;
             const VStackItem& zIt = vStack[vStack.size() - 4];
             const VStackItem& yIt = vStack[vStack.size() - 3];
             const VStackItem& xIt = vStack[vStack.size() - 2];
@@ -3365,6 +3390,7 @@ struct Tier2Context {
             const VStackItem bIt = vStack[vStack.size() - 2];
             const VStackItem aIt = vStack[vStack.size() - 1];
             if (aIt.kind == VStackKind::PSF && bIt.kind == VStackKind::PSF) {
+                pendingFma.active = false;
                 vStack.resize(vStack.size() - 2);
                 asmjit::x86::Vec av = LoadVecItem(aIt, "t2_eqa");
                 asmjit::x86::Vec bv = LoadVecItem(bIt, "t2_eqb");
@@ -3389,6 +3415,7 @@ struct Tier2Context {
 
         if ((vk == VecOpKind::Length || vk == VecOpKind::Length2D) && vStack.size() >= 1 &&
             vStack.back().kind == VStackKind::PSF) {
+            pendingFma.active = false;
             const VStackItem aIt = vStack.back();
             vStack.pop_back();
             asmjit::x86::Vec av = LoadVecItem(aIt, "t2_vla");
@@ -3421,6 +3448,7 @@ struct Tier2Context {
             const VStackItem bIt = vStack[vStack.size() - 2];
             const VStackItem aIt = vStack[vStack.size() - 1];
             if (aIt.kind == VStackKind::PSF && bIt.kind == VStackKind::PSF) {
+                pendingFma.active = false;
                 vStack.resize(vStack.size() - 2);
                 asmjit::x86::Vec av = LoadVecItem(aIt, "t2_vda");
                 asmjit::x86::Vec bv = LoadVecItem(bIt, "t2_vdb");
@@ -3455,6 +3483,7 @@ struct Tier2Context {
             const VStackItem retIt = vStack[vStack.size() - 2];
             const VStackItem aIt = vStack[vStack.size() - 1];
             if (aIt.kind == VStackKind::PSF && retIt.kind == VStackKind::PSF) {
+                pendingFma.active = false;
                 vStack.resize(vStack.size() - 2);
                 if (vecRegs.find(retIt.slot) == vecRegs.end()) {
                     cc.mov(RegPtr(kRegObjectType, static_cast<std::uint32_t>(kPtrBytes)), asmjit::imm(0));
@@ -4374,6 +4403,7 @@ struct Tier2Context {
                 continue;
             }
             case asBC_COPY: {
+                pendingFma.active = false;
                 const asWORD dwords = ReadBcWordArg0(ip);
                 if (dwords == 3 && IsContiguousVec3(config.vec3) && vStack.size() >= 2) {
                     const VStackItem srcIt = vStack[vStack.size() - 2];
@@ -4426,6 +4456,7 @@ struct Tier2Context {
                 continue;
             }
             case asBC_LoadVObjR: {
+                pendingFma.active = false;
                 const short off = ReadBcSWordArg0(ip);
                 const short byteOff = ReadBcSWordArg1(ip);
                 if (auto vit = vecRegs.find(off); vit != vecRegs.end() && i + 1 < analysis.insts.size() &&
@@ -4472,6 +4503,7 @@ struct Tier2Context {
                         ++stats.intrinsicHits;
                         continue;
                     }
+                    pendingFma.active = false;
                     const EvCallInfo ev = ClassifyEntVars(callee);
                     if (ev.kind != EvOpKind::None && TryEmitEntVarsVStack(i, callee, ev)) {
                         ++stats.intrinsicHits;

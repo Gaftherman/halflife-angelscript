@@ -761,6 +761,108 @@ void RunBench() {
               << " direct_jit=" << m2.second.directJitCalls << " pic_sites=" << m2.second.picSites << "\n";
 }
 
+void SetMockVec(Vec3Value* out) {
+    if (out != nullptr) {
+        out->x = 9.0f;
+        out->y = -4.0f;
+        out->z = 2.5f;
+    }
+}
+
+void TestPicBoundUnbindAndRebind() {
+    const char* kModA = R"(
+        int Target(int x) { return x + 10; }
+    )";
+    const char* kModB = R"(
+        int Target(int x) { return x * 3; }
+    )";
+    const char* kCaller = R"(
+        import int Target(int x) from "bound_a";
+        int CallImp(int n) {
+            int s = 0;
+            for (int i = 0; i < n; ++i) {
+                s += Target(i);
+            }
+            return s;
+        }
+    )";
+    Stage16Env env(JitMode::MaxPerf);
+    env.BuildModule("bound_a", kModA);
+    asIScriptModule* modB = env.BuildModule("bound_b", kModB);
+    asIScriptModule* callerMod = env.BuildModule("bound_caller", kCaller);
+    Require(callerMod->BindAllImportedFunctions() >= 0, "BindAllImportedFunctions failed");
+    asIScriptFunction* fn = callerMod->GetFunctionByName("CallImp");
+    asIScriptFunction* fnB = modB->GetFunctionByName("Target");
+    Require(fn != nullptr && fnB != nullptr, "Missing functions for CALLBND test");
+
+    int out = 0;
+    auto r1 = env.pool.ExecuteFunction(
+        *fn, 2, false, [](asIScriptContext& c) { c.SetArgDWord(0, 5); },
+        [&](asIScriptContext& c) { out = static_cast<int>(c.GetReturnDWord()); });
+    Require(r1.status == ExecutionStatus::Ok && out == 60, "CALLBND initial bound_a mismatch");
+
+    Require(callerMod->UnbindImportedFunction(0) >= 0, "UnbindImportedFunction failed");
+    auto rUnbound = env.pool.ExecuteFunction(*fn, 2, false, [](asIScriptContext& c) { c.SetArgDWord(0, 5); });
+    Require(rUnbound.status == ExecutionStatus::Exception, "CALLBND unbound must throw exception");
+
+    Require(callerMod->BindImportedFunction(0, fnB) >= 0, "BindImportedFunction to bound_b failed");
+    auto r2 = env.pool.ExecuteFunction(
+        *fn, 2, false, [](asIScriptContext& c) { c.SetArgDWord(0, 5); },
+        [&](asIScriptContext& c) { out = static_cast<int>(c.GetReturnDWord()); });
+    Require(r2.status == ExecutionStatus::Ok && out == 30, "CALLBND rebound bound_b mismatch");
+    std::cout << "[stage16] test6 CALLBND unbind/rebind PASS\n";
+}
+
+void TestFmaInvalidation() {
+    const char* kCode = R"(
+        float CheckFma(entvars_t@ pev, float aX, float bX, float oX) {
+            Vector a(aX, 1.5f, -2.0f);
+            Vector b(bX, 2.0f, 3.0f);
+            Vector other(oX, 7.0f, -1.0f);
+            Vector t1 = a * 2.0f;
+            t1 = other;
+            Vector r1 = b + t1;
+            Vector t2 = a * 2.0f;
+            t2 = pev.velocity;
+            Vector r2 = b + t2;
+            Vector t3 = a * 2.0f;
+            SetMockVec(t3);
+            Vector r3 = b + t3;
+            return (r1.x + r1.y + r1.z) + (r2.x + r2.y + r2.z) + (r3.x + r3.y + r3.z);
+        }
+    )";
+    auto eval = [&](JitMode mode) -> float {
+        Stage16Env env(mode);
+        env.vars.velocity = Vec3Value{5.0f, -3.0f, 1.25f};
+        Require(env.engine->RegisterGlobalFunction("void SetMockVec(Vector &out)", asFUNCTION(SetMockVec),
+                                                   asCALL_CDECL) >= 0,
+                "Register SetMockVec");
+        asIScriptModule* mod = env.BuildModule("fma_m", kCode);
+        asIScriptFunction* fn = mod->GetFunctionByName("CheckFma");
+        float out = 0.0f;
+        auto r = env.pool.ExecuteFunction(
+            *fn, mode == JitMode::MaxPerf ? 2 : 1, false,
+            [&](asIScriptContext& c) {
+                c.SetArgObject(0, env.entVars);
+                c.SetArgFloat(1, 11.0f);
+                c.SetArgFloat(2, 4.0f);
+                c.SetArgFloat(3, -6.0f);
+            },
+            [&](asIScriptContext& c) { out = c.GetReturnFloat(); });
+        Require(r.status == ExecutionStatus::Ok, "CheckFma failed: " + r.diagnostic);
+        return out;
+    };
+    const float v0 = eval(JitMode::Off);
+    const float v1 = eval(JitMode::SafeFast);
+    const float v2 = eval(JitMode::MaxPerf);
+    std::uint32_t b0 = 0, b1 = 0, b2 = 0;
+    std::memcpy(&b0, &v0, sizeof(b0));
+    std::memcpy(&b1, &v1, sizeof(b1));
+    std::memcpy(&b2, &v2, sizeof(b2));
+    Require(b0 == b1 && b0 == b2, "FMA invalidation parity mismatch");
+    std::cout << "[stage16] test7 FMA invalidation PASS val=" << v0 << "\n";
+}
+
 } // namespace hl::scripting::tests::stage16_entity_jit
 
 int main(int argc, char** argv) {
@@ -775,6 +877,8 @@ int main(int argc, char** argv) {
     hl::scripting::tests::stage16_entity_jit::TestPicPolymorphismAndHotReload();
     hl::scripting::tests::stage16_entity_jit::TestInlineCalleeCrossModuleInvalidation();
     hl::scripting::tests::stage16_entity_jit::TestGeneralizedFastCallBridge();
+    hl::scripting::tests::stage16_entity_jit::TestPicBoundUnbindAndRebind();
+    hl::scripting::tests::stage16_entity_jit::TestFmaInvalidation();
     if (doBench) {
         hl::scripting::tests::stage16_entity_jit::RunBench();
     }

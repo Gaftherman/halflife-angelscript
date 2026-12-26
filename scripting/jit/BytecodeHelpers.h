@@ -20,6 +20,7 @@ struct JitInlineCacheSlot {
     asDWORD cachedVarSpace[2] = {0, 0};
     asDWORD cachedStackNeed[2] = {0, 0};
     asDWORD* cachedBc[2] = {nullptr, nullptr};
+    int cachedBoundId = -1;
     std::uint8_t nextVictim = 0;
 };
 

@@ -342,15 +342,35 @@ asDWORD JitResolvePicIntf(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId, 
 
 asDWORD JitResolvePicBound(asSVMRegisters* regs, asDWORD* curIp, asDWORD funcId, asPWORD slotPtr) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    auto* slot = reinterpret_cast<JitInlineCacheSlot*>(slotPtr);
+    bool cached = false;
     const asUINT impIdx = static_cast<asUINT>(funcId & ~FUNC_IMPORTED);
     if (ctx->m_engine->importedFunctions.GetLength() > impIdx && ctx->m_engine->importedFunctions[impIdx] != nullptr) {
         const int boundId = ctx->m_engine->importedFunctions[impIdx]->boundFunctionId;
         if (boundId != -1) {
             asCScriptFunction* target = ctx->m_engine->GetScriptFunction(boundId);
-            if (target != nullptr && target->funcType == asFUNC_SCRIPT) {
-                jit_helpers_detail::RecordPicEntry(reinterpret_cast<JitInlineCacheSlot*>(slotPtr), target, target);
+            if (target != nullptr && target->funcType == asFUNC_SCRIPT && target->scriptData != nullptr &&
+                target->scriptData->jitFunction != nullptr &&
+                target->scriptData->jitFunction != &AsmJitCompiler::LazyCompileTrampoline && slot != nullptr) {
+                slot->cachedBoundId = boundId;
+                slot->cachedType[0] = target;
+                slot->cachedFunc[0] = target;
+                slot->cachedJit[0] = target->scriptData->jitFunction;
+                slot->cachedVarSpace[0] = target->scriptData->variableSpace;
+                slot->cachedStackNeed[0] = target->scriptData->stackNeeded;
+                slot->cachedBc[0] = target->scriptData->byteCode.AddressOf();
+                cached = true;
             }
         }
+    }
+    if (!cached && slot != nullptr) {
+        slot->cachedBoundId = -1;
+        slot->cachedType[0] = nullptr;
+        slot->cachedFunc[0] = nullptr;
+        slot->cachedJit[0] = nullptr;
+        slot->cachedVarSpace[0] = 0;
+        slot->cachedStackNeed[0] = 0;
+        slot->cachedBc[0] = nullptr;
     }
     return JitCallBoundFunc(regs, curIp, funcId);
 }
