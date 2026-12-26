@@ -258,7 +258,7 @@ if(HL_BUILD_STAGE4_TESTS)
   add_test(NAME stage17_stress_bench COMMAND stage17_stress_bench)
 
   add_executable(stage18_diff_fuzzer "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18DiffFuzzer.cpp")
-  target_include_directories(stage18_diff_fuzzer PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_STAGED_SDK_DIR}/angelscript/include" "${HL_AS_STAGED_SDK_DIR}/add_on")
+  target_include_directories(stage18_diff_fuzzer PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
   target_compile_features(stage18_diff_fuzzer PRIVATE cxx_std_20)
   target_link_libraries(stage18_diff_fuzzer PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
   set_target_properties(stage18_diff_fuzzer PROPERTIES
@@ -287,7 +287,7 @@ if(HL_BUILD_STAGE4_TESTS)
   add_test(NAME stage18_diff_fuzzer COMMAND stage18_diff_fuzzer --count 64)
 
   add_executable(stage18_jit_ceiling_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18JitCeilingTests.cpp")
-  target_include_directories(stage18_jit_ceiling_tests PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_STAGED_SDK_DIR}/angelscript/include" "${HL_AS_STAGED_SDK_DIR}/add_on")
+  target_include_directories(stage18_jit_ceiling_tests PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
   target_compile_features(stage18_jit_ceiling_tests PRIVATE cxx_std_20)
   target_link_libraries(stage18_jit_ceiling_tests PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
   target_sources(stage18_jit_ceiling_tests PRIVATE "${HL_AS_ADDON_DIR}/weakref/weakref.cpp")

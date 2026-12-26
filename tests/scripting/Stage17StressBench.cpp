@@ -1762,6 +1762,69 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
             }
             return s;
         }
+        array<int> g_nums;
+        class NonInlineResizer {
+            int Mutate(int step, int grow) {
+                if (step == 1) {
+                    if (grow != 0) {
+                        g_nums.resize(10000);
+                        g_nums[2] = 777;
+                        g_nums[3] = 888;
+                    } else {
+                        g_nums.resize(1);
+                    }
+                }
+                return 1;
+            }
+        }
+        int TestCallIntfHoistedArrayResize(int grow) {
+            g_nums.resize(4);
+            g_nums[0] = 10;
+            g_nums[1] = 20;
+            g_nums[2] = 30;
+            g_nums[3] = 40;
+            NonInlineResizer@ r = NonInlineResizer();
+            int s = 0;
+            for (int i = 0; i < 4; ++i) {
+                s += g_nums[i];
+                s += r.Mutate(i, grow);
+            }
+            return s;
+        }
+        int BoolBranchToHoistedLoop(bool flag, int n) {
+            array<int> a = {10, 20, 30};
+            int i = 0;
+            int s = 0;
+            if (flag) {
+                s = 99;
+            } else {
+                while (i < n) {
+                    s += a[i];
+                    ++i;
+                }
+            }
+            return s;
+        }
+        int SwitchToHoistedLoop(int k, int n) {
+            array<int> a = {11, 22, 33};
+            int i = 0;
+            int s = 0;
+            switch (k) {
+                case 0:
+                    while (i < n) {
+                        s += a[i];
+                        ++i;
+                    }
+                    break;
+                case 1:
+                    s = 55;
+                    break;
+                default:
+                    s = -1;
+                    break;
+            }
+            return s;
+        }
         int TestRefSelfAssignAndDtor() {
             g_dtorCount = 0;
             DtorObj@ a = DtorObj(7);
@@ -1776,8 +1839,10 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
     )";
     Stage17Env env0(JitMode::Off);
     Stage17Env env2(JitMode::MaxPerf);
+    Stage17Env env3(JitMode::AdaptiveAuto);
     asIScriptModule* m0 = env0.BuildModule("s18_alicm", kCode);
     asIScriptModule* m2 = env2.BuildModule("s18_alicm", kCode);
+    asIScriptModule* m3 = env3.BuildModule("s18_alicm", kCode);
     auto runI = [](Stage17Env& env, asIScriptModule* m, const char* fnName, ExecutionStatus& outSt) -> int {
         int val = 0;
         asIScriptFunction* fn = m->GetFunctionByName(fnName);
@@ -1817,6 +1882,83 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
         runOob(env2, m2, 5, s2);
         Require(s0 == ExecutionStatus::Exception && s2 == ExecutionStatus::Exception,
                 "TestHoistedArrayOob(5) must throw on both M0 and M2");
+    }
+    {
+        auto runInt1 = [](Stage17Env& env, asIScriptModule* m, const char* fnName, int a0,
+                          ExecutionStatus& outSt) -> int {
+            int val = 0;
+            asIScriptFunction* fn = m->GetFunctionByName(fnName);
+            outSt = env.pool
+                        .ExecuteFunction(
+                            *fn, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(a0)); },
+                            [&](asIScriptContext& c) { val = static_cast<int>(c.GetReturnDWord()); })
+                        .status;
+            return val;
+        };
+        auto runInt2 = [](Stage17Env& env, asIScriptModule* m, const char* fnName, int a0, int a1,
+                          ExecutionStatus& outSt) -> int {
+            int val = 0;
+            asIScriptFunction* fn = m->GetFunctionByName(fnName);
+            outSt = env.pool
+                        .ExecuteFunction(
+                            *fn, 1, false,
+                            [&](asIScriptContext& c) {
+                                c.SetArgDWord(0, static_cast<asDWORD>(a0));
+                                c.SetArgDWord(1, static_cast<asDWORD>(a1));
+                            },
+                            [&](asIScriptContext& c) { val = static_cast<int>(c.GetReturnDWord()); })
+                        .status;
+            return val;
+        };
+        auto runBoolInt = [](Stage17Env& env, asIScriptModule* m, const char* fnName, bool a0, int a1,
+                             ExecutionStatus& outSt) -> int {
+            int val = 0;
+            asIScriptFunction* fn = m->GetFunctionByName(fnName);
+            outSt = env.pool
+                        .ExecuteFunction(
+                            *fn, 1, false,
+                            [&](asIScriptContext& c) {
+                                c.SetArgByte(0, a0 ? 1u : 0u);
+                                c.SetArgDWord(1, static_cast<asDWORD>(a1));
+                            },
+                            [&](asIScriptContext& c) { val = static_cast<int>(c.GetReturnDWord()); })
+                        .status;
+            return val;
+        };
+        for (int w = 0; w < 5; ++w) {
+            ExecutionStatus sw;
+            Require(runInt1(env3, m3, "TestCallIntfHoistedArrayResize", 1, sw) == 1699 && sw == ExecutionStatus::Ok,
+                    "M3 warmup grow resize mismatch");
+            Require(runBoolInt(env3, m3, "BoolBranchToHoistedLoop", false, 3, sw) == 60 && sw == ExecutionStatus::Ok,
+                    "M3 warmup BoolBranchToHoistedLoop mismatch");
+            Require(runInt2(env3, m3, "SwitchToHoistedLoop", 0, 3, sw) == 66 && sw == ExecutionStatus::Ok,
+                    "M3 warmup SwitchToHoistedLoop mismatch");
+        }
+        ExecutionStatus s3;
+        const int g0 = runInt1(env0, m0, "TestCallIntfHoistedArrayResize", 1, s0);
+        const int g2 = runInt1(env2, m2, "TestCallIntfHoistedArrayResize", 1, s2);
+        const int g3 = runInt1(env3, m3, "TestCallIntfHoistedArrayResize", 1, s3);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && s3 == ExecutionStatus::Ok && g0 == 1699 &&
+                    g2 == 1699 && g3 == 1699,
+                "TestCallIntfHoistedArrayResize(grow) mismatch");
+        runInt1(env0, m0, "TestCallIntfHoistedArrayResize", 0, s0);
+        runInt1(env2, m2, "TestCallIntfHoistedArrayResize", 0, s2);
+        runInt1(env3, m3, "TestCallIntfHoistedArrayResize", 0, s3);
+        Require(s0 == ExecutionStatus::Exception && s2 == ExecutionStatus::Exception &&
+                    s3 == ExecutionStatus::Exception,
+                "TestCallIntfHoistedArrayResize(shrink) must throw on M0/M2/M3");
+        const int b0 = runBoolInt(env0, m0, "BoolBranchToHoistedLoop", false, 3, s0);
+        const int b2 = runBoolInt(env2, m2, "BoolBranchToHoistedLoop", false, 3, s2);
+        const int b3 = runBoolInt(env3, m3, "BoolBranchToHoistedLoop", false, 3, s3);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && s3 == ExecutionStatus::Ok && b0 == 60 &&
+                    b2 == 60 && b3 == 60,
+                "BoolBranchToHoistedLoop mismatch");
+        const int w0 = runInt2(env0, m0, "SwitchToHoistedLoop", 0, 3, s0);
+        const int w2 = runInt2(env2, m2, "SwitchToHoistedLoop", 0, 3, s2);
+        const int w3 = runInt2(env3, m3, "SwitchToHoistedLoop", 0, 3, s3);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && s3 == ExecutionStatus::Ok && w0 == 66 &&
+                    w2 == 66 && w3 == 66,
+                "SwitchToHoistedLoop mismatch");
     }
     const int d0 = runI(env0, m0, "TestRefSelfAssignAndDtor", s0);
     const int d2 = runI(env2, m2, "TestRefSelfAssignAndDtor", s2);

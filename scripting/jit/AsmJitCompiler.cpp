@@ -332,6 +332,10 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
                 fallback = t1It->second;
             }
             impl->scriptData->jitFunction = fallback;
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+            impl->scriptData->jitThinFunction = nullptr;
+            impl->scriptData->jitMetaFlags = 0u;
+#endif
             invalidatedAny = true;
             if (auto osrIt = m_osrSlots.find(caller); osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
                 osrIt->second->tier2Fn = nullptr;
@@ -375,6 +379,10 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
                     fallback = t1It->second;
                 }
                 impl->scriptData->jitFunction = fallback;
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+                impl->scriptData->jitThinFunction = nullptr;
+                impl->scriptData->jitMetaFlags = 0u;
+#endif
                 invalidatedAny = true;
                 if (auto osrIt = m_osrSlots.find(caller); osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
                     osrIt->second->tier2Fn = nullptr;

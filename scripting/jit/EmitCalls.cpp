@@ -451,6 +451,11 @@ bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativeP
         cc.cmp(asmjit::x86::byte_ptr(ctx, static_cast<std::int32_t>(kCtxDoSuspend)), asmjit::imm(0));
         cc.je(noSusp);
         cc.mov(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_SUSPENDED));
+        if (omitThrowCheck) {
+            asmjit::x86::Gp suspIp = cc.new_gp_ptr("dc_susp_ip");
+            cc.mov(suspIp, asmjit::imm(nextIp));
+            cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), suspIp);
+        }
         cc.jmp(exitLabel);
         cc.bind(noSusp);
     }

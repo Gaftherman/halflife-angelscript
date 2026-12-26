@@ -2417,7 +2417,7 @@ struct Tier2Context {
                                 const asUINT bytes = dt.GetTypeInfo()->GetSize();
                                 w = bytes > 0 ? static_cast<int>((bytes + 3u) / 4u) : 0;
                             } else if (dt.IsReference() && dt.GetSizeOnStackDWords() > 0) {
-                                w = 1;
+                                w = std::max(1, dt.GetSizeInMemoryDWords());
                             }
                             if (w <= 0) {
                                 selectiveOk = false;
@@ -2507,7 +2507,23 @@ struct Tier2Context {
                 }
                 if (selectiveOk && usedExitLabel) {
                     cc.bind(nativeExit);
-                    SyncAllRegsToFrame();
+                    for (const auto& kv : intRegs) {
+                        if (!overlapsEscaped(kv.first, 1)) {
+                            cc.mov(FpSlot(kv.first, 4), kv.second);
+                        }
+                    }
+                    for (const auto& kv : floatRegs) {
+                        if (!overlapsEscaped(kv.first, 1)) {
+                            cc.movss(FpSlot(kv.first, 4), kv.second);
+                        }
+                    }
+                    for (const auto& kv : vecRegs) {
+                        if (!overlapsEscaped(kv.first, 3)) {
+                            const std::int32_t baseOff =
+                                -static_cast<std::int32_t>(kv.first) * static_cast<std::int32_t>(kWordBytes);
+                            StoreVecToMem(fpPtr, kv.second, baseOff);
+                        }
+                    }
                     cc.jmp(exitLabel);
                 }
                 if (plan.hasObj) {
@@ -5048,7 +5064,17 @@ struct Tier2Context {
         }
         FlushVmState();
         asmjit::Label done = cc.new_label();
-        if (EmitCallIntfPicSlowBody(ip, nextIp, funcId, done)) {
+        const HoistedLoopInfo* loopHl = FindHoistedLoopContaining(index);
+        if (loopHl != nullptr && !loopHl->arrayStates.empty()) {
+            asmjit::Label slowDone = cc.new_label();
+            if (EmitCallIntfPicSlowBody(ip, nextIp, funcId, slowDone)) {
+                cc.bind(slowDone);
+                EmitReloadHoistedArrays(const_cast<HoistedLoopInfo&>(*loopHl));
+                cc.bind(done);
+            } else {
+                lastWasExit = true;
+            }
+        } else if (EmitCallIntfPicSlowBody(ip, nextIp, funcId, done)) {
             cc.bind(done);
         } else {
             lastWasExit = true;
@@ -7902,17 +7928,33 @@ struct Tier2Context {
                 const std::int64_t targetWord = static_cast<std::int64_t>(inst.wordOffset) + inst.sizeWords + rel;
                 asmjit::Label target =
                     targetWord >= 0 ? LabelForWordOffset(static_cast<std::size_t>(targetWord)) : exitLabel;
+                const HoistedLoopInfo* outsideEntryHl = nullptr;
+                if (targetWord >= 0) {
+                    const auto tgtIt = analysis.wordOffsetToInst.find(static_cast<std::size_t>(targetWord));
+                    if (tgtIt != analysis.wordOffsetToInst.end()) {
+                        if (const HoistedLoopInfo* hl = FindHoistedLoopContaining(tgtIt->second);
+                            hl != nullptr && IsOutsideLoop(*hl, i)) {
+                            outsideEntryHl = hl;
+                        }
+                    }
+                }
                 asmjit::x86::Gp v = cc.new_gp32("t2_vrl");
                 cc.movzx(v, RegPtr(kRegValueRegister, 1));
                 cc.test(v, v);
-                if (inst.isBackedge && !config.ignoreSuspend && config.backedgeSuspendPoll) {
+                if (outsideEntryHl != nullptr ||
+                    (inst.isBackedge && !config.ignoreSuspend && config.backedgeSuspendPoll)) {
                     asmjit::Label fall = cc.new_label();
                     if (inst.opcode == asBC_JLowZ) {
                         cc.jnz(fall);
                     } else {
                         cc.jz(fall);
                     }
-                    EmitBackedgePoll(ip);
+                    if (inst.isBackedge && !config.ignoreSuspend && config.backedgeSuspendPoll) {
+                        EmitBackedgePoll(ip);
+                    }
+                    if (outsideEntryHl != nullptr) {
+                        EmitHoistedLoopValidation(const_cast<HoistedLoopInfo&>(*outsideEntryHl));
+                    }
                     cc.jmp(target);
                     cc.bind(fall);
                 } else if (inst.opcode == asBC_JLowZ) {
@@ -7934,8 +7976,24 @@ struct Tier2Context {
                     const std::int64_t tw = static_cast<std::int64_t>(analysis.insts[scan].wordOffset) +
                                             analysis.insts[scan].sizeWords + rel;
                     if (tw >= 0) {
+                        const HoistedLoopInfo* outsideEntryHl = nullptr;
+                        const auto tgtIt = analysis.wordOffsetToInst.find(static_cast<std::size_t>(tw));
+                        if (tgtIt != analysis.wordOffsetToInst.end()) {
+                            if (const HoistedLoopInfo* hl = FindHoistedLoopContaining(tgtIt->second);
+                                hl != nullptr && IsOutsideLoop(*hl, i)) {
+                                outsideEntryHl = hl;
+                            }
+                        }
                         cc.cmp(idx, asmjit::imm(static_cast<std::int32_t>(caseIdx)));
-                        cc.je(LabelForWordOffset(static_cast<std::size_t>(tw)));
+                        if (outsideEntryHl != nullptr) {
+                            asmjit::Label nextCase = cc.new_label();
+                            cc.jne(nextCase);
+                            EmitHoistedLoopValidation(const_cast<HoistedLoopInfo&>(*outsideEntryHl));
+                            cc.jmp(LabelForWordOffset(static_cast<std::size_t>(tw)));
+                            cc.bind(nextCase);
+                        } else {
+                            cc.je(LabelForWordOffset(static_cast<std::size_t>(tw)));
+                        }
                     }
                     ++caseIdx;
                     ++scan;
@@ -8644,12 +8702,6 @@ bool EmitThinVoidFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
             stack.push_back(it->second);
             break;
         }
-        case asBC_PopPtr:
-            if (stack.empty()) {
-                return false;
-            }
-            stack.pop_back();
-            break;
         case asBC_CpyVtoR4: {
             const short slot = ReadBcSWordArg0(ip);
             auto it = locals.find(slot);

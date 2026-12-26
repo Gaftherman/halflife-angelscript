@@ -466,15 +466,24 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 if (fastRc == 0) {
                     if (m_activeBudget != nullptr && m_activeBudget->timedOut) {
                         ++m_stats.timeoutCount;
+                        if (m_adaptiveFaultFn != nullptr) {
+                            m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+                        }
                         return ExecutionStatus::Timeout;
                     }
                     return ExecutionStatus::Ok;
                 }
                 if (fastRc == 1) {
                     ++m_stats.exceptionCount;
+                    if (m_adaptiveFaultFn != nullptr) {
+                        m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+                    }
                     return ExecutionStatus::Exception;
                 }
                 ++m_stats.timeoutCount;
+                if (m_adaptiveFaultFn != nullptr) {
+                    m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+                }
                 return ExecutionStatus::Timeout;
             }
         }
@@ -583,13 +592,15 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                     if (fastRc == 1) {
                         ++m_stats.exceptionCount;
                         if (m_adaptiveFaultFn != nullptr) {
-                            m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                            m_adaptiveFaultFn(m_adaptiveFaultUserData,
+                                              prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func);
                         }
                         return ExecutionStatus::Exception;
                     }
                     ++m_stats.timeoutCount;
                     if (m_adaptiveFaultFn != nullptr) {
-                        m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                        m_adaptiveFaultFn(m_adaptiveFaultUserData,
+                                          prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func);
                     }
                     return ExecutionStatus::Timeout;
                 }
@@ -610,7 +621,8 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                     if (m_activeBudget != nullptr && m_activeBudget->timedOut) {
                         ++m_stats.timeoutCount;
                         if (m_adaptiveFaultFn != nullptr) {
-                            m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                            m_adaptiveFaultFn(m_adaptiveFaultUserData,
+                                              prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func);
                         }
                         return ExecutionStatus::Timeout;
                     }
@@ -619,13 +631,15 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 if (fastRc == 1) {
                     ++m_stats.exceptionCount;
                     if (m_adaptiveFaultFn != nullptr) {
-                        m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                        m_adaptiveFaultFn(m_adaptiveFaultUserData,
+                                          prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func);
                     }
                     return ExecutionStatus::Exception;
                 }
                 ++m_stats.timeoutCount;
                 if (m_adaptiveFaultFn != nullptr) {
-                    m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                    m_adaptiveFaultFn(m_adaptiveFaultUserData,
+                                      prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func);
                 }
                 return ExecutionStatus::Timeout;
             }

@@ -509,6 +509,97 @@ void RunPollCalibration() {
     }
 }
 
+int g_suspendNativeTicks = 0;
+asIScriptContext* g_suspendCtx = nullptr;
+bool g_didTriggerSuspend = false;
+
+void SuspendNativeTick(int delta) noexcept {
+    g_suspendNativeTicks += delta;
+    if (!g_didTriggerSuspend && g_suspendNativeTicks == 2 && g_suspendCtx != nullptr) {
+        g_didTriggerSuspend = true;
+        g_suspendCtx->Suspend();
+    }
+}
+
+void TestMode3SuspendAfterZeroBookkeepingNative() {
+    const char* kCode = R"(
+        int RunSuspendedTicks(int n) {
+            int acc = 0;
+            for (int i = 0; i < n; ++i) {
+                SuspendNativeTick(1);
+                acc += (i + 1) * 10;
+            }
+            return acc;
+        }
+    )";
+    CeilingHost host;
+    ScriptEngine engine;
+    ScriptContextPool pool;
+    ScriptJitManager jit;
+    std::string err;
+    Require(engine.Initialize(ScriptEngineConfig{}, err), ("Initialize failed: " + err).c_str());
+    Require(engine.Ref().RegisterGlobalFunction("void SuspendNativeTick(int)", asFUNCTION(SuspendNativeTick),
+                                                asCALL_CDECL) >= 0,
+            "Register SuspendNativeTick failed");
+    JitIntrinsicDescriptors desc;
+    desc.directNativeNoThrow = true;
+    desc.nativeEffectDecls = {
+        {"void SuspendNativeTick(int)", jit::NativeEffectFlags::kNoThrow | jit::NativeEffectFlags::kNoContextObserve |
+                                            jit::NativeEffectFlags::kNoReentry |
+                                            jit::NativeEffectFlags::kNoLifetimeChanges |
+                                            jit::NativeEffectFlags::kNoEntityDestroy},
+    };
+    JitOptions opts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+    opts.backedgePollStride = 256;
+    Require(jit.Attach(engine.Ref(), opts, err, &desc), ("JIT attach failed: " + err).c_str());
+    BudgetConfig bc;
+    bc.budgetMs = 500;
+    bc.budgetSteps = 5000000;
+    Require(pool.Attach(engine.Ref(), host, bc, err), ("Pool attach failed: " + err).c_str());
+    pool.SetFastJitPolicy(true, true);
+    pool.SetAdaptiveFaultCallback(&jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+
+    asIScriptModule* mod = engine.Ref().GetModule("m3_susp", asGM_ALWAYS_CREATE);
+    Require(mod != nullptr && mod->AddScriptSection("s18", kCode) >= 0 && mod->Build() >= 0, "Build failed");
+    asIScriptFunction* fn = mod->GetFunctionByName("RunSuspendedTicks");
+    Require(fn != nullptr, "Missing RunSuspendedTicks");
+    g_suspendCtx = nullptr;
+    g_didTriggerSuspend = false;
+    for (int w = 0; w < 5; ++w) {
+        g_suspendNativeTicks = 0;
+        Require(pool.ExecuteFunction(*fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 64); }).status ==
+                    ExecutionStatus::Ok,
+                "Warmup RunSuspendedTicks failed");
+    }
+    Require(jit.GetStats().autoPromotions >= 1, "RunSuspendedTicks must promote in AdaptiveAuto");
+
+    asIScriptContext* ctx = engine.Ref().CreateContext();
+    Require(ctx != nullptr && ctx->Prepare(fn) >= 0 && ctx->SetArgDWord(0, 4) >= 0, "Prepare failed");
+    g_suspendNativeTicks = 0;
+    g_didTriggerSuspend = false;
+    g_suspendCtx = ctx;
+    const int rc1 = ctx->Execute();
+    Require(rc1 == asEXECUTION_SUSPENDED, "Expected asEXECUTION_SUSPENDED on zero-bookkeeping native");
+    Require(g_suspendNativeTicks == 2, "Expected exactly 2 native ticks before suspend");
+    const int rc2 = ctx->Execute();
+    g_suspendCtx = nullptr;
+    Require(rc2 == asEXECUTION_FINISHED, "Expected asEXECUTION_FINISHED after resume");
+    const int retVal = static_cast<int>(ctx->GetReturnDWord());
+    ctx->Release();
+    Require(g_suspendNativeTicks == 4, "Native call replayed or skipped on resume");
+    Require(retVal == 100, "Resumed return value mismatch");
+
+    pool.EnterShutdownMode();
+    pool.DrainAndRelease();
+    jit.SetSuppressPromotion(true);
+    const int rem = engine.Shutdown();
+    jit.ResetAfterEngineShutdown();
+    pool.ResetAfterEngineShutdown();
+    Require(rem == 0, "Engine shutdown leaked references in suspend test");
+    std::cout << "[stage18_ceiling] TestMode3SuspendAfterZeroBookkeepingNative PASS (ticks=" << g_suspendNativeTicks
+              << " ret=" << retVal << ")\n";
+}
+
 } // namespace hl::scripting::tests::stage18_ceiling
 
 int main(int argc, char** argv) {
@@ -522,6 +613,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     TestAdaptiveAutoLifecycleAndCooldown();
+    TestMode3SuspendAfterZeroBookkeepingNative();
     TestPromotedInfiniteLoopIsolated(argv[0]);
     TestWeakHandlesAndDtorOrderParity();
     TestIeeeFloatEdgeCases();
