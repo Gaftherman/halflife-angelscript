@@ -1187,7 +1187,8 @@ void RunStressA(const BenchOptions& opt) {
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
               << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
               << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
-              << "x inlined=" << a2Stats.inlinedCallees << " pic=" << a2Stats.picSites
+              << "x inlined=" << a2Stats.inlinedCallees << " hoisted=" << a2Stats.hoistedGuards
+              << " intr=" << a2Stats.intrinsicHits << " pic=" << a2Stats.picSites
               << " bytes=" << a2Stats.activeCodeBytes << " comp_us=" << a2Stats.compileUs << " sum=" << sums[4] << "\n";
 }
 
@@ -1629,6 +1630,104 @@ void TestPolyInlineFiveTypesAndInterface() {
               << " inlined=" << st.inlinedCallees << " pic=" << st.picSites << ")\n";
 }
 
+void TestArrayLicmAndRefcountElisionEdgeCases() {
+    const char* kCode = R"(
+        class Node {
+            int v = 0;
+            int Step(int d) { v += d; return v; }
+        }
+        class N1 : Node { int Step(int d) override { v += d + 1; return v; } }
+        class N2 : Node { int Step(int d) override { v += d + 2; return v; } }
+        class N3 : Node { int Step(int d) override { v += d + 3; return v; } }
+        class N4 : Node { int Step(int d) override { v += d + 4; return v; } }
+        array<Node@> g_nodes;
+        class N5Resizer : Node {
+            int Step(int d) override {
+                g_nodes.resize(1);
+                v += d + 100;
+                return v;
+            }
+        }
+        int g_dtorCount = 0;
+        class DtorObj {
+            int id = 0;
+            DtorObj(int i) { id = i; }
+            ~DtorObj() { g_dtorCount += id; }
+        }
+        int TestEmptyZeroTrip() {
+            array<int> ei;
+            array<Node@> en;
+            int s = 0;
+            for (uint i = 0; i < ei.length(); ++i) { s += ei[i]; }
+            for (uint i = 0; i < en.length(); ++i) { s += en[i].Step(1); }
+            return s;
+        }
+        int TestResizeOnFifthType() {
+            g_nodes.resize(0);
+            g_nodes.insertLast(N1());
+            g_nodes.insertLast(N2());
+            g_nodes.insertLast(N3());
+            g_nodes.insertLast(N4());
+            g_nodes.insertLast(N5Resizer());
+            int s = 0;
+            for (uint i = 0; i < g_nodes.length(); ++i) {
+                s += g_nodes[i].Step(2);
+            }
+            return s * 10 + int(g_nodes.length());
+        }
+        int TestResizeAliasBoundsThrow() {
+            array<int> a = {1, 2, 3, 4};
+            array<int>@ alias = a;
+            int s = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (i == 1) alias.resize(2);
+                s += a[i];
+            }
+            return s;
+        }
+        int TestRefSelfAssignAndDtor() {
+            g_dtorCount = 0;
+            DtorObj@ a = DtorObj(7);
+            DtorObj@ b = a;
+            @a = a;
+            int before = g_dtorCount;
+            @a = null;
+            int mid = g_dtorCount;
+            @b = null;
+            return before * 100 + mid * 10 + g_dtorCount;
+        }
+    )";
+    Stage17Env env0(JitMode::Off);
+    Stage17Env env2(JitMode::MaxPerf);
+    asIScriptModule* m0 = env0.BuildModule("s18_alicm", kCode);
+    asIScriptModule* m2 = env2.BuildModule("s18_alicm", kCode);
+    auto runI = [](Stage17Env& env, asIScriptModule* m, const char* fnName, ExecutionStatus& outSt) -> int {
+        int val = 0;
+        asIScriptFunction* fn = m->GetFunctionByName(fnName);
+        outSt = env.pool
+                    .ExecuteFunction(*fn, 1, false, nullptr,
+                                     [&](asIScriptContext& c) { val = static_cast<int>(c.GetReturnDWord()); })
+                    .status;
+        return val;
+    };
+    ExecutionStatus s0, s2;
+    const int e0 = runI(env0, m0, "TestEmptyZeroTrip", s0);
+    const int e2 = runI(env2, m2, "TestEmptyZeroTrip", s2);
+    Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && e0 == 0 && e2 == 0, "TestEmptyZeroTrip mismatch");
+    const int r0 = runI(env0, m0, "TestResizeOnFifthType", s0);
+    const int r2 = runI(env2, m2, "TestResizeOnFifthType", s2);
+    Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && r0 == r2, "TestResizeOnFifthType mismatch");
+    runI(env0, m0, "TestResizeAliasBoundsThrow", s0);
+    runI(env2, m2, "TestResizeAliasBoundsThrow", s2);
+    Require(s0 == ExecutionStatus::Exception && s2 == ExecutionStatus::Exception,
+            "TestResizeAliasBoundsThrow must throw on both M0 and M2");
+    const int d0 = runI(env0, m0, "TestRefSelfAssignAndDtor", s0);
+    const int d2 = runI(env2, m2, "TestRefSelfAssignAndDtor", s2);
+    Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && d0 == d2 && d2 == 7,
+            "TestRefSelfAssignAndDtor mismatch");
+    std::cout << "[stage18] TestArrayLicmAndRefcountElisionEdgeCases PASS (fifth=" << r2 << " dtor=" << d2 << ")\n";
+}
+
 } // namespace hl::scripting::tests::stage17_stress
 
 int main(int argc, char** argv) {
@@ -1637,6 +1736,7 @@ int main(int argc, char** argv) {
     TestCallIntfSpeculativeGuardSubclass();
     TestCallIntfInlineCrossModuleReload();
     TestPolyInlineFiveTypesAndInterface();
+    TestArrayLicmAndRefcountElisionEdgeCases();
     TestSelectiveNativeSyncAliasing();
     TestPreparedFastCallLeafAndNonLeaf();
     bool runBench = false;

@@ -228,8 +228,8 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.enableThinEntry = true;
         opts.enablePolyInline = true;
         opts.enableZeroBookkeepingNative = true;
-        opts.enableArrayLicm = false;
-        opts.enableRefcountElision = false;
+        opts.enableArrayLicm = true;
+        opts.enableRefcountElision = true;
         opts.adaptiveAuto = false;
         opts.enableTieredOsr = false;
         opts.eager = true;

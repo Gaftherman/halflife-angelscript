@@ -453,10 +453,23 @@ struct Tier2Context {
     std::vector<short> planIntSlots;
     std::vector<short> planFloatSlots;
 
+    enum class HoistedArrayKind : std::uint8_t { LocalSlot = 0, GlobalObj, GlobalHandle };
+
+    struct HoistedArrayKey {
+        HoistedArrayKind kind = HoistedArrayKind::LocalSlot;
+        short slot = 0;
+        asPWORD globalPtr = 0;
+
+        bool operator==(const HoistedArrayKey& other) const noexcept {
+            return kind == other.kind && slot == other.slot && globalPtr == other.globalPtr;
+        }
+    };
+
     struct HoistedLoopPlan {
         std::size_t headerIndex = 0;
         std::size_t backedgeIndex = 0;
         std::vector<short> wrapperSlots;
+        std::vector<HoistedArrayKey> arrayKeys;
     };
 
     std::vector<HoistedLoopPlan> hoistedLoopPlans;
@@ -467,10 +480,18 @@ struct Tier2Context {
         asmjit::x86::Gp statusReg;
     };
 
+    struct HoistedArrayState {
+        HoistedArrayKey key;
+        asmjit::x86::Gp arrayReg;
+        asmjit::x86::Gp dataReg;
+        asmjit::x86::Gp countReg;
+    };
+
     struct HoistedLoopInfo {
         std::size_t headerIndex = 0;
         std::size_t backedgeIndex = 0;
         std::unordered_map<short, HoistedEvGuard> guards;
+        std::vector<HoistedArrayState> arrayStates;
     };
 
     std::vector<HoistedLoopInfo> hoistedLoops;
@@ -709,6 +730,154 @@ struct Tier2Context {
                 return false;
         }
         outKind = entry.kind;
+        return true;
+    }
+
+    struct ArrayHandleIdiom {
+        bool matched = false;
+        std::size_t endIdx = 0;
+        std::size_t thiscallIdx = 0;
+        std::size_t callIntfIdx = 0;
+        std::size_t cpyRtoV4Idx = 0;
+        bool hasCpyRtoV4 = false;
+        short tempArrSlot = 0;
+        short tempElemSlot = 0;
+        short cpyDstSlot = 0;
+        asDWORD opIndexFuncId = 0;
+        asDWORD callIntfFuncId = 0;
+        asCScriptFunction* intfFunc = nullptr;
+    };
+
+    bool MatchArrayHandleIdiom(std::size_t startIdx, std::size_t maxEndIdx, ArrayHandleIdiom& out) const {
+        out = ArrayHandleIdiom{};
+        if (!config.enableRefcountElision || !config.enablePolyInline || !config.arrayAccessFastPath ||
+            !config.arrayAccess.IsValid() || engine == nullptr) {
+            return false;
+        }
+        if (startIdx >= analysis.insts.size() || startIdx > maxEndIdx) {
+            return false;
+        }
+        const auto& i0 = analysis.insts[startIdx];
+        if (i0.opcode != asBC_RefCpyV) {
+            return false;
+        }
+        const short tempA = ReadBcSWordArg0(bc + i0.wordOffset);
+        const asPWORD arrTypePtr = ReadBcPtrArg(bc + i0.wordOffset, 1);
+        std::size_t p = startIdx + 1;
+        auto skipNoOps = [&]() {
+            while (p <= maxEndIdx && p < analysis.insts.size()) {
+                const auto& ins = analysis.insts[p];
+                if (ins.isJumpTarget) {
+                    return false;
+                }
+                if (ins.opcode == asBC_JitEntry || ins.opcode == asBC_SUSPEND || ins.opcode == asBC_LABEL ||
+                    ins.opcode == asBC_LINE) {
+                    ++p;
+                    continue;
+                }
+                break;
+            }
+            return p <= maxEndIdx && p < analysis.insts.size() && !analysis.insts[p].isJumpTarget;
+        };
+        if (!skipNoOps()) {
+            return false;
+        }
+        const std::size_t thiscallIdx = p;
+        const auto& iTc = analysis.insts[p];
+        if (iTc.opcode != asBC_Thiscall1) {
+            return false;
+        }
+        const asDWORD opIdxFid = ReadBcDWordArg(bc + iTc.wordOffset, 1);
+        asCScriptFunction* opIdxFn =
+            (opIdxFid < engine->scriptFunctions.GetLength()) ? engine->scriptFunctions[opIdxFid] : nullptr;
+        const ArrayOpInfo arrInfo = ClassifyArrayOp(opIdxFn);
+        if (!arrInfo.matched || arrInfo.stride != static_cast<int>(kPtrBytes)) {
+            return false;
+        }
+        ++p;
+        if (!skipNoOps() || analysis.insts[p].opcode != asBC_PshRPtr) {
+            return false;
+        }
+        ++p;
+        if (!skipNoOps() || analysis.insts[p].opcode != asBC_RDSPtr) {
+            return false;
+        }
+        ++p;
+        if (!skipNoOps() || analysis.insts[p].opcode != asBC_RefCpyV) {
+            return false;
+        }
+        const short tempB = ReadBcSWordArg0(bc + analysis.insts[p].wordOffset);
+        const asPWORD elemTypePtr = ReadBcPtrArg(bc + analysis.insts[p].wordOffset, 1);
+        if (tempA == tempB) {
+            return false;
+        }
+        ++p;
+        if (!skipNoOps() || analysis.insts[p].opcode != asBC_CALLINTF) {
+            return false;
+        }
+        const std::size_t callIntfIdx = p;
+        const asDWORD callFid = ReadBcDWordArg(bc + analysis.insts[p].wordOffset, 1);
+        asCScriptFunction* intfFn =
+            (callFid < engine->scriptFunctions.GetLength()) ? engine->scriptFunctions[callFid] : nullptr;
+        if (intfFn == nullptr || intfFn->objectType == nullptr || intfFn->vfTableIdx < 0) {
+            return false;
+        }
+        if (intfFn->funcType != asFUNC_VIRTUAL && intfFn->funcType != asFUNC_SCRIPT &&
+            intfFn->funcType != asFUNC_INTERFACE) {
+            return false;
+        }
+        ++p;
+        if (!skipNoOps()) {
+            return false;
+        }
+        bool hasCpy = false;
+        std::size_t cpyIdx = 0;
+        short cpyDst = 0;
+        if (analysis.insts[p].opcode == asBC_CpyRtoV4) {
+            hasCpy = true;
+            cpyIdx = p;
+            cpyDst = ReadBcSWordArg0(bc + analysis.insts[p].wordOffset);
+            if (cpyDst == tempA || cpyDst == tempB) {
+                return false;
+            }
+            ++p;
+            if (!skipNoOps()) {
+                return false;
+            }
+        }
+        if (analysis.insts[p].opcode != asBC_FREE) {
+            return false;
+        }
+        const short freeSlot1 = ReadBcSWordArg0(bc + analysis.insts[p].wordOffset);
+        const asPWORD freeType1 = ReadBcPtrArg(bc + analysis.insts[p].wordOffset, 1);
+        ++p;
+        if (!skipNoOps()) {
+            return false;
+        }
+        if (analysis.insts[p].opcode != asBC_FREE) {
+            return false;
+        }
+        const short freeSlot2 = ReadBcSWordArg0(bc + analysis.insts[p].wordOffset);
+        const asPWORD freeType2 = ReadBcPtrArg(bc + analysis.insts[p].wordOffset, 1);
+        const bool orderBA =
+            (freeSlot1 == tempB && freeType1 == elemTypePtr && freeSlot2 == tempA && freeType2 == arrTypePtr);
+        const bool orderAB =
+            (freeSlot1 == tempA && freeType1 == arrTypePtr && freeSlot2 == tempB && freeType2 == elemTypePtr);
+        if (!orderBA && !orderAB) {
+            return false;
+        }
+        out.matched = true;
+        out.endIdx = p;
+        out.thiscallIdx = thiscallIdx;
+        out.callIntfIdx = callIntfIdx;
+        out.cpyRtoV4Idx = cpyIdx;
+        out.hasCpyRtoV4 = hasCpy;
+        out.tempArrSlot = tempA;
+        out.tempElemSlot = tempB;
+        out.cpyDstSlot = cpyDst;
+        out.opIndexFuncId = opIdxFid;
+        out.callIntfFuncId = callFid;
+        out.intfFunc = intfFn;
         return true;
     }
 
@@ -1166,6 +1335,46 @@ struct Tier2Context {
         return true;
     }
 
+    void EmitReloadHoistedArrays(HoistedLoopInfo& hl) {
+        for (auto& as : hl.arrayStates) {
+            asmjit::Label skipLoad = cc.new_label();
+            if (as.key.kind == HoistedArrayKind::LocalSlot) {
+                cc.mov(as.arrayReg, FpSlot(as.key.slot, static_cast<std::uint32_t>(kPtrBytes)));
+            } else if (as.key.kind == HoistedArrayKind::GlobalObj) {
+                cc.mov(as.arrayReg, asmjit::imm(as.key.globalPtr));
+            } else {
+                asmjit::x86::Gp gp = cc.new_gp_ptr("hla_gp");
+                cc.mov(gp, asmjit::imm(as.key.globalPtr));
+                cc.mov(as.arrayReg, asmjit::x86::ptr(gp, 0, static_cast<std::uint32_t>(kPtrBytes)));
+            }
+            cc.xor_(as.dataReg, as.dataReg);
+            cc.xor_(as.countReg, as.countReg);
+            cc.test(as.arrayReg, as.arrayReg);
+            cc.jz(skipLoad);
+            asmjit::x86::Gp buf = cc.new_gp_ptr("hla_buf");
+            cc.mov(buf, asmjit::x86::ptr(as.arrayReg, static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                         static_cast<std::uint32_t>(kPtrBytes)));
+            cc.test(buf, buf);
+            cc.jz(skipLoad);
+            cc.mov(as.countReg, asmjit::x86::dword_ptr(buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
+            cc.lea(as.dataReg, asmjit::x86::ptr(buf, static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
+            cc.bind(skipLoad);
+        }
+    }
+
+    const HoistedArrayState* FindHoistedArray(std::size_t instIndex, const HoistedArrayKey& key) const noexcept {
+        const HoistedLoopInfo* hl = FindHoistedLoopContaining(instIndex);
+        if (hl == nullptr) {
+            return nullptr;
+        }
+        for (const auto& as : hl->arrayStates) {
+            if (as.key == key) {
+                return &as;
+            }
+        }
+        return nullptr;
+    }
+
     void EmitHoistedLoopValidation(HoistedLoopInfo& hl) {
         for (auto& kv : hl.guards) {
             HoistedEvGuard& g = kv.second;
@@ -1182,6 +1391,7 @@ struct Tier2Context {
             }
             cc.bind(next);
         }
+        EmitReloadHoistedArrays(hl);
     }
 
     const HoistedLoopInfo* FindHoistedLoopContaining(std::size_t instIndex) const noexcept {
@@ -1724,6 +1934,209 @@ struct Tier2Context {
                 }
                 if (!plan.wrapperSlots.empty()) {
                     std::sort(plan.wrapperSlots.begin(), plan.wrapperSlots.end());
+                    hoistedLoopPlans.push_back(std::move(plan));
+                }
+            }
+        }
+
+        if (config.enableArrayLicm && config.arrayAccessFastPath && config.arrayAccess.IsValid() && engine != nullptr) {
+            for (const auto& loop : analysis.loops) {
+                bool overlapsExisting = false;
+                for (const auto& prevHl : hoistedLoopPlans) {
+                    if (!(loop.backedgeIndex < prevHl.headerIndex || loop.headerIndex > prevHl.backedgeIndex)) {
+                        overlapsExisting = true;
+                        break;
+                    }
+                }
+                if (overlapsExisting) {
+                    continue;
+                }
+                bool safe = true;
+                std::vector<VStackItem> simStack;
+                std::unordered_set<short> writtenSlots;
+                std::vector<HoistedArrayKey> foundArrays;
+                auto addArrayKey = [&](const HoistedArrayKey& k) {
+                    for (const auto& ex : foundArrays) {
+                        if (ex == k) {
+                            return;
+                        }
+                    }
+                    if (foundArrays.size() < 4) {
+                        foundArrays.push_back(k);
+                    }
+                };
+                auto popSim = [&](std::size_t n) {
+                    if (simStack.size() >= n) {
+                        simStack.resize(simStack.size() - n);
+                    } else {
+                        simStack.clear();
+                    }
+                };
+                for (std::size_t k = loop.headerIndex; k <= loop.backedgeIndex; ++k) {
+                    const auto& ins = analysis.insts[k];
+                    const asDWORD* ip = bc + ins.wordOffset;
+                    if (ins.isJumpTarget) {
+                        simStack.clear();
+                    }
+                    if (ins.opcode == asBC_PshVPtr) {
+                        simStack.push_back({VStackKind::PshVPtr, ReadBcSWordArg0(ip), 0, 0});
+                    } else if (ins.opcode == asBC_PshGPtr) {
+                        simStack.push_back({VStackKind::PshGPtr, 0, 0, ReadBcPtrArg(ip, 1)});
+                    } else if (ins.opcode == asBC_PGA) {
+                        simStack.push_back({VStackKind::PGA, 0, 0, ReadBcPtrArg(ip, 1)});
+                    } else if (ins.opcode == asBC_PshV4) {
+                        simStack.push_back({VStackKind::PshV4, ReadBcSWordArg0(ip), 0, 0});
+                    } else if (ins.opcode == asBC_PshC4) {
+                        simStack.push_back({VStackKind::PshC4, 0, ReadBcDWordArg(ip, 1), 0});
+                    } else if (ins.opcode == asBC_PshNull) {
+                        simStack.push_back({VStackKind::PshNull, 0, 0, 0});
+                    } else if (ins.opcode == asBC_PshRPtr) {
+                        simStack.push_back({VStackKind::PshRPtr, 0, 0, 0});
+                    } else if (ins.opcode == asBC_PopPtr || ins.opcode == asBC_PopRPtr) {
+                        popSim(1);
+                    } else if (ins.opcode == asBC_RDSPtr) {
+                        simStack.clear();
+                    } else if (ins.opcode == asBC_CALLSYS) {
+                        const asDWORD fid = ReadBcDWordArg(ip, 1);
+                        asCScriptFunction* cf =
+                            (fid < engine->scriptFunctions.GetLength()) ? engine->scriptFunctions[fid] : nullptr;
+                        const ArrayOpInfo arr = ClassifyArrayOp(cf);
+                        const EvCallInfo ev = ClassifyEntVars(cf);
+                        const VecOpKind vk = ClassifyVec3(cf);
+                        MathIntrinsicKind mk = MathIntrinsicKind::SqrtClampZeroF32;
+                        const bool isMath = ClassifyMath(cf, mk);
+                        std::uint32_t eff = NativeEffectFlags::kNone;
+                        if (cf != nullptr) {
+                            const auto eit = config.nativeEffectFlags.find(cf->id);
+                            if (eit != config.nativeEffectFlags.end()) {
+                                eff = eit->second;
+                            }
+                        }
+                        const bool isReadOnlyPure =
+                            (eff & (NativeEffectFlags::kNoMemoryWrites | NativeEffectFlags::kNoLifetimeChanges)) ==
+                            (NativeEffectFlags::kNoMemoryWrites | NativeEffectFlags::kNoLifetimeChanges);
+                        if (arr.matched) {
+                            if (simStack.size() >= 2) {
+                                const auto& arrIt = simStack.back();
+                                if (arrIt.kind == VStackKind::PshVPtr) {
+                                    addArrayKey(HoistedArrayKey{HoistedArrayKind::LocalSlot, arrIt.slot, 0});
+                                } else if (arrIt.kind == VStackKind::PGA) {
+                                    addArrayKey(HoistedArrayKey{HoistedArrayKind::GlobalObj, 0, arrIt.ptr});
+                                } else if (arrIt.kind == VStackKind::PshGPtr) {
+                                    addArrayKey(HoistedArrayKey{HoistedArrayKind::GlobalHandle, 0, arrIt.ptr});
+                                }
+                            }
+                            popSim(2);
+                        } else if (ev.kind != EvOpKind::None && ev.kind != EvOpKind::Release) {
+                            simStack.clear();
+                        } else if (vk != VecOpKind::None || isMath || isReadOnlyPure) {
+                            simStack.clear();
+                        } else {
+                            safe = false;
+                            break;
+                        }
+                    } else if (ins.opcode == asBC_RefCpyV) {
+                        ArrayHandleIdiom idiom;
+                        if (MatchArrayHandleIdiom(k, loop.backedgeIndex, idiom) && simStack.size() >= 2) {
+                            const auto& arrIt = simStack.back();
+                            if (arrIt.kind == VStackKind::PshVPtr) {
+                                addArrayKey(HoistedArrayKey{HoistedArrayKind::LocalSlot, arrIt.slot, 0});
+                            } else if (arrIt.kind == VStackKind::PGA) {
+                                addArrayKey(HoistedArrayKey{HoistedArrayKind::GlobalObj, 0, arrIt.ptr});
+                            } else if (arrIt.kind == VStackKind::PshGPtr) {
+                                addArrayKey(HoistedArrayKey{HoistedArrayKind::GlobalHandle, 0, arrIt.ptr});
+                            }
+                            if (idiom.hasCpyRtoV4) {
+                                writtenSlots.insert(idiom.cpyDstSlot);
+                            }
+                            k = idiom.endIdx;
+                            simStack.clear();
+                        } else {
+                            safe = false;
+                            break;
+                        }
+                    } else if (ins.opcode == asBC_Thiscall1) {
+                        const asDWORD fid = ReadBcDWordArg(ip, 1);
+                        asCScriptFunction* cf =
+                            (fid < engine->scriptFunctions.GetLength()) ? engine->scriptFunctions[fid] : nullptr;
+                        const ArrayOpInfo arr = ClassifyArrayOp(cf);
+                        if (arr.matched) {
+                            if (simStack.size() >= 2) {
+                                const auto& arrIt = simStack.back();
+                                if (arrIt.kind == VStackKind::PshVPtr) {
+                                    addArrayKey(HoistedArrayKey{HoistedArrayKind::LocalSlot, arrIt.slot, 0});
+                                } else if (arrIt.kind == VStackKind::PGA) {
+                                    addArrayKey(HoistedArrayKey{HoistedArrayKind::GlobalObj, 0, arrIt.ptr});
+                                } else if (arrIt.kind == VStackKind::PshGPtr) {
+                                    addArrayKey(HoistedArrayKey{HoistedArrayKind::GlobalHandle, 0, arrIt.ptr});
+                                }
+                            }
+                            popSim(2);
+                        } else {
+                            safe = false;
+                            break;
+                        }
+                    } else if (ins.opcode == asBC_CALLINTF) {
+                        if (!config.enablePolyInline) {
+                            safe = false;
+                            break;
+                        }
+                        simStack.clear();
+                    } else if (ins.opcode == asBC_SetV1 || ins.opcode == asBC_SetV2 || ins.opcode == asBC_SetV4 ||
+                               ins.opcode == asBC_CpyVtoV4 || ins.opcode == asBC_CpyRtoV4 ||
+                               ins.opcode == asBC_CpyGtoV4 || ins.opcode == asBC_IncVi || ins.opcode == asBC_DecVi ||
+                               ins.opcode == asBC_NEGi || ins.opcode == asBC_NEGf || ins.opcode == asBC_BNOT ||
+                               ins.opcode == asBC_ADDi || ins.opcode == asBC_SUBi || ins.opcode == asBC_MULi ||
+                               ins.opcode == asBC_DIVi || ins.opcode == asBC_MODi || ins.opcode == asBC_DIVu ||
+                               ins.opcode == asBC_MODu || ins.opcode == asBC_BAND || ins.opcode == asBC_BOR ||
+                               ins.opcode == asBC_BXOR || ins.opcode == asBC_BSLL || ins.opcode == asBC_BSRL ||
+                               ins.opcode == asBC_BSRA || ins.opcode == asBC_ADDIi || ins.opcode == asBC_SUBIi ||
+                               ins.opcode == asBC_MULIi || ins.opcode == asBC_ADDf || ins.opcode == asBC_SUBf ||
+                               ins.opcode == asBC_MULf || ins.opcode == asBC_DIVf || ins.opcode == asBC_ADDIf ||
+                               ins.opcode == asBC_SUBIf || ins.opcode == asBC_MULIf || ins.opcode == asBC_iTOf ||
+                               ins.opcode == asBC_fTOi || ins.opcode == asBC_sbTOi || ins.opcode == asBC_swTOi ||
+                               ins.opcode == asBC_ubTOi || ins.opcode == asBC_uwTOi || ins.opcode == asBC_iTOb ||
+                               ins.opcode == asBC_iTOw || ins.opcode == asBC_RDR4) {
+                        writtenSlots.insert(ReadBcSWordArg0(ip));
+                        simStack.clear();
+                    } else if (ins.opcode == asBC_CHKREF || ins.opcode == asBC_ChkRefS || ins.opcode == asBC_ChkNullS ||
+                               ins.opcode == asBC_ChkNullV || ins.opcode == asBC_JitEntry ||
+                               ins.opcode == asBC_SUSPEND || ins.opcode == asBC_LABEL || ins.opcode == asBC_Block ||
+                               ins.opcode == asBC_ObjInfo || ins.opcode == asBC_VarDecl || ins.opcode == asBC_LINE) {
+                    } else if (ins.opcode == asBC_CMPi || ins.opcode == asBC_CMPIi || ins.opcode == asBC_CMPu ||
+                               ins.opcode == asBC_CMPIu || ins.opcode == asBC_CMPf || ins.opcode == asBC_CMPIf ||
+                               ins.opcode == asBC_CmpPtr || ins.opcode == asBC_JMP || ins.opcode == asBC_JZ ||
+                               ins.opcode == asBC_JNZ || ins.opcode == asBC_JS || ins.opcode == asBC_JNS ||
+                               ins.opcode == asBC_JP || ins.opcode == asBC_JNP || ins.opcode == asBC_TZ ||
+                               ins.opcode == asBC_TNZ || ins.opcode == asBC_TS || ins.opcode == asBC_TNS ||
+                               ins.opcode == asBC_TP || ins.opcode == asBC_TNP || ins.opcode == asBC_CpyVtoR4 ||
+                               ins.opcode == asBC_ClrHi || ins.opcode == asBC_PshG4 || ins.opcode == asBC_LDG ||
+                               ins.opcode == asBC_LDV) {
+                        simStack.clear();
+                    } else {
+                        safe = false;
+                        break;
+                    }
+                }
+                if (!safe || foundArrays.empty()) {
+                    continue;
+                }
+                HoistedLoopPlan plan;
+                plan.headerIndex = loop.headerIndex;
+                plan.backedgeIndex = loop.backedgeIndex;
+                for (const auto& ak : foundArrays) {
+                    if (ak.kind == HoistedArrayKind::LocalSlot && writtenSlots.count(ak.slot) != 0) {
+                        continue;
+                    }
+                    if constexpr (kPtrWords == 2) {
+                        if (ak.kind == HoistedArrayKind::LocalSlot &&
+                            writtenSlots.count(static_cast<short>(ak.slot - 1)) != 0) {
+                            continue;
+                        }
+                    }
+                    plan.arrayKeys.push_back(ak);
+                }
+                if (!plan.arrayKeys.empty()) {
                     hoistedLoopPlans.push_back(std::move(plan));
                 }
             }
@@ -4081,7 +4494,295 @@ struct Tier2Context {
         return true;
     }
 
-    void EmitCallIntfPic(std::size_t /*index*/, const asDWORD* ip, const asDWORD* nextIp, asDWORD funcId) {
+    struct PolyInlineArm {
+        asCObjectType* subType = nullptr;
+        asCScriptFunction* target = nullptr;
+        InlineCalleePlan plan;
+    };
+
+    bool CollectPolyInlineArms(asCScriptFunction* intfFunc, bool requirePureNoCalls,
+                               std::vector<PolyInlineArm>& outArms) const {
+        outArms.clear();
+        if (!config.enablePolyInline || engine == nullptr || intfFunc == nullptr ||
+            (intfFunc->funcType != asFUNC_VIRTUAL && intfFunc->funcType != asFUNC_SCRIPT &&
+             intfFunc->funcType != asFUNC_INTERFACE) ||
+            intfFunc->objectType == nullptr || intfFunc->vfTableIdx < 0 || hooks == nullptr ||
+            hooks->registerInlineDep == nullptr) {
+            return false;
+        }
+        constexpr std::size_t kMaxPolyWays = 4;
+        constexpr std::size_t kMaxPolyTotalInsts = 320;
+        asCObjectType* baseOt = intfFunc->objectType;
+        const bool isInterface = (intfFunc->funcType == asFUNC_INTERFACE);
+        auto resolveTarget = [&](asCObjectType* sub) -> asCScriptFunction* {
+            if (sub == nullptr || sub->IsInterface()) {
+                return nullptr;
+            }
+            asUINT vidx = 0;
+            if (isInterface) {
+                bool found = false;
+                for (asUINT k = 0; k < sub->interfaces.GetLength(); ++k) {
+                    if (sub->interfaces[k] == baseOt) {
+                        vidx = sub->interfaceVFTOffsets[k] + static_cast<asUINT>(intfFunc->vfTableIdx);
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return nullptr;
+                }
+            } else {
+                if (sub != baseOt && !sub->DerivesFrom(baseOt)) {
+                    return nullptr;
+                }
+                vidx = static_cast<asUINT>(intfFunc->vfTableIdx);
+            }
+            if (vidx >= sub->virtualFunctionTable.GetLength()) {
+                return nullptr;
+            }
+            return sub->virtualFunctionTable[vidx];
+        };
+
+        std::vector<asCObjectType*> derivedCandidates;
+        std::vector<asCObjectType*> baseCandidates;
+        auto* callerImpl = static_cast<asCScriptFunction*>(func);
+        auto collectFromModule = [&](asCModule* mod) {
+            if (mod == nullptr) {
+                return;
+            }
+            for (asUINT ci = 0; ci < mod->m_classTypes.GetLength(); ++ci) {
+                asCObjectType* ot = mod->m_classTypes[ci];
+                if (ot == nullptr || ot->IsInterface() || (ot->flags & asOBJ_SCRIPT_OBJECT) == 0) {
+                    continue;
+                }
+                if (isInterface) {
+                    if (ot->Implements(baseOt)) {
+                        derivedCandidates.push_back(ot);
+                    }
+                } else if (ot == baseOt) {
+                    baseCandidates.push_back(ot);
+                } else if (ot->DerivesFrom(baseOt)) {
+                    derivedCandidates.push_back(ot);
+                }
+            }
+        };
+        if (callerImpl != nullptr && callerImpl->module != nullptr) {
+            collectFromModule(callerImpl->module);
+        }
+        for (asUINT mi = 0; mi < engine->scriptModules.GetLength(); ++mi) {
+            asCModule* mod = engine->scriptModules[mi];
+            if (callerImpl != nullptr && mod == callerImpl->module) {
+                continue;
+            }
+            collectFromModule(mod);
+        }
+
+        std::size_t totalInsts = 0;
+        auto tryAdd = [&](asCObjectType* sub) {
+            if (outArms.size() >= kMaxPolyWays) {
+                return;
+            }
+            for (const auto& ex : outArms) {
+                if (ex.subType == sub) {
+                    return;
+                }
+            }
+            asCScriptFunction* target = resolveTarget(sub);
+            if (target == nullptr || target == func) {
+                return;
+            }
+            InlineCalleePlan plan;
+            if (!AnalyzeInlineCallee(target, 0, sub, plan)) {
+                return;
+            }
+            if (requirePureNoCalls) {
+                if (!plan.noCallerStackEscape || !plan.evParams.empty()) {
+                    return;
+                }
+                for (const auto& ci : plan.ca.insts) {
+                    if (ci.opcode == asBC_CALL || ci.opcode == asBC_CALLSYS || ci.opcode == asBC_CALLINTF ||
+                        ci.opcode == asBC_CALLBND || ci.opcode == asBC_CallPtr || ci.opcode == asBC_Thiscall1 ||
+                        ci.opcode == asBC_ALLOC || ci.opcode == asBC_FREE || ci.opcode == asBC_REFCPY ||
+                        ci.opcode == asBC_RefCpyV || ci.opcode == asBC_CpyVtoG4 || ci.opcode == asBC_SetG4) {
+                        return;
+                    }
+                }
+            }
+            if (totalInsts + plan.ca.insts.size() > kMaxPolyTotalInsts) {
+                return;
+            }
+            totalInsts += plan.ca.insts.size();
+            outArms.push_back(PolyInlineArm{sub, target, std::move(plan)});
+        };
+        for (asCObjectType* sub : derivedCandidates) {
+            tryAdd(sub);
+        }
+        for (asCObjectType* sub : baseCandidates) {
+            tryAdd(sub);
+        }
+        return !outArms.empty();
+    }
+
+    bool TryEmitArrayHandleIdiom(std::size_t startIdx, std::size_t& outEndIdx) {
+        ArrayHandleIdiom idiom;
+        if (!MatchArrayHandleIdiom(startIdx, analysis.insts.size() - 1, idiom)) {
+            return false;
+        }
+        if (vStack.size() < 2) {
+            return false;
+        }
+        const VStackItem arrIt = vStack[vStack.size() - 1];
+        const VStackItem idxIt = vStack[vStack.size() - 2];
+        const bool supportedArr =
+            (arrIt.kind == VStackKind::PshVPtr || arrIt.kind == VStackKind::PGA || arrIt.kind == VStackKind::PshGPtr);
+        if (!supportedArr || (idxIt.kind != VStackKind::PshV4 && idxIt.kind != VStackKind::PshC4)) {
+            return false;
+        }
+        std::vector<PolyInlineArm> arms;
+        if (!CollectPolyInlineArms(idiom.intfFunc, true, arms)) {
+            return false;
+        }
+        const asDWORD* refCpyIp = bc + analysis.insts[startIdx].wordOffset;
+        const asDWORD* callIntfIp = bc + analysis.insts[idiom.callIntfIdx].wordOffset;
+        FlushVStack();
+        MaterializeVReg();
+
+        HoistedArrayKey arrKey;
+        if (arrIt.kind == VStackKind::PshVPtr) {
+            arrKey = HoistedArrayKey{HoistedArrayKind::LocalSlot, arrIt.slot, 0};
+        } else if (arrIt.kind == VStackKind::PGA) {
+            arrKey = HoistedArrayKey{HoistedArrayKind::GlobalObj, 0, arrIt.ptr};
+        } else {
+            arrKey = HoistedArrayKey{HoistedArrayKind::GlobalHandle, 0, arrIt.ptr};
+        }
+        const HoistedArrayState* hs = config.enableArrayLicm ? FindHoistedArray(startIdx, arrKey) : nullptr;
+
+        asmjit::Label coldFallback = cc.new_label();
+        asmjit::Label done = cc.new_label();
+
+        // Guard that reused temporary handle slots are empty before skipping RefCpyV/FREE.
+        cc.cmp(FpSlot(idiom.tempArrSlot, static_cast<std::uint32_t>(kPtrBytes)), asmjit::imm(0));
+        cc.jne(coldFallback);
+        cc.cmp(FpSlot(idiom.tempElemSlot, static_cast<std::uint32_t>(kPtrBytes)), asmjit::imm(0));
+        cc.jne(coldFallback);
+
+        asmjit::x86::Gp idx = cc.new_gp32("ahi_idx");
+        if (idxIt.kind == VStackKind::PshC4) {
+            cc.mov(idx, asmjit::imm(idxIt.imm32));
+        } else {
+            LoadIntVal(idx, idxIt.slot);
+        }
+        asmjit::x86::Gp dataPtr = cc.new_gp_ptr("ahi_data");
+        if (hs != nullptr) {
+            cc.cmp(idx, hs->countReg);
+            cc.jae(coldFallback);
+            cc.mov(dataPtr, hs->dataReg);
+        } else {
+            asmjit::x86::Gp aPtr = cc.new_gp_ptr("ahi_aptr");
+            asmjit::x86::Gp buf = cc.new_gp_ptr("ahi_buf");
+            asmjit::x86::Gp cnt = cc.new_gp32("ahi_cnt");
+            cc.mov(aPtr, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
+            cc.test(aPtr, aPtr);
+            cc.jz(coldFallback);
+            cc.mov(buf, asmjit::x86::ptr(aPtr, static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                         static_cast<std::uint32_t>(kPtrBytes)));
+            cc.test(buf, buf);
+            cc.jz(coldFallback);
+            cc.mov(cnt, asmjit::x86::dword_ptr(buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
+            cc.cmp(idx, cnt);
+            cc.jae(coldFallback);
+            cc.lea(dataPtr, asmjit::x86::ptr(buf, static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
+        }
+
+        asmjit::x86::Gp idxZ = cc.new_gp_ptr("ahi_iz");
+        if constexpr (kPtrBytes == 8) {
+            cc.mov(idxZ.r32(), idx);
+        } else {
+            cc.mov(idxZ, idx);
+        }
+        asmjit::x86::Gp elem = cc.new_gp_ptr("ahi_elem");
+        const int pShift = (kPtrBytes == 8) ? 3 : 2;
+        cc.mov(elem, asmjit::x86::ptr(dataPtr, idxZ, pShift, 0, static_cast<std::uint32_t>(kPtrBytes)));
+        cc.test(elem, elem);
+        cc.jz(coldFallback);
+
+        asmjit::x86::Gp ot = cc.new_gp_ptr("ahi_ot");
+        cc.mov(ot, asmjit::x86::ptr(elem, static_cast<std::int32_t>(kScriptObjObjType),
+                                    static_cast<std::uint32_t>(kPtrBytes)));
+        std::vector<asmjit::Label> armLabels(arms.size());
+        for (std::size_t w = 0; w < arms.size(); ++w) {
+            armLabels[w] = cc.new_label();
+            asmjit::x86::Gp gExp = cc.new_gp_ptr("ahi_exp");
+            cc.mov(gExp, asmjit::imm(arms[w].subType));
+            cc.cmp(ot, gExp);
+            cc.je(armLabels[w]);
+        }
+        cc.jmp(coldFallback);
+
+        // Bind cold fallback before any SP mutation so VM replays from RefCpyV with zero side effects.
+        cc.bind(coldFallback);
+        SyncAllRegsToFrame();
+        cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
+        cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
+        {
+            asmjit::x86::Gp ipReg = cc.new_gp_ptr("ahi_ip");
+            cc.mov(ipReg, asmjit::imm(refCpyIp));
+            cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
+        }
+        cc.jmp(exitLabel);
+
+        for (std::size_t sk = startIdx + 1; sk <= idiom.endIdx; ++sk) {
+            if (analysis.insts[sk].hasJitEntry) {
+                cc.bind(instLabels[sk]);
+                const asDWORD* nextSkipIp = bc + analysis.insts[sk].wordOffset + analysis.insts[sk].sizeWords;
+                asmjit::x86::Gp skIp = cc.new_gp_ptr("ahi_skip_ip");
+                cc.mov(skIp, asmjit::imm(nextSkipIp));
+                cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), skIp);
+                cc.jmp(exitLabel);
+            }
+        }
+
+        for (std::size_t w = 0; w < arms.size(); ++w) {
+            cc.bind(armLabels[w]);
+            // Replace (arrPtr, idx) on stack with elem so SP matches the callee frame layout.
+            cc.mov(SpSlot(4, static_cast<std::uint32_t>(kPtrBytes)), elem);
+            cc.add(spPtr, asmjit::imm(4));
+            EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0);
+            hooks->registerInlineDep(hooks->userData, arms[w].target, func);
+            if (hooks->registerInlineModuleDep != nullptr && arms[w].subType->module != nullptr) {
+                hooks->registerInlineModuleDep(hooks->userData, arms[w].subType->module, func);
+            }
+            if (arms[w].subType->beh.factories.GetLength() > 0) {
+                const int facId = arms[w].subType->beh.factories[0];
+                if (facId >= 0 && static_cast<asUINT>(facId) < engine->scriptFunctions.GetLength() &&
+                    engine->scriptFunctions[facId] != nullptr) {
+                    hooks->registerInlineDep(hooks->userData, engine->scriptFunctions[facId], func);
+                }
+            }
+            ++stats.inlinedCallees;
+            if (w + 1 < arms.size()) {
+                cc.jmp(done);
+            }
+        }
+        cc.bind(done);
+        if (idiom.hasCpyRtoV4) {
+            const short s = idiom.cpyDstSlot;
+            if (auto it = intRegs.find(s); it != intRegs.end()) {
+                cc.mov(it->second, RegPtr(kRegValueRegister, 4));
+            } else if (auto fit = floatRegs.find(s); fit != floatRegs.end()) {
+                cc.movss(fit->second, RegPtr(kRegValueRegister, 4));
+            } else {
+                asmjit::x86::Gp tv = cc.new_gp32("ahi_rv");
+                cc.mov(tv, RegPtr(kRegValueRegister, 4));
+                cc.mov(FpSlot(s, 4), tv);
+            }
+        }
+        ClearVReg();
+        outEndIdx = idiom.endIdx;
+        return true;
+    }
+
+    void EmitCallIntfPic(std::size_t index, const asDWORD* ip, const asDWORD* nextIp, asDWORD funcId) {
         asCScriptFunction* intfFunc = (engine != nullptr && funcId < engine->scriptFunctions.GetLength())
                                           ? engine->scriptFunctions[funcId]
                                           : nullptr;
@@ -4260,7 +4961,17 @@ struct Tier2Context {
                 SyncAllRegsToFrame();
                 cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
                 cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
-                EmitCallIntfPicSlowBody(ip, nextIp, funcId, done);
+                const HoistedLoopInfo* loopHl = FindHoistedLoopContaining(index);
+                if (loopHl != nullptr && !loopHl->arrayStates.empty()) {
+                    asmjit::Label slowDone = cc.new_label();
+                    if (EmitCallIntfPicSlowBody(ip, nextIp, funcId, slowDone)) {
+                        cc.bind(slowDone);
+                        EmitReloadHoistedArrays(const_cast<HoistedLoopInfo&>(*loopHl));
+                        cc.jmp(done);
+                    }
+                } else {
+                    EmitCallIntfPicSlowBody(ip, nextIp, funcId, done);
+                }
                 cc.bind(done);
                 return;
             }
@@ -4319,7 +5030,17 @@ struct Tier2Context {
                 SyncAllRegsToFrame();
                 cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
                 cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
-                EmitCallIntfPicSlowBody(ip, nextIp, funcId, done);
+                const HoistedLoopInfo* loopHl = FindHoistedLoopContaining(index);
+                if (loopHl != nullptr && !loopHl->arrayStates.empty()) {
+                    asmjit::Label slowDone = cc.new_label();
+                    if (EmitCallIntfPicSlowBody(ip, nextIp, funcId, slowDone)) {
+                        cc.bind(slowDone);
+                        EmitReloadHoistedArrays(const_cast<HoistedLoopInfo&>(*loopHl));
+                        cc.jmp(done);
+                    }
+                } else {
+                    EmitCallIntfPicSlowBody(ip, nextIp, funcId, done);
+                }
                 cc.bind(done);
                 return;
             }
@@ -5253,6 +5974,15 @@ struct Tier2Context {
                 hl.guards[ws] = g;
                 ++stats.hoistedGuards;
             }
+            for (const auto& ak : plan.arrayKeys) {
+                HoistedArrayState as;
+                as.key = ak;
+                as.arrayReg = cc.new_gp_ptr("ha_arr");
+                as.dataReg = cc.new_gp_ptr("ha_data");
+                as.countReg = cc.new_gp32("ha_cnt");
+                hl.arrayStates.push_back(as);
+                ++stats.hoistedGuards;
+            }
             hoistedLoops.push_back(std::move(hl));
         }
 
@@ -5284,6 +6014,11 @@ struct Tier2Context {
                 if (!config.entVars.unchecked) {
                     cc.xor_(kv.second.statusReg, kv.second.statusReg);
                 }
+            }
+            for (auto& as : hl.arrayStates) {
+                cc.xor_(as.arrayReg, as.arrayReg);
+                cc.xor_(as.dataReg, as.dataReg);
+                cc.xor_(as.countReg, as.countReg);
             }
         }
 
@@ -5860,37 +6595,72 @@ struct Tier2Context {
                     }
                     const ArrayOpInfo arr = ClassifyArrayOp(callee);
                     if (arr.matched && vStack.size() >= 2) {
+                        bool hasPrefixRPtr = false;
+                        for (std::size_t pi = 0; pi + 2 < vStack.size(); ++pi) {
+                            if (vStack[pi].kind == VStackKind::PshRPtr) {
+                                hasPrefixRPtr = true;
+                                break;
+                            }
+                        }
                         const VStackItem idxIt = vStack[vStack.size() - 2];
                         const VStackItem arrIt = vStack[vStack.size() - 1];
-                        if (arrIt.kind == VStackKind::PshVPtr &&
+                        const bool supportedArr = (arrIt.kind == VStackKind::PshVPtr || arrIt.kind == VStackKind::PGA ||
+                                                   arrIt.kind == VStackKind::PshGPtr);
+                        if (!hasPrefixRPtr && supportedArr &&
                             (idxIt.kind == VStackKind::PshV4 || idxIt.kind == VStackKind::PshC4)) {
                             vStack.resize(vStack.size() - 2);
-                            asmjit::x86::Gp aPtr = cc.new_gp_ptr("t2_ap");
+                            HoistedArrayKey arrKey;
+                            if (arrIt.kind == VStackKind::PshVPtr) {
+                                arrKey = HoistedArrayKey{HoistedArrayKind::LocalSlot, arrIt.slot, 0};
+                            } else if (arrIt.kind == VStackKind::PGA) {
+                                arrKey = HoistedArrayKey{HoistedArrayKind::GlobalObj, 0, arrIt.ptr};
+                            } else {
+                                arrKey = HoistedArrayKey{HoistedArrayKind::GlobalHandle, 0, arrIt.ptr};
+                            }
                             asmjit::x86::Gp idx = cc.new_gp32("t2_ai");
-                            asmjit::x86::Gp buf = cc.new_gp_ptr("t2_ab");
-                            asmjit::x86::Gp cnt = cc.new_gp32("t2_ac");
                             asmjit::Label ok = cc.new_label();
                             asmjit::Label nullLbl = cc.new_label();
                             asmjit::Label oobLbl = cc.new_label();
-                            cc.mov(aPtr, FpSlot(arrIt.slot, static_cast<std::uint32_t>(kPtrBytes)));
                             if (idxIt.kind == VStackKind::PshC4) {
                                 cc.mov(idx, asmjit::imm(idxIt.imm32));
                             } else {
                                 LoadIntVal(idx, idxIt.slot);
                             }
-                            cc.test(aPtr, aPtr);
-                            cc.jz(nullLbl);
-                            cc.mov(buf,
-                                   asmjit::x86::ptr(aPtr, static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
-                                                    static_cast<std::uint32_t>(kPtrBytes)));
-                            cc.test(buf, buf);
-                            cc.jz(oobLbl);
-                            cc.mov(cnt, asmjit::x86::dword_ptr(
-                                            buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
-                            cc.cmp(idx, cnt);
-                            cc.jb(ok);
+                            const HoistedArrayState* hs =
+                                config.enableArrayLicm ? FindHoistedArray(i, arrKey) : nullptr;
+                            asmjit::x86::Gp buf = cc.new_gp_ptr("t2_ab");
+                            if (hs != nullptr) {
+                                cc.cmp(idx, hs->countReg);
+                                cc.jb(ok);
+                                cc.test(hs->arrayReg, hs->arrayReg);
+                                cc.jz(nullLbl);
+                                cc.jmp(oobLbl);
+                            } else {
+                                asmjit::x86::Gp aPtr = cc.new_gp_ptr("t2_ap");
+                                asmjit::x86::Gp cnt = cc.new_gp32("t2_ac");
+                                if (arrIt.kind == VStackKind::PshVPtr) {
+                                    cc.mov(aPtr, FpSlot(arrIt.slot, static_cast<std::uint32_t>(kPtrBytes)));
+                                } else if (arrIt.kind == VStackKind::PGA) {
+                                    cc.mov(aPtr, asmjit::imm(arrIt.ptr));
+                                } else {
+                                    asmjit::x86::Gp gp = cc.new_gp_ptr("t2_agp");
+                                    cc.mov(gp, asmjit::imm(arrIt.ptr));
+                                    cc.mov(aPtr, asmjit::x86::ptr(gp, 0, static_cast<std::uint32_t>(kPtrBytes)));
+                                }
+                                cc.test(aPtr, aPtr);
+                                cc.jz(nullLbl);
+                                cc.mov(buf, asmjit::x86::ptr(aPtr,
+                                                             static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                                             static_cast<std::uint32_t>(kPtrBytes)));
+                                cc.test(buf, buf);
+                                cc.jz(oobLbl);
+                                cc.mov(cnt, asmjit::x86::dword_ptr(
+                                                buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
+                                cc.cmp(idx, cnt);
+                                cc.jb(ok);
+                            }
                             cc.bind(oobLbl);
-                            FlushVmState();
+                            FlushVmStateForThrow();
                             {
                                 asmjit::InvokeNode* oCall = nullptr;
                                 cc.invoke(asmjit::Out(oCall), asmjit::imm(&JitArrayOutOfBounds),
@@ -5900,7 +6670,7 @@ struct Tier2Context {
                             }
                             cc.jmp(exitLabel);
                             cc.bind(nullLbl);
-                            FlushVmState();
+                            FlushVmStateForThrow();
                             {
                                 asmjit::InvokeNode* nCall = nullptr;
                                 cc.invoke(asmjit::Out(nCall), asmjit::imm(&JitChkRef),
@@ -5919,9 +6689,14 @@ struct Tier2Context {
                             if (arr.stride > 1) {
                                 cc.imul(idxZ, idxZ, asmjit::imm(arr.stride));
                             }
-                            cc.add(buf, asmjit::imm(static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
-                            cc.add(buf, idxZ);
-                            cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), buf);
+                            if (hs != nullptr) {
+                                cc.add(idxZ, hs->dataReg);
+                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), idxZ);
+                            } else {
+                                cc.add(buf, asmjit::imm(static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
+                                cc.add(buf, idxZ);
+                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), buf);
+                            }
                             ClearVReg();
                             ++stats.intrinsicHits;
                             continue;
@@ -5990,7 +6765,161 @@ struct Tier2Context {
                 }
                 break;
             }
-            case asBC_Thiscall1:
+            case asBC_CHKREF: {
+                if (!vStack.empty()) {
+                    const VStackItem& top = vStack.back();
+                    if (top.kind == VStackKind::PshVPtr || top.kind == VStackKind::PGA ||
+                        top.kind == VStackKind::PshGPtr) {
+                        asmjit::x86::Gp p = cc.new_gp_ptr("t2_chkr_v");
+                        asmjit::Label ok = cc.new_label();
+                        if (top.kind == VStackKind::PshVPtr) {
+                            cc.mov(p, FpSlot(top.slot, static_cast<std::uint32_t>(kPtrBytes)));
+                        } else if (top.kind == VStackKind::PGA) {
+                            cc.mov(p, asmjit::imm(top.ptr));
+                        } else {
+                            asmjit::x86::Gp gp = cc.new_gp_ptr("t2_chkr_gp");
+                            cc.mov(gp, asmjit::imm(top.ptr));
+                            cc.mov(p, asmjit::x86::ptr(gp, 0, static_cast<std::uint32_t>(kPtrBytes)));
+                        }
+                        cc.test(p, p);
+                        cc.jnz(ok);
+                        FlushVmStateForThrow();
+                        {
+                            asmjit::InvokeNode* call = nullptr;
+                            cc.invoke(asmjit::Out(call), asmjit::imm(&JitChkRef),
+                                      asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                            call->set_arg(0, regsPtr);
+                            call->set_arg(1, asmjit::imm(ip));
+                        }
+                        cc.jmp(exitLabel);
+                        cc.bind(ok);
+                        continue;
+                    }
+                }
+                break;
+            }
+            case asBC_RefCpyV: {
+                std::size_t endIdx = i;
+                if (TryEmitArrayHandleIdiom(i, endIdx)) {
+                    i = endIdx;
+                    continue;
+                }
+                break;
+            }
+            case asBC_Thiscall1: {
+                const asDWORD funcId = ReadBcDWordArg(ip, 1);
+                if (engine != nullptr && funcId < engine->scriptFunctions.GetLength()) {
+                    asCScriptFunction* callee = engine->scriptFunctions[funcId];
+                    const ArrayOpInfo arr = ClassifyArrayOp(callee);
+                    if (arr.matched && vStack.size() >= 2) {
+                        bool hasPrefixRPtr = false;
+                        for (std::size_t pi = 0; pi + 2 < vStack.size(); ++pi) {
+                            if (vStack[pi].kind == VStackKind::PshRPtr) {
+                                hasPrefixRPtr = true;
+                                break;
+                            }
+                        }
+                        const VStackItem idxIt = vStack[vStack.size() - 2];
+                        const VStackItem arrIt = vStack[vStack.size() - 1];
+                        const bool supportedArr = (arrIt.kind == VStackKind::PshVPtr || arrIt.kind == VStackKind::PGA ||
+                                                   arrIt.kind == VStackKind::PshGPtr);
+                        if (!hasPrefixRPtr && supportedArr &&
+                            (idxIt.kind == VStackKind::PshV4 || idxIt.kind == VStackKind::PshC4)) {
+                            vStack.resize(vStack.size() - 2);
+                            HoistedArrayKey arrKey;
+                            if (arrIt.kind == VStackKind::PshVPtr) {
+                                arrKey = HoistedArrayKey{HoistedArrayKind::LocalSlot, arrIt.slot, 0};
+                            } else if (arrIt.kind == VStackKind::PGA) {
+                                arrKey = HoistedArrayKey{HoistedArrayKind::GlobalObj, 0, arrIt.ptr};
+                            } else {
+                                arrKey = HoistedArrayKey{HoistedArrayKind::GlobalHandle, 0, arrIt.ptr};
+                            }
+                            asmjit::x86::Gp idx = cc.new_gp32("t2_tcai");
+                            asmjit::Label ok = cc.new_label();
+                            asmjit::Label nullLbl = cc.new_label();
+                            asmjit::Label oobLbl = cc.new_label();
+                            if (idxIt.kind == VStackKind::PshC4) {
+                                cc.mov(idx, asmjit::imm(idxIt.imm32));
+                            } else {
+                                LoadIntVal(idx, idxIt.slot);
+                            }
+                            const HoistedArrayState* hs =
+                                config.enableArrayLicm ? FindHoistedArray(i, arrKey) : nullptr;
+                            asmjit::x86::Gp buf = cc.new_gp_ptr("t2_tcab");
+                            if (hs != nullptr) {
+                                cc.cmp(idx, hs->countReg);
+                                cc.jb(ok);
+                                cc.test(hs->arrayReg, hs->arrayReg);
+                                cc.jz(nullLbl);
+                                cc.jmp(oobLbl);
+                            } else {
+                                asmjit::x86::Gp aPtr = cc.new_gp_ptr("t2_tcap");
+                                asmjit::x86::Gp cnt = cc.new_gp32("t2_tcac");
+                                if (arrIt.kind == VStackKind::PshVPtr) {
+                                    cc.mov(aPtr, FpSlot(arrIt.slot, static_cast<std::uint32_t>(kPtrBytes)));
+                                } else if (arrIt.kind == VStackKind::PGA) {
+                                    cc.mov(aPtr, asmjit::imm(arrIt.ptr));
+                                } else {
+                                    asmjit::x86::Gp gp = cc.new_gp_ptr("t2_tcagp");
+                                    cc.mov(gp, asmjit::imm(arrIt.ptr));
+                                    cc.mov(aPtr, asmjit::x86::ptr(gp, 0, static_cast<std::uint32_t>(kPtrBytes)));
+                                }
+                                cc.test(aPtr, aPtr);
+                                cc.jz(nullLbl);
+                                cc.mov(buf, asmjit::x86::ptr(aPtr,
+                                                             static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                                             static_cast<std::uint32_t>(kPtrBytes)));
+                                cc.test(buf, buf);
+                                cc.jz(oobLbl);
+                                cc.mov(cnt, asmjit::x86::dword_ptr(
+                                                buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
+                                cc.cmp(idx, cnt);
+                                cc.jb(ok);
+                            }
+                            cc.bind(oobLbl);
+                            FlushVmStateForThrow();
+                            {
+                                asmjit::InvokeNode* oCall = nullptr;
+                                cc.invoke(asmjit::Out(oCall), asmjit::imm(&JitArrayOutOfBounds),
+                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                                oCall->set_arg(0, regsPtr);
+                                oCall->set_arg(1, asmjit::imm(ip));
+                            }
+                            cc.jmp(exitLabel);
+                            cc.bind(nullLbl);
+                            FlushVmStateForThrow();
+                            {
+                                asmjit::InvokeNode* nCall = nullptr;
+                                cc.invoke(asmjit::Out(nCall), asmjit::imm(&JitChkRef),
+                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                                nCall->set_arg(0, regsPtr);
+                                nCall->set_arg(1, asmjit::imm(ip));
+                            }
+                            cc.jmp(exitLabel);
+                            cc.bind(ok);
+                            asmjit::x86::Gp idxZ = cc.new_gp_ptr("t2_tcaiz");
+                            if constexpr (kPtrBytes == 8) {
+                                cc.mov(idxZ.r32(), idx);
+                            } else {
+                                cc.mov(idxZ, idx);
+                            }
+                            if (arr.stride > 1) {
+                                cc.imul(idxZ, idxZ, asmjit::imm(arr.stride));
+                            }
+                            if (hs != nullptr) {
+                                cc.add(idxZ, hs->dataReg);
+                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), idxZ);
+                            } else {
+                                cc.add(buf, asmjit::imm(static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
+                                cc.add(buf, idxZ);
+                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), buf);
+                            }
+                            ClearVReg();
+                            ++stats.intrinsicHits;
+                            continue;
+                        }
+                    }
+                }
                 FlushVmState();
                 {
                     asmjit::x86::Gp stop = cc.new_gp32("t2_tc1_stop");
@@ -5999,12 +6928,13 @@ struct Tier2Context {
                               asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*, asDWORD>());
                     call->set_arg(0, regsPtr);
                     call->set_arg(1, asmjit::imm(ip));
-                    call->set_arg(2, asmjit::imm(ReadBcDWordArg(ip, 1)));
+                    call->set_arg(2, asmjit::imm(funcId));
                     call->set_ret(0, stop);
                     EmitReturnIfNonZero(stop);
                     ReloadVmState();
                 }
                 continue;
+            }
             case asBC_RET: {
                 MaterializeVReg();
                 FlushVStack();
