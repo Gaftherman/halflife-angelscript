@@ -378,7 +378,7 @@ public:
             return 0;
         }
         const int mode = static_cast<int>(g_cvarAsJitMode.value);
-        return mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+        return mode < 0 ? 0 : (mode > 3 ? 3 : mode);
     }
 
     float GetEntVarsFloat(int index, hl::scripting::EntVarsFieldId field) const noexcept override {

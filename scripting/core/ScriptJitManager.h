@@ -23,7 +23,7 @@ struct JitIntrinsicDescriptors {
     bool directNativeNoThrow = false;
 };
 
-enum class JitMode { Off = 0, SafeFast = 1, MaxPerf = 2 };
+enum class JitMode { Off = 0, SafeFast = 1, MaxPerf = 2, AdaptiveAuto = 3 };
 
 struct JitOptions {
     JitMode mode = JitMode::SafeFast;
@@ -44,6 +44,12 @@ struct JitOptions {
     bool hoistLoopGuards = false;
     bool inlineEntVarsRefcount = false;
     bool inlineSmallCallees = true;
+    bool enableThinEntry = false;
+    bool enablePolyInline = false;
+    bool enableZeroBookkeepingNative = false;
+    bool enableArrayLicm = false;
+    bool enableRefcountElision = false;
+    bool adaptiveAuto = false;
     bool enableTieredOsr = true;
     bool eager = false;
     bool eagerTier2 = false;
@@ -68,6 +74,12 @@ struct JitStats {
     std::size_t inlinedCallees = 0;
     std::size_t hoistedGuards = 0;
     std::size_t fastEntries = 0;
+    std::uint64_t compileUs = 0;
+    std::uint64_t thinEntries = 0;
+    std::uint64_t thinMisses = 0;
+    std::uint64_t guardExits = 0;
+    std::size_t autoPromotions = 0;
+    std::size_t autoDemotions = 0;
 };
 
 class ScriptJitManager {

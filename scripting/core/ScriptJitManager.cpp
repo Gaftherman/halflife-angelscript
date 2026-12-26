@@ -96,6 +96,12 @@ JitStats CopyStats(const jit::JitCompilerStats& src) noexcept {
     dst.inlinedCallees = src.inlinedCallees;
     dst.hoistedGuards = src.hoistedGuards;
     dst.fastEntries = static_cast<std::size_t>(jit::GetFastEntryCount());
+    dst.compileUs = src.compileUs;
+    dst.thinEntries = src.thinEntries;
+    dst.thinMisses = src.thinMisses;
+    dst.guardExits = src.guardExits;
+    dst.autoPromotions = src.autoPromotions;
+    dst.autoDemotions = src.autoDemotions;
     return dst;
 }
 
@@ -129,6 +135,12 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hoistLoopGuards = false;
         opts.inlineEntVarsRefcount = false;
         opts.inlineSmallCallees = false;
+        opts.enableThinEntry = false;
+        opts.enablePolyInline = false;
+        opts.enableZeroBookkeepingNative = false;
+        opts.enableArrayLicm = false;
+        opts.enableRefcountElision = false;
+        opts.adaptiveAuto = false;
         opts.enableTieredOsr = false;
         opts.eager = false;
         opts.eagerTier2 = false;
@@ -153,6 +165,42 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
         opts.inlineSmallCallees = true;
+        opts.enableThinEntry = false;
+        opts.enablePolyInline = false;
+        opts.enableZeroBookkeepingNative = false;
+        opts.enableArrayLicm = false;
+        opts.enableRefcountElision = false;
+        opts.adaptiveAuto = false;
+        opts.enableTieredOsr = true;
+        opts.eager = false;
+        opts.eagerTier2 = false;
+        opts.hitsBeforeCompile = 4;
+        opts.tier2EntryThreshold = 16;
+        opts.tier2BackedgeThreshold = 64;
+    } else if (mode == JitMode::AdaptiveAuto) {
+        opts.registerLocals = true;
+        opts.directNativeCall = true;
+        opts.directNativeNoThrow = true;
+        opts.fastScriptReturn = true;
+        opts.arrayAccessFastPath = true;
+        opts.stackElision = true;
+        opts.ignoreSuspend = false;
+        opts.ignoreContextInspect = false;
+        opts.backedgeSuspendPoll = true;
+        opts.vec3Intrinsic = true;
+        opts.mathIntrinsic = true;
+        opts.entVarsUnchecked = false;
+        opts.podCtorIntrinsic = true;
+        opts.scalarReplaceVec3 = true;
+        opts.hoistLoopGuards = true;
+        opts.inlineEntVarsRefcount = true;
+        opts.inlineSmallCallees = true;
+        opts.enableThinEntry = false;
+        opts.enablePolyInline = false;
+        opts.enableZeroBookkeepingNative = false;
+        opts.enableArrayLicm = false;
+        opts.enableRefcountElision = false;
+        opts.adaptiveAuto = true;
         opts.enableTieredOsr = true;
         opts.eager = false;
         opts.eagerTier2 = false;
@@ -177,6 +225,12 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
         opts.inlineSmallCallees = true;
+        opts.enableThinEntry = false;
+        opts.enablePolyInline = false;
+        opts.enableZeroBookkeepingNative = false;
+        opts.enableArrayLicm = false;
+        opts.enableRefcountElision = false;
+        opts.adaptiveAuto = false;
         opts.enableTieredOsr = false;
         opts.eager = true;
         opts.eagerTier2 = true;
@@ -276,6 +330,12 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.inlineEntVarsRefcount = options.inlineEntVarsRefcount && fastPathsAllowed;
     cfg.entVarsUnchecked = options.entVarsUnchecked;
     cfg.inlineSmallCallees = options.inlineSmallCallees && fastPathsAllowed;
+    cfg.enableThinEntry = options.enableThinEntry && fastPathsAllowed;
+    cfg.enablePolyInline = options.enablePolyInline && fastPathsAllowed;
+    cfg.enableZeroBookkeepingNative = options.enableZeroBookkeepingNative && fastPathsAllowed;
+    cfg.enableArrayLicm = options.enableArrayLicm && fastPathsAllowed;
+    cfg.enableRefcountElision = options.enableRefcountElision && fastPathsAllowed;
+    cfg.adaptiveAuto = options.adaptiveAuto;
     cfg.arrayAccessFastPath = options.arrayAccessFastPath && fastPathsAllowed;
     if (cfg.arrayAccessFastPath) {
         cfg.arrayAccess = CachedArrayLayout();
@@ -397,7 +457,9 @@ std::string ScriptJitManager::FormatStatus() const {
         << " active_code_bytes=" << s.activeCodeBytes << " intrinsics=" << s.intrinsicHits
         << " direct_native=" << s.directNativeCalls << " direct_jit_calls=" << s.directJitCalls
         << " pic_sites=" << s.picSites << " inlined_callees=" << s.inlinedCallees
-        << " hoisted_guards=" << s.hoistedGuards << " fast_entries=" << s.fastEntries;
+        << " hoisted_guards=" << s.hoistedGuards << " fast_entries=" << s.fastEntries << " compile_us=" << s.compileUs
+        << " thin_entries=" << s.thinEntries << " thin_misses=" << s.thinMisses << " guard_exits=" << s.guardExits
+        << " auto_promotions=" << s.autoPromotions << " auto_demotions=" << s.autoDemotions;
     return oss.str();
 }
 

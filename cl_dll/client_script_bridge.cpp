@@ -214,7 +214,15 @@ public:
     }
 
     int GetJitMode() const noexcept override {
-        return g_clAsJitMode != nullptr ? static_cast<int>(g_clAsJitMode->value) : 1;
+#ifdef HL_ENABLE_JIT
+        if (g_clAsJitMode == nullptr) {
+            return 1;
+        }
+        const int mode = static_cast<int>(g_clAsJitMode->value);
+        return mode < 0 ? 0 : (mode > 3 ? 3 : mode);
+#else
+        return 0;
+#endif
     }
 
     int GetBudgetMs() const noexcept override {

@@ -257,6 +257,35 @@ if(HL_BUILD_STAGE4_TESTS)
   endif()
   add_test(NAME stage17_stress_bench COMMAND stage17_stress_bench)
 
+  add_executable(stage18_diff_fuzzer "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18DiffFuzzer.cpp")
+  target_include_directories(stage18_diff_fuzzer PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_STAGED_SDK_DIR}/angelscript/include" "${HL_AS_STAGED_SDK_DIR}/add_on")
+  target_compile_features(stage18_diff_fuzzer PRIVATE cxx_std_20)
+  target_link_libraries(stage18_diff_fuzzer PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
+  set_target_properties(stage18_diff_fuzzer PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage18_diff_fuzzer PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_options(stage18_diff_fuzzer PRIVATE /W3 /GR)
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage18_diff_fuzzer PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage18_diff_fuzzer PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage18_diff_fuzzer COMMAND stage18_diff_fuzzer --count 64)
+
   file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tfj_manifest_text)
   string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tfj_match "${_hl_tfj_manifest_text}")
   if(NOT _hl_tfj_match)
@@ -347,7 +376,7 @@ if(HL_BUILD_STAGE4_TESTS)
   )
 
   if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench test_feature_jit PROPERTIES
+    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

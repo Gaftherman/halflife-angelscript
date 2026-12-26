@@ -1898,7 +1898,9 @@ bool ClientScriptRuntime::EnsureInitialized(std::string& outError) {
     }
 
     const int rawMode = m_host->GetJitMode();
-    const JitMode jmode = (rawMode <= 0) ? JitMode::Off : (rawMode >= 2 ? JitMode::MaxPerf : JitMode::SafeFast);
+    const JitMode jmode =
+        (rawMode <= 0) ? JitMode::Off
+                       : (rawMode == 1 ? JitMode::SafeFast : (rawMode == 3 ? JitMode::AdaptiveAuto : JitMode::MaxPerf));
     JitIntrinsicDescriptors jitDescs;
     FillVec3JitDescriptors(jitDescs.vec3, jitDescs.podCtors);
     FillMathJitDescriptors(jitDescs.mathIntrinsics);
@@ -1908,7 +1910,8 @@ bool ClientScriptRuntime::EnsureInitialized(std::string& outError) {
         m_host->LogError("[cl_as][jit] Attach failed (using interpreter): " + jitErr);
     }
 
-    m_pool.SetFastJitPolicy(m_jit.IsAttached() && jmode != JitMode::Off, jmode == JitMode::SafeFast);
+    m_pool.SetFastJitPolicy(m_jit.IsAttached() && jmode != JitMode::Off,
+                            jmode == JitMode::SafeFast || jmode == JitMode::AdaptiveAuto);
     m_initialized = true;
     m_pluginsLoaded = false;
     if (m_autoLoadPlugins) {

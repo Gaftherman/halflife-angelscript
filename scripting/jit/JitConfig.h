@@ -111,6 +111,12 @@ struct JitConfig {
     bool inlineEntVarsRefcount = true;
     bool entVarsUnchecked = false;
     bool inlineSmallCallees = true;
+    bool enableThinEntry = false;
+    bool enablePolyInline = false;
+    bool enableZeroBookkeepingNative = false;
+    bool enableArrayLicm = false;
+    bool enableRefcountElision = false;
+    bool adaptiveAuto = false;
     bool allowAvx2 = true;
     std::uint32_t backedgePollStride = 256;
     std::uint32_t entryPollSteps = 64;
@@ -138,6 +144,12 @@ struct JitCompilerStats {
     std::size_t inlinedCallees = 0;
     std::size_t hoistedGuards = 0;
     std::size_t fastEntries = 0;
+    std::uint64_t compileUs = 0;
+    std::uint64_t thinEntries = 0;
+    std::uint64_t thinMisses = 0;
+    std::uint64_t guardExits = 0;
+    std::size_t autoPromotions = 0;
+    std::size_t autoDemotions = 0;
 };
 
 } // namespace hl::scripting::jit

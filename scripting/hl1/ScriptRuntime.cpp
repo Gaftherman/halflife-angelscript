@@ -66,7 +66,10 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     }
 
     const int rawJitMode = m_host->GetJitMode();
-    const JitMode jitMode = (rawJitMode <= 0) ? JitMode::Off : (rawJitMode >= 2 ? JitMode::MaxPerf : JitMode::SafeFast);
+    const JitMode jitMode =
+        (rawJitMode <= 0)
+            ? JitMode::Off
+            : (rawJitMode == 1 ? JitMode::SafeFast : (rawJitMode == 3 ? JitMode::AdaptiveAuto : JitMode::MaxPerf));
     JitIntrinsicDescriptors jitDescs;
     FillVec3JitDescriptors(jitDescs.vec3, jitDescs.podCtors);
     FillMathJitDescriptors(jitDescs.mathIntrinsics);
@@ -120,7 +123,8 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
         m_host->LogWarning("[hl_as][jit] " + jitErr);
     }
 
-    m_pool.SetFastJitPolicy(m_jit.IsAttached() && jitMode != JitMode::Off, jitMode == JitMode::SafeFast);
+    m_pool.SetFastJitPolicy(m_jit.IsAttached() && jitMode != JitMode::Off,
+                            jitMode == JitMode::SafeFast || jitMode == JitMode::AdaptiveAuto);
     m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit, &m_entityReplacements,
                      &m_schedules, &m_gameRules);
     if (!m_modules.LoadBaseModule(outError)) {
