@@ -360,3 +360,58 @@ Linux x64 strict ASan/LSan/UBSan (`stage17_stress_bench --bench`, `0` findings):
 
 - **Mode 1 (`SafeFast`):** `plugins=6 modules=7 hooks=3 remaining_refs=0 exceptions=0 timeouts=0 gc_cur=0`, `compiled_funcs=21 tier1_funcs=18 tier2_funcs=3 osr_upgrades=3 fallback_funcs=0 intrinsics=141 direct_native=31`, `frame_avg_us=1 frame_p50_us=1 frame_p95_us=2 frame_p99_us=2 frame_max_us=134 inv_avg_us=32 inv_p50_us=3 inv_max_us=296`, exit `0`.
 - **Mode 2 (`MaxPerf`):** `plugins=6 modules=7 hooks=3 remaining_refs=0 exceptions=0 timeouts=0 gc_cur=0`, pre-reload `compiled_funcs=733 tier1_funcs=2 tier2_funcs=731 (99.73%) fallback_funcs=0 intrinsics=214 direct_native=1044 direct_jit_calls=22 pic_sites=852 inlined_callees=4 fast_entries=4`, post-reload `compiled_funcs=762 tier1_funcs=2 tier2_funcs=760 (99.74%) fallback_funcs=0 intrinsics=222 direct_native=1115 direct_jit_calls=24 pic_sites=925 inlined_callees=4 fast_entries=4`, `frame_avg_us=0 frame_p50_us=1 frame_p95_us=2 frame_p99_us=2 frame_max_us=5 inv_avg_us=6 inv_p50_us=1 inv_p95_us=14 inv_p99_us=48 inv_max_us=62`, exit `0`.
+
+## Stage 18 Update: `MaxPerf` (M2), `AdaptiveAuto` (M3), and Optional Patch A/B
+
+All measurements below were collected on commit `39feaa1` using the revised `stage17_stress_bench --bench --rounds 11 --aa-check` harness (11 paired randomized rounds, shared runtime inputs, checksum parity across `cpp_min`, `cpp_equiv`, `M0`, `M1`, `M2`, and `M3`). Stage 17 results above remain preserved as a separate series. Raw JSON files and logs reside in `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/18.6-adaptive/`.
+
+### 11-Round Paired Release Benchmarks (`HL_AS_JIT_OPT_PATCH=OFF`)
+
+| Platform | Case | `cpp_min` (ns) | `cpp_equiv` (ns) | `M0` VM (ns) | `M1` SafeFast (ns) | `M2` MaxPerf (ns, IQR) | `M3` AdaptiveAuto (ns, IQR) | `100 * M2 / M3` | `M2 / cpp_equiv` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Win32** | `stressA_het_ent` | `2.114` | `2.270` | `170.369` | `78.052` | **`11.285`** (`0.217`) | **`12.473`** (`0.554`) | `90.48%` | `4.97x` (down from `27.32x`) |
+| **Win32** | `stressB_ray_aabb` | n/a | `41.250` | `236.850` | `53.030` | **`48.140`** (`2.150`) | **`51.450`** (`3.320`) | `93.57%` | `1.17x` |
+| **Win32** | `stressC_client_frame` | `1.700` | `3.600` | `175.200` | `63.050` | **`17.150`** (`0.625`) | **`17.150`** (`0.350`) | **`100.00%`** | `4.76x` (down from `21.52x`) |
+| **Win32** | `stressD_think_500` | `0.628` | `1.024` | `87.862` | `29.506` | **`13.042`** (`0.322`) | **`13.008`** (`0.517`) | **`100.26%`** | `12.74x` (down from `44.60x`) |
+| **Linux x86-32** | `stressA_het_ent` | `2.611` | `2.638` | `178.339` | `81.208` | **`11.000`** (`0.149`) | **`11.157`** (`0.148`) | **`98.59%`** | `4.17x` (down from `22.78x`) |
+| **Linux x86-32** | `stressB_ray_aabb` | n/a | `66.038` | `333.182` | `83.176` | **`79.969`** (`7.513`) | **`83.569`** (`4.436`) | `95.69%` | `1.21x` |
+| **Linux x86-32** | `stressC_client_frame` | `2.142` | `7.187` | `235.466` | `60.498` | **`17.750`** (`0.132`) | **`17.798`** (`1.069`) | **`99.73%`** | `2.47x` (down from `15.43x`) |
+| **Linux x86-32** | `stressD_think_500` | `0.959` | `0.929` | `133.927` | `24.906` | **`14.627`** (`0.615`) | **`15.012`** (`1.076`) | **`97.43%`** | `15.75x` (down from `26.19x`) |
+| **Win64** | `stressA_het_ent` | `1.228` | `1.767` | `177.455` | `54.740` | **`20.043`** (`0.310`) | **`20.092`** (`0.409`) | **`99.76%`** | `11.34x` (down from `32.94x`) |
+| **Win64** | `stressB_ray_aabb` | n/a | `34.110` | `208.130` | `42.830` | **`41.980`** (`0.360`) | **`42.610`** (`0.665`) | **`98.52%`** | `1.23x` |
+| **Win64** | `stressC_client_frame` | `1.650` | `3.100` | `153.700` | `44.550` | **`10.200`** (`0.475`) | **`10.650`** (`0.375`) | `95.77%` | `3.29x` (down from `15.06x`) |
+| **Win64** | `stressD_think_500` | `0.684` | `0.820` | `101.366` | `19.622` | **`8.186`** (`0.161`) | **`8.388`** (`0.235`) | **`97.59%`** | `9.98x` (down from `31.99x`) |
+
+### 11-Round Paired Release Benchmarks (`HL_AS_JIT_OPT_PATCH=ON`)
+
+| Platform | Case | `M2` MaxPerf (ns, IQR) | `M3` AdaptiveAuto (ns, IQR) | `100 * M2 / M3` | `aa_m2b` delta (ns) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **Win32** | `stressA_het_ent` | `11.310` (`0.530`) | `11.695` (`0.327`) | `96.71%` | n/a |
+| **Win32** | `stressB_ray_aabb` | `49.400` (`3.875`) | `53.170` (`3.610`) | `92.91%` | n/a |
+| **Win32** | `stressC_client_frame` | `16.950` (`0.625`) | `16.950` (`0.100`) | **`100.00%`** | n/a |
+| **Win32** | `stressD_think_500` | `13.226` (`0.116`) | `13.318` (`0.886`) | **`99.31%`** | `+0.004` (`OFF`: `-0.002`) |
+| **Linux x86-32** | `stressA_het_ent` | `11.017` (`0.660`) | `11.318` (`0.745`) | **`97.33%`** | n/a |
+| **Linux x86-32** | `stressB_ray_aabb` | `78.939` (`1.190`) | `81.704` (`1.375`) | `96.62%` | n/a |
+| **Linux x86-32** | `stressC_client_frame` | `17.489` (`0.278`) | `17.427` (`0.065`) | **`100.35%`** | n/a |
+| **Linux x86-32** | `stressD_think_500` | `13.988` (`0.543`) | `13.973` (`0.238`) | **`100.11%`** | `+0.001` (`OFF`: `-0.059`) |
+| **Win64** | `stressA_het_ent` | `20.266` (`0.278`) | `20.275` (`0.319`) | **`99.96%`** | n/a |
+| **Win64** | `stressB_ray_aabb` | `41.050` (`0.195`) | `41.830` (`0.645`) | **`98.14%`** | n/a |
+| **Win64** | `stressC_client_frame` | `9.400` (`0.775`) | `10.200` (`0.450`) | `92.16%` | n/a |
+| **Win64** | `stressD_think_500` | `8.182` (`0.197`) | `8.424` (`0.304`) | **`97.13%`** | `+0.264` (`OFF`: `+0.202`) |
+
+Counters confirmed effective fast paths on all three platforms: `stressA` `inlined=8 hoisted=1 intr=9 pic=0 m3_promo=5`; `stressB` `m3_promo=1 m3_t2=1 m3_fb=0`; `stressC` `m3_thin=22044 thin=22064 miss=0 m3_promo=1 m3_t2=1`; `stressD` `m3_thin=549980 thin=550064 miss=0`.
+
+### `AdaptiveAuto` Poll Calibration (`stage18_jit_ceiling_tests --poll-calib`)
+
+| Stride | Win32 500k (us) | Win32 Stop (ms) | Win32 Steps | Linux x86-32 500k (us) | Linux x86-32 Stop (ms) | Linux x86-32 Steps |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `256` | `301` | `5.153` | `188417` | `306` | `3.100` | `250113` |
+| **`4096`** | **`262`** | **`5.315`** | **`196609`** | **`263`** | **`3.104`** | **`253953`** |
+| `16384` | `256` | `7.095` | `262145` | `255` | `3.128` | `262145` |
+| `65536` | `262` | `7.204` | `262145` | `259` | `3.215` | `262145` |
+
+`4096` cuts 500k cheap-loop overhead by 13.0% on Win32 and 14.1% on Linux x86-32 relative to `256` while keeping interruption latency near `256`.
+
+### Stage 18.5 `HL_AS_JIT_OPT_PATCH` Verdict
+
+The patch remains opt-in (`OFF` default). It delivers a lock-free `jitThinFunction` read and fixes the upstream AngelScript 2.39.0 `asBC_REFCPY`/`asBC_RefCpyV` self-assignment UAF, with modest throughput deltas on synthetic microbenchmarks (`0.5%` to `8%`, overlapping IQR noise on some cases). See `halflife-angelscript-stage18-evidence/18.5-patch/SUMMARY.md`.

@@ -268,3 +268,22 @@ Evidence root: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage14
   - **Linux x86 `server-stage4-linux-x86` (GCC 13 `-m32` Release):** `21/21` CTest PASS (`68.44s`), including `stage16` (`inlined=3 pic_sites=2`), `stage17`, `stage7`, `stage8`, `stage9`, and `stage11`.
   - **Linux x64 `stage4-linux-x64-jit-sanitizers` (ASan/LSan/UBSan `RelWithDebInfo`):** `24/24` CTest PASS (initial `23/24`; `stage17_stress_bench` UBSan/ASan fixes re-verified clean including `--bench`, **0 findings**).
 - **Hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` PASS (`131` first-party files, `0` HL1 literals in `scripting/jit/` or `scripting/core/`).
+
+## Stage 18 Verification Summary (`codex/hl1-stage18-jit-m2-m3-patch`)
+
+- **New test targets (`cmake/Stage4Jit.cmake`):**
+  - `stage18_diff_fuzzer`: deterministic typed AngelScript generator comparing `M0`, `M1`, `M2`, and `M3` (supports `--count <N>` and `--seed <S>` for nightly/holdout campaigns).
+  - `stage18_jit_ceiling_tests`: tests `AdaptiveAuto` Mode 3 promotion cap (`2/frame`), fault demotion and 60-frame cooldown, isolated watchdog child timeout (`WATCHDOG_CHILD_TIMEOUT_OK`), weak handles and destructor order parity (`res=112`), IEEE float edge cases, metamorphic renamed/restructured equivalence across `{0,1,499,500,501,999,1000,1001}`, and `--poll-calib`.
+  - `stage17_stress_bench` extended with `TestPolyInlineFiveTypesAndInterface`, `TestArrayLicmAndRefcountElisionEdgeCases` (incl. `TestHoistedArrayOob` and `RunSelfAssignRc1` under `HL_AS_JIT_OPT_PATCH=ON`), `BumpIntOut` alias checks, `IsPreparedCallEpochStale` check, `entVars->refCount` leak assertion, `thinEntries > 0` check in Stress C, and 11-round paired randomized benchmarking (`--rounds 11 --aa-check --json <path>`).
+- **Pre-freeze Phase 18.6 matrix (commit `39feaa1`, `0` sanitizer findings):**
+  - Win32 `server-stage4-win32` Release: `23/23` CTest PASS (`OFF` and `ON`), `--poll-calib` PASS.
+  - Win64 `stage4-win64-jit` Release: `26/26` CTest PASS (`OFF` and `ON`).
+  - Linux x86-32 `server-stage4-linux-x86` Release: `23/23` CTest PASS (`OFF` and `ON`), `--poll-calib` PASS.
+  - Linux x64 `stage4-linux-x64-jit-sanitizers` (strict ASan/LSan/UBSan): `26/26` CTest PASS (`OFF`, `137.70s`), `4/4` targeted CTest PASS (`ON`, `40.41s`, `test_feature_jit` `37.39s`), reset `OFF`.
+- **Reused-tree rollback (`OFF -> ON -> OFF`):** Verified on Win32 and Linux x64 sanitizers (distinct staged directories `3bfcde7d68ac6930-eb36283ef6ae18fa` and `48befdbc4bd306f4-eb36283ef6ae18fa`). `.gitattributes` enforces LF on `angelscript-2.39.0-jit-opt.patch`, verified by fresh Windows disposable clone `Control OFF PASS` and `Control ON PASS`.
+- **Mutation testing (`halflife-angelscript-stage18-evidence/mutations/LEDGER.md`, commit `ad7ee3e`):**
+  - Win32 MSVC v143 Release disposable clone outside working tree, HLDS, and shared build caches.
+  - Counts: `killed=13`, `survived=0`, `uncovered=0`, `invalid=0`, `equivalent=1`, `timeout=0`, `infra=0`.
+  - Kill score (`killed / valid_non_equivalent`): **100.00% (13/13)** covering all 10 required families plus patch-only (`M12_patch_only_omit_thin_publish`, `HL_AS_JIT_OPT_PATCH=ON`) and Win32 x86-32 ABI (`M13_abi_win32_thiscall_to_cdecl`).
+  - `M04_native_effects_skip_alias_reload` is documented as `equivalent` because `EmitTier2.cpp:1460-1628` marks every `PSF`-addressed local in `taintedWords` and `!taintedWords.count(off)` excludes all escaped locals from `planIntSlots`, `planFloatSlots`, and `planVecSlots`.
+- **Hygiene:** `tools/check_code_hygiene.py --source-root . --require-clang-format` PASS (`133` first-party files, zero HL1/benchmark literals in `scripting/jit/` or `scripting/core/`).

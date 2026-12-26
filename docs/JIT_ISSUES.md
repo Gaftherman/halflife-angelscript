@@ -196,3 +196,22 @@ All remaining official test suites in `test_feature_jit` pass 100% on Win32 x86 
    - `EmitTier2.cpp` (`IsPureNoEntityDestroy`): removed the blanket `asOBJ_POD` `$beh0` bypass and required global-namespace `beh.constructors.Exists(id)` matching `config.podCtors` (or explicit `config.pureNoEntityDestroyFuncs`).
    - `ScriptContextPool.cpp` & `FastCallBridge.{h,cpp}`: guarded `ExecutePreparedFastCall`/`ExecuteFastCall` with `m_rejectContextRequests`, validated `engine->scriptFunctions[resolvedFuncId] == rawTarget` before dereferencing `scriptData`, cleared MRU cache in `DetachCallbacks()`, and added a discarded-module `EngineError` regression test in `Stage17StressBench.cpp`.
    - `BytecodeHelpers.cpp` (`JitExecRefCpy`/`JitExecRefCpyV`): switched to safe addref-store-release ordering with post-`addref` `asEXECUTION_ACTIVE` check.
+
+## Stage 18: `MaxPerf` (M2), `AdaptiveAuto` (M3), and Optional SDK Patch Findings
+
+1. **Upstream AngelScript 2.39.0 `asBC_REFCPY` / `asBC_RefCpyV` self-assignment UAF (`as_context.cpp:3328-3331, 4642-4646`):**
+   - Upstream releases `prev` before calling `AddRef(s)` without checking `prev != s`. Self-assignment `@a = a;` at `refCount == 1` triggers heap-use-after-free in pure interpreter Mode 0.
+   - Fixed in optional `cmake/patches/angelscript-2.39.0-jit-opt.patch` (`if (prev != s)` with AddRef-before-Release, preserving the alignment patch's `asLoadPtr(d)`) and verified by `RunSelfAssignRc1` under Linux x64 ASan/LSan/UBSan.
+2. **Upstream `as_bytecode.cpp:1474-1600` (`ExtractLineNumbers` / `ExtractObjectVariableInfo`):**
+   - Inspected under Stage 18.5: both functions already advance `pos += curr->size` for `asBC_JitEntry`. Only the leading `c == 0` check at `:1505` does not skip `asBC_JitEntry` (producing a benign extra initial `asBC_SUSPEND`). Left unpatched to minimize diff surface.
+3. **Omitted inline `asCScriptObject` refcount bit-field helper:**
+   - `gcFlag` and `hasRefCountReachedZero` are `asBYTE:1` bit-fields in AngelScript 2.39.0. Raw byte-wide clearing or `offsetof` violates weak-ref and atomic destruction invariants, so this helper was omitted in favor of `TryEmitArrayHandleIdiom` and safe SDK helpers.
+4. **Bugs caught and resolved during Stage 18 bring-up:**
+   - **Skipped `asBC_JitEntry` labels in `TryEmitArrayHandleIdiom` (18.4):** Skipped entries left `instLabels` unbound, failing `cc.finalize()` with `Error::kInvalidState (3)`. Fixed by binding skipped `instLabels[sk]` advancing `programPointer`.
+   - **`FlushVmState()` in `array::opIndex` throw paths (18.4):** Replaced with `FlushVmStateForThrow()` so `vStack` is preserved during compilation.
+   - **Deferred OSR hot-counter reset (18.6):** `HandleTier2Osr` returning `0u` when capped at 2 promotions/frame without resetting `slot->hotCounter` caused mutex thrashing on every loop iteration (905 ns on Stress A). Fixed by resetting `slot->hotCounter = tier2BackedgeThreshold`.
+   - **Stale MRU epoch check in `ExecuteVoidNoArgFast` (18.6):** Added unconditional `jit::IsPreparedCallEpochStale(m_lastVoidFastPrepared)` and bumped `m_codeEpoch` inside `LazyCompileTrampoline` when Tier 1 installs, enabling clean thin-entry promotion and invalidation on Stress C/D.
+   - **Uninitialized `ctx` in `EmitDirectNativeInvokeAndRet` under `AdaptiveAuto` (18.6):** When `enableZeroBookkeepingNative=true` combined with `backedgeSuspendPoll=true && !ignoreSuspend` (Mode 3 only), `ctx` was skipped at lines 295-300 even though the suspend check at lines 441-449 read `ctx->m_doSuspend`. Fixed by including `checkSuspend` in the `ctx` load guard and gating `EmitTier2.cpp`'s `nativeExit` block on `bool* outUsedExitLabel`.
+   - **Missing `.gitattributes` LF rule for `angelscript-2.39.0-jit-opt.patch` (18.7a):** Caught by the fresh Windows disposable clone during mutation testing; added `cmake/patches/angelscript-2.39.0-jit-opt.patch text eol=lf`.
+5. **Remaining C++ boundary gaps (synthetic vs HLDS transfer):**
+   - Synthetic microbenchmarks now sit at `1.17x-1.23x` (`stressB_ray_aabb`), `2.47x-4.76x` (`stressC_client_frame`), `4.17x-11.34x` (`stressA_het_ent`), and `9.98x-15.75x` (`stressD_think_500`) relative to `cpp_equiv` (down sharply from Stage 17's `15x-45x`). Remaining delta in `stressD` is dominated by C++-to-script call boundary validation (`m_codeEpoch`, `objType`, `m_depth`, `m_scriptMsgOpen`). On real HLDS `c1a3a`, script dispatch represents microseconds per frame (`frame_p50_us=1`).

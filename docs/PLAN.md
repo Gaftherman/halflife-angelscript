@@ -22,9 +22,10 @@ This project prepares a mod on Valve's original Half-Life 1 SDK with official An
 | 14. Clean-room unified AsmJit JIT | 13 | Finished, published, and verified at `1d6174d903aec38a3dd087e4640c16120f306862`; 5/5 workflows green; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, offline AOT removed |
 | 15. Tiered SSA/SIMD AsmJit optimizer | 14 | Finished, published, and verified at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`; 5/5 workflows green |
 | 16. Max-ceiling Tier 2 AsmJit & Win64 | 15 | Finished, published, and verified at `92c6d2f9f25e353cd763e43fb3a45e28639ce114`; 5/5 workflows green (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`) |
-| 17. Deep Tier 2 opt & stress suite | 16 | In progress; speculative `CALLINTF` inlining, in-Tier2 `REFCPY`/`RefCpyV`/`FREE`, 4-way PICs, virtual `PreparedFastCall`, `pureNoEntityDestroyFuncs` LICM, selective native sync, and `stage17_stress_bench` |
-| 18. Full weapon category port | 17 | Planned; all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind `HL_SCRIPTED_WEAPONS` |
-| 19. Full items & chargers port | 18 | Planned; all HL1 items and chargers behind `HL_SCRIPTED_ITEMS` |
+| 17. Deep Tier 2 opt & stress suite | 16 | Finished, published, and verified at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`; 5/5 workflows green |
+| 18. `MaxPerf` (M2), `AdaptiveAuto` (M3), optional patch | 17 | Candidate frozen (`codex/hl1-stage18-jit-m2-m3-patch`); Phases 18.0-18.6 complete across 4 platforms (`OFF` & `ON`), mutation testing `13/13` killed (`1` equivalent), pending final Neon review, Pass 1 verifier, and publication |
+| 19. Full weapon category port | 18 | Planned; all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind `HL_SCRIPTED_WEAPONS` |
+| 20. Full items & chargers port | 19 | Planned; all HL1 items and chargers behind `HL_SCRIPTED_ITEMS` |
 
 See [Build](BUILD.md) for compilation paths, [Testing](TESTING.md) for required evidence, and [Handoff](HANDOFF.md) for roles, history, and closure records.
 
@@ -218,9 +219,18 @@ Published and verified on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a4
 5. Add `tests/scripting/Stage17StressBench.cpp` (`stage17_stress_bench`) covering 4 unit tests and Stress A-D benchmarks with `HL_S17_NOINLINE` C++ baselines and checksum parity.
 6. Complete Design Review, independent 6-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
 
-## Stage 18. MaxPerf and AdaptiveAuto (Planned)
+## Stage 18. MaxPerf and AdaptiveAuto (Candidate Complete, Pending Final Gate)
 
-Develop M2 and M3 in parallel. Measure against Stage 17 and comparable C++ references. Evaluate the reversible SDK patch, differential fuzzing, held-out workloads and mutation testing under the [Stage 18 acceptance criteria](STAGE18-AGENT-PLAN.md).
+Implemented on `codex/hl1-stage18-jit-m2-m3-patch` from `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c` following [STAGE18-AGENT-PLAN.md](STAGE18-AGENT-PLAN.md):
+
+1. **18.0 Measurement contract:** 11-round paired randomized harness (`--rounds 11 --aa-check --json`), separate `cpp_min`/`cpp_equiv` baselines, telemetry counters (`thinEntries`, `thinMisses`, `guardExits`, `autoPromotions`, `autoDemotions`), and `stage18_diff_fuzzer`.
+2. **18.1 Thin calls & lifetime:** `FastThinVoidFn` void entry, `NativeEffectFlags`, `m_codeEpoch` validation, transitive invalidation, and `IsPreparedCallEpochStale`.
+3. **18.2 Polymorphic dispatch:** 4-way polymorphic inlining with cross-module dependency invalidation and fifth-type fallback.
+4. **18.3 Native transitions & numeric:** Aliasing fixes, selective `intRegs`/`floatRegs`/`vecRegs` sync, `NativeEffectFlags` zero-bookkeeping native calls, and IEEE-754 `sqrt` handling.
+5. **18.4 Arrays & ownership:** Array LICM, global/`thiscall` `opIndex`, handle idiom elision, and `FlushVmStateForThrow()`.
+6. **18.5 Optional reversible SDK patch:** `HL_AS_JIT_OPT_PATCH` (`OFF` default, `.gitattributes` LF rule, SHA-256 `b8ba38265b2f4aa184706e504cf707b0dd85e7b1f87fcffc07eda7d16710ce14`), lock-free `jitThinFunction` metadata, upstream `asBC_REFCPY`/`asBC_RefCpyV` self-assign UAF fix, and verified reused-tree `OFF -> ON -> OFF` rollback.
+7. **18.6 `AdaptiveAuto` Mode 3:** Protected start, heat-based promotion capped at 2/frame, fault demotion with 60-frame cooldown, decoupled `steady_clock::now()`, poll-stride calibration (`4096`), `stage18_jit_ceiling_tests`, and `ctx` suspend fix achieving `90.5%-100.35%` of `M2` across Win32, Linux x86-32, and Win64.
+8. **18.7 Verification gates:** 13/13 valid non-equivalent mutants killed (`1` proven equivalent), updated docs, pending final Neon High review, independent 6-track Helium High verification (incl. 2,000 fresh holdouts per Release arch and live 6-plugin Win32/Linux x86 HLDS `c1a3a` in M1/M2/M3), publication, and green CI.
 
 ## Stage 19 and Stage 20 Roadmap (Planned)
 

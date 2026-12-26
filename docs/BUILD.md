@@ -363,3 +363,28 @@ Stage 5 extends `tools/hl_codegen.py` (`schema_version: 2`) to emit `7` determin
   - Win32: `cmake --preset server-stage4-win32 && cmake --build --preset server-stage4-win32 --config Release`
   - Linux x86 (Docker): `cmake --preset server-stage4-linux-x86 && cmake --build --preset server-stage4-linux-x86`
   - Linux x64 sanitizers (Docker `--security-opt seccomp=unconfined`): `cmake --preset stage4-linux-x64-jit-sanitizers && cmake --build --preset stage4-linux-x64-jit-sanitizers`
+
+## Stage 18. Optional Reversible AngelScript 2.39.0 JIT Patch (`HL_AS_JIT_OPT_PATCH`)
+
+Stage 18 adds `option(HL_AS_JIT_OPT_PATCH "Apply optional AngelScript 2.39.0 JIT optimization patch" OFF)` in `cmake/Stage1Scripting.cmake`. The default remains `OFF`. Both `.patch` files are pinned to LF line endings in `.gitattributes` so fresh Windows clones with `core.autocrlf=true` apply them cleanly.
+
+- **Patch stack and SHA-256:**
+  - Base alignment patch (always applied): `cmake/patches/angelscript-2.39.0-alignment.patch` (`0349a90ff398f7b6a16f5754ddd5cbe9f7a807d89ab50fa20cc67e45ca2bb00e`).
+  - Optional JIT patch (`HL_AS_JIT_OPT_PATCH=ON` only): `cmake/patches/angelscript-2.39.0-jit-opt.patch` (`b8ba38265b2f4aa184706e504cf707b0dd85e7b1f87fcffc07eda7d16710ce14`, 4,673 bytes).
+- **Isolated staging directories:** `_hl_stage_root`, `.stage-complete`, and `external/angelscript-*` build directories are keyed on ordered patch SHA-256s, option state, and header SHA-256:
+  - `HL_AS_JIT_OPT_PATCH=OFF`: `external/as-staged/3bfcde7d68ac6930-eb36283ef6ae18fa`
+  - `HL_AS_JIT_OPT_PATCH=ON`: `external/as-staged/48befdbc4bd306f4-eb36283ef6ae18fa`
+- **A/B build and rollback commands (reused build trees verified `OFF -> ON -> OFF`):**
+  ```powershell
+  cmake --preset server-stage4-win32 -DHL_AS_JIT_OPT_PATCH=ON
+  cmake --build --preset server-stage4-win32 --config Release
+  ctest --test-dir build/server-stage4-win32 -C Release --output-on-failure --no-tests=error
+  # Rollback:
+  cmake --preset server-stage4-win32 -DHL_AS_JIT_OPT_PATCH=OFF
+  cmake --build --preset server-stage4-win32 --config Release
+  ctest --test-dir build/server-stage4-win32 -C Release --output-on-failure --no-tests=error
+  ```
+- **New CTest targets registered by `cmake/Stage4Jit.cmake`:**
+  - `stage18_diff_fuzzer`: deterministic differential fuzzer (`--count <N>`, `--seed <S>`).
+  - `stage18_jit_ceiling_tests`: `AdaptiveAuto` Mode 3 lifecycle/cooldown, isolated infinite-loop watchdog, weak handles/dtor order, IEEE float edge cases, metamorphic/unseen sizes, and `--poll-calib`.
+- **GitHub Actions CI:** `.github/workflows/hl1-stage4.yml` adds job `stage4-linux-x64-jit-opt-patch-sanitizers` to verify `HL_AS_JIT_OPT_PATCH=ON` under strict ASan/LSan/UBSan alongside the existing `OFF` job.
