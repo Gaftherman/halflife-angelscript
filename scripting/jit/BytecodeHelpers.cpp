@@ -441,12 +441,18 @@ asDWORD JitExecRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr) 
     if (objType != nullptr && !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE))) {
         asSTypeBehaviour* beh = &objType->beh;
         if (*d != s) {
-            if (*d != nullptr && beh->release) {
-                ctx->m_engine->CallObjectMethod(*d, beh->release);
-            }
             if (s != nullptr && beh->addref) {
                 ctx->m_engine->CallObjectMethod(s, beh->addref);
+                if (ctx->m_status != asEXECUTION_ACTIVE) {
+                    return 1u;
+                }
             }
+            void* old = *d;
+            *d = s;
+            if (old != nullptr && beh->release) {
+                ctx->m_engine->CallObjectMethod(old, beh->release);
+            }
+            return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
         }
     }
     *d = s;
@@ -463,12 +469,18 @@ asDWORD JitExecRefCpyV(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr,
     if (objType != nullptr && !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE))) {
         asSTypeBehaviour* beh = &objType->beh;
         if (*d != s) {
-            if (*d != nullptr && beh->release) {
-                ctx->m_engine->CallObjectMethod(*d, beh->release);
-            }
             if (s != nullptr && beh->addref) {
                 ctx->m_engine->CallObjectMethod(s, beh->addref);
+                if (ctx->m_status != asEXECUTION_ACTIVE) {
+                    return 1u;
+                }
             }
+            void* old = *d;
+            *d = s;
+            if (old != nullptr && beh->release) {
+                ctx->m_engine->CallObjectMethod(old, beh->release);
+            }
+            return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
         }
     }
     *d = s;

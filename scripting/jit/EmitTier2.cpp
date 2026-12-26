@@ -509,8 +509,17 @@ struct Tier2Context {
             callee->sysFuncIntf->func == nullptr) {
             return false;
         }
-        if (callee->objectType != nullptr && (callee->objectType->flags & asOBJ_POD) != 0 && callee->name == "$beh0") {
-            return true;
+        if (callee->objectType != nullptr && (callee->objectType->flags & asOBJ_POD) != 0 && callee->name == "$beh0" &&
+            (callee->objectType->nameSpace == nullptr || callee->objectType->nameSpace->name.GetLength() == 0) &&
+            callee->objectType->beh.constructors.Exists(callee->id)) {
+            const char* tn = callee->objectType->GetName();
+            if (tn != nullptr) {
+                for (const PodCtorEntry& ctor : config.podCtors) {
+                    if (ctor.typeName == tn) {
+                        return true;
+                    }
+                }
+            }
         }
         if (config.pureNoEntityDestroyFuncs.empty()) {
             return false;

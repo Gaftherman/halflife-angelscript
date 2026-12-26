@@ -25,6 +25,7 @@ bool IsLeafPureBytecode(const asDWORD* bc, asUINT bcLen, bool& outLoopFree) noex
         outLoopFree = false;
         return false;
     }
+    bool isPure = true;
     asUINT pos = 0;
     while (pos < bcLen) {
         const asEBCInstr op = static_cast<asEBCInstr>(*reinterpret_cast<const asBYTE*>(bc + pos));
@@ -52,52 +53,139 @@ bool IsLeafPureBytecode(const asDWORD* bc, asUINT bcLen, bool& outLoopFree) noex
             }
             break;
         }
-        case asBC_CALL:
-        case asBC_CALLSYS:
-        case asBC_CALLINTF:
-        case asBC_CALLBND:
-        case asBC_CallPtr:
-        case asBC_Thiscall1:
-        case asBC_ALLOC:
-        case asBC_FREE:
-        case asBC_REFCPY:
-        case asBC_RefCpyV:
-        case asBC_Cast:
-        case asBC_CHKREF:
-        case asBC_ChkNullV:
-        case asBC_ChkNullS:
-        case asBC_ChkRefS:
-        case asBC_DIVi:
-        case asBC_MODi:
-        case asBC_DIVu:
-        case asBC_MODu:
-        case asBC_DIVi64:
-        case asBC_MODi64:
-        case asBC_DIVu64:
-        case asBC_MODu64:
-        case asBC_MODf:
-        case asBC_MODd:
-        case asBC_POWi:
-        case asBC_POWu:
-        case asBC_POWi64:
-        case asBC_POWu64:
-        case asBC_COPY:
-        case asBC_ADDSi:
-        case asBC_RDSPtr:
-        case asBC_LoadRObjR:
-        case asBC_LoadVObjR:
-            return false;
+        case asBC_JMPP:
+            outLoopFree = false;
+            isPure = false;
+            break;
+        case asBC_PopPtr:
+        case asBC_PshC4:
+        case asBC_PshC8:
+        case asBC_PshV4:
+        case asBC_PshV8:
+        case asBC_PshVPtr:
+        case asBC_PshRPtr:
+        case asBC_PopRPtr:
+        case asBC_PshNull:
+        case asBC_ClrVPtr:
+        case asBC_PSF:
+        case asBC_VAR:
+        case asBC_SwapPtr:
+        case asBC_NOT:
+        case asBC_RET:
+        case asBC_SUSPEND:
+        case asBC_ClrHi:
+        case asBC_JitEntry:
+        case asBC_LoadThisR:
+        case asBC_TZ:
+        case asBC_TNZ:
+        case asBC_TS:
+        case asBC_TNS:
+        case asBC_TP:
+        case asBC_TNP:
+        case asBC_NEGi:
+        case asBC_NEGf:
+        case asBC_NEGd:
+        case asBC_NEGi64:
+        case asBC_IncVi:
+        case asBC_DecVi:
+        case asBC_BNOT:
+        case asBC_BNOT64:
+        case asBC_BAND:
+        case asBC_BOR:
+        case asBC_BXOR:
+        case asBC_BSLL:
+        case asBC_BSRL:
+        case asBC_BSRA:
+        case asBC_BAND64:
+        case asBC_BOR64:
+        case asBC_BXOR64:
+        case asBC_BSLL64:
+        case asBC_BSRL64:
+        case asBC_BSRA64:
+        case asBC_CMPd:
+        case asBC_CMPu:
+        case asBC_CMPf:
+        case asBC_CMPi:
+        case asBC_CMPIi:
+        case asBC_CMPIf:
+        case asBC_CMPIu:
+        case asBC_CMPi64:
+        case asBC_CMPu64:
+        case asBC_CmpPtr:
+        case asBC_SetV1:
+        case asBC_SetV2:
+        case asBC_SetV4:
+        case asBC_SetV8:
+        case asBC_CpyVtoV4:
+        case asBC_CpyVtoV8:
+        case asBC_CpyVtoR4:
+        case asBC_CpyVtoR8:
+        case asBC_CpyRtoV4:
+        case asBC_CpyRtoV8:
+        case asBC_iTOf:
+        case asBC_fTOi:
+        case asBC_uTOf:
+        case asBC_fTOu:
+        case asBC_sbTOi:
+        case asBC_swTOi:
+        case asBC_ubTOi:
+        case asBC_uwTOi:
+        case asBC_dTOi:
+        case asBC_dTOu:
+        case asBC_dTOf:
+        case asBC_iTOd:
+        case asBC_uTOd:
+        case asBC_fTOd:
+        case asBC_iTOb:
+        case asBC_iTOw:
+        case asBC_i64TOi:
+        case asBC_uTOi64:
+        case asBC_iTOi64:
+        case asBC_fTOi64:
+        case asBC_dTOi64:
+        case asBC_fTOu64:
+        case asBC_dTOu64:
+        case asBC_i64TOf:
+        case asBC_u64TOf:
+        case asBC_i64TOd:
+        case asBC_u64TOd:
+        case asBC_ADDi:
+        case asBC_SUBi:
+        case asBC_MULi:
+        case asBC_ADDf:
+        case asBC_SUBf:
+        case asBC_MULf:
+        case asBC_ADDd:
+        case asBC_SUBd:
+        case asBC_MULd:
+        case asBC_ADDIi:
+        case asBC_SUBIi:
+        case asBC_MULIi:
+        case asBC_ADDIf:
+        case asBC_SUBIf:
+        case asBC_MULIf:
+        case asBC_ADDi64:
+        case asBC_SUBi64:
+        case asBC_MULi64:
+            break;
         default:
+            isPure = false;
             break;
         }
         pos += static_cast<asUINT>(sz);
     }
-    return true;
+    return isPure;
 }
 
 bool HasOnlyTrivialPodObjectVars(const asCScriptFunction* fn) noexcept {
     if (fn == nullptr || fn->scriptData == nullptr) {
         return false;
+    }
+    for (asUINT n = 0; n < fn->scriptData->objVariableInfo.GetLength(); ++n) {
+        const asEObjVarInfoOption opt = fn->scriptData->objVariableInfo[n].option;
+        if (opt == asOBJ_INIT || opt == asOBJ_UNINIT) {
+            return false;
+        }
     }
     for (asUINT n = 0; n < fn->scriptData->variables.GetLength(); ++n) {
         const asSScriptVariable* var = fn->scriptData->variables[n];
@@ -113,6 +201,10 @@ bool HasOnlyTrivialPodObjectVars(const asCScriptFunction* fn) noexcept {
         if (var->type.IsObject()) {
             const asITypeInfo* ti = var->type.GetTypeInfo();
             if (ti == nullptr || (ti->GetFlags() & asOBJ_POD) == 0) {
+                return false;
+            }
+            const auto* objType = static_cast<const asCObjectType*>(ti);
+            if (objType->beh.destruct != 0 || objType->beh.release != 0) {
                 return false;
             }
         }
@@ -242,6 +334,7 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
                             static_cast<asUINT>(argWords) + 16u;
     out.func = rawFn;
     out.resolvedFunc = fn;
+    out.resolvedFuncId = fn->id;
     out.expectedObjType = expectedObjType;
     out.jitFn = jitFn;
     out.byteCode = fn->scriptData->byteCode.AddressOf();
@@ -274,18 +367,23 @@ int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall&
             return -1;
         }
     }
-    auto* fn =
-        static_cast<asCScriptFunction*>(prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func);
-    if (fn->scriptData == nullptr || fn->scriptData->jitFunction != prepared.jitFn ||
+    auto* ctx = static_cast<asCContext*>(rawCtx);
+    if (ctx->m_status == asEXECUTION_ACTIVE || ctx->m_status == asEXECUTION_SUSPENDED ||
+        ctx->m_callStack.GetLength() != 0 || ctx->m_initialFunction != nullptr || ctx->m_engine == nullptr) {
+        return -1;
+    }
+    asIScriptFunction* rawTarget = prepared.resolvedFunc != nullptr ? prepared.resolvedFunc : prepared.func;
+    if (prepared.resolvedFuncId < 0 ||
+        static_cast<asUINT>(prepared.resolvedFuncId) >= ctx->m_engine->scriptFunctions.GetLength() ||
+        ctx->m_engine->scriptFunctions[prepared.resolvedFuncId] != rawTarget) {
+        return -1;
+    }
+    auto* fn = static_cast<asCScriptFunction*>(rawTarget);
+    if (fn->funcType != asFUNC_SCRIPT || fn->scriptData == nullptr || fn->scriptData->jitFunction != prepared.jitFn ||
         fn->scriptData->byteCode.AddressOf() != prepared.byteCode) {
         return -1;
     }
     if (prepared.hasObj && obj == nullptr) {
-        return -1;
-    }
-    auto* ctx = static_cast<asCContext*>(rawCtx);
-    if (ctx->m_status == asEXECUTION_ACTIVE || ctx->m_status == asEXECUTION_SUSPENDED ||
-        ctx->m_callStack.GetLength() != 0 || ctx->m_initialFunction != nullptr || ctx->m_engine == nullptr) {
         return -1;
     }
     if (ctx->m_stackBlocks.GetLength() == 0) {

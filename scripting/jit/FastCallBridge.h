@@ -72,6 +72,7 @@ struct FastJitReturn {
 struct PreparedFastCall {
     asIScriptFunction* func = nullptr;
     asIScriptFunction* resolvedFunc = nullptr;
+    int resolvedFuncId = -1;
     void* expectedObjType = nullptr;
     asJITFunction jitFn = nullptr;
     asDWORD* byteCode = nullptr;

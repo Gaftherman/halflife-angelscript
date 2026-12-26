@@ -650,6 +650,9 @@ void TestPreparedFastCallLeafAndNonLeaf() {
     rawCtx->Release();
     Require(staleRc == -1, "Expected stale PreparedFastCall to return -1 after jitFunction change");
     env.engine->DiscardModule("s17_pfc");
+    const ExecutionStatus discardedSt = env.pool.ExecutePreparedFastCall(prep, nullptr, 1, args, &ret);
+    Require(discardedSt == ExecutionStatus::EngineError,
+            "Expected EngineError for PreparedFastCall after DiscardModule");
     asIScriptModule* m2 = env.BuildModule("s17_pfc", kLeafV2);
     asIScriptFunction* leafFn2 = m2->GetFunctionByName("LeafAdd");
     Require(env.pool.ExecuteFunction(*leafFn2, 1, false,

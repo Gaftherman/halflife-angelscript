@@ -157,6 +157,10 @@ void ScriptContextPool::ResetAfterEngineShutdown() noexcept {
 }
 
 void ScriptContextPool::DetachCallbacks() noexcept {
+#ifdef HL_ENABLE_JIT
+    m_lastVoidFastFn = nullptr;
+    m_lastVoidFastPrepared.Clear();
+#endif
     if (m_engine != nullptr && m_callbacksInstalled) {
         m_engine->SetContextCallbacks(nullptr, nullptr, nullptr);
         m_callbacksInstalled = false;
@@ -420,7 +424,7 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                                                    void* fastRet,
                                                    const std::function<void(asIScriptContext&)>& prepareFallback,
                                                    const std::function<void(asIScriptContext&)>& captureFallback) {
-    if (m_engine == nullptr) {
+    if (m_engine == nullptr || m_rejectContextRequests) {
         return ExecutionStatus::EngineError;
     }
     if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
@@ -533,7 +537,7 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
 ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFastCall& prepared, asIScriptObject* obj,
                                                            std::uint64_t moduleId, const jit::FastJitArg* fastArgs,
                                                            jit::FastJitReturn* fastRet) {
-    if (m_engine == nullptr) {
+    if (m_engine == nullptr || m_rejectContextRequests) {
         return ExecutionStatus::EngineError;
     }
     if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
