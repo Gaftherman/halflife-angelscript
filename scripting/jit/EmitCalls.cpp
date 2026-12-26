@@ -282,18 +282,34 @@ bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativeP
         sig.add_arg(direct_call_detail::AsmJitTypeForArg(DirectArgKind::Ptr));
     }
 
-    asmjit::x86::Gp ipReg = cc.new_gp_ptr("dc_ip");
-    cc.mov(ipReg, asmjit::imm(ip));
-    cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
+    std::uint32_t effFlags = NativeEffectFlags::kNone;
+    if (config.enableZeroBookkeepingNative && plan.calleeFunc != nullptr) {
+        const auto* cf = static_cast<const asCScriptFunction*>(plan.calleeFunc);
+        const auto effIt = config.nativeEffectFlags.find(cf->id);
+        if (effIt != config.nativeEffectFlags.end()) {
+            effFlags = effIt->second;
+        }
+    }
+    const bool omitCtxObserve =
+        (effFlags & NativeEffectFlags::kNoContextObserve) != 0 && (effFlags & NativeEffectFlags::kNoReentry) != 0;
+    const bool omitThrowCheck = (effFlags & NativeEffectFlags::kNoThrow) != 0 && omitCtxObserve;
 
-    asmjit::x86::Gp ctx = cc.new_gp_ptr("dc_ctx");
-    cc.mov(ctx, regMem(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
-    if (plan.calleeFunc != nullptr) {
-        asmjit::x86::Gp cfReg = cc.new_gp_ptr("dc_cf");
-        cc.mov(cfReg, asmjit::imm(plan.calleeFunc));
-        cc.mov(
-            asmjit::x86::ptr(ctx, static_cast<std::int32_t>(kCtxCallingSysFunc), static_cast<std::uint32_t>(kPtrBytes)),
-            cfReg);
+    asmjit::x86::Gp ctx;
+    if (!omitCtxObserve || !omitThrowCheck) {
+        ctx = cc.new_gp_ptr("dc_ctx");
+        cc.mov(ctx, regMem(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
+    }
+    if (!omitCtxObserve) {
+        asmjit::x86::Gp ipReg = cc.new_gp_ptr("dc_ip");
+        cc.mov(ipReg, asmjit::imm(ip));
+        cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
+        if (plan.calleeFunc != nullptr) {
+            asmjit::x86::Gp cfReg = cc.new_gp_ptr("dc_cf");
+            cc.mov(cfReg, asmjit::imm(plan.calleeFunc));
+            cc.mov(asmjit::x86::ptr(ctx, static_cast<std::int32_t>(kCtxCallingSysFunc),
+                                    static_cast<std::uint32_t>(kPtrBytes)),
+                   cfReg);
+        }
     }
 
     asmjit::InvokeNode* call = nullptr;
@@ -349,18 +365,20 @@ bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativeP
         break;
     }
 
-    if (plan.calleeFunc != nullptr) {
+    if (!omitCtxObserve && plan.calleeFunc != nullptr) {
         cc.mov(
             asmjit::x86::ptr(ctx, static_cast<std::int32_t>(kCtxCallingSysFunc), static_cast<std::uint32_t>(kPtrBytes)),
             asmjit::imm(0));
     }
 
-    asmjit::x86::Gp nextIpReg = cc.new_gp_ptr("dc_nextip");
-    cc.mov(nextIpReg, asmjit::imm(nextIp));
-    cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), nextIpReg);
+    if (!omitThrowCheck) {
+        asmjit::x86::Gp nextIpReg = cc.new_gp_ptr("dc_nextip");
+        cc.mov(nextIpReg, asmjit::imm(nextIp));
+        cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), nextIpReg);
 
-    cc.cmp(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_ACTIVE));
-    cc.jne(exitLabel);
+        cc.cmp(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_ACTIVE));
+        cc.jne(exitLabel);
+    }
 
     switch (plan.retKind) {
     case DirectRetKind::Void:

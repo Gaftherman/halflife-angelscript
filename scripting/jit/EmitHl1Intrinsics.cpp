@@ -160,11 +160,14 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
             if (kind == MathIntrinsicKind::SqrtClampZeroF32 && isUnaryFloat()) {
                 asmjit::x86::Vec x = m_cc.new_xmm("sqrt_x");
                 asmjit::x86::Vec zero = m_cc.new_xmm("sqrt_zero");
+                asmjit::x86::Vec posZero = m_cc.new_xmm("sqrt_pzero");
                 m_cc.movss(x, SpSlot(0, 4));
                 m_cc.add(m_spPtr, asmjit::imm(4));
                 m_cc.xorps(zero, zero);
-                // MAXSS dst, src returns src on NaN, matching x <= 0 ? 0 : sqrt(x).
+                m_cc.xorps(posZero, posZero);
+                // MAXSS(+0, -0) yields -0 and MAXSS(+0, NaN) yields NaN; adding +0 normalizes -0 to +0.
                 m_cc.maxss(zero, x);
+                m_cc.addss(zero, posZero);
                 m_cc.sqrtss(zero, zero);
                 m_cc.movss(RegPtr(kRegValueRegister, 4), zero);
                 return true;
@@ -172,10 +175,13 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
             if (kind == MathIntrinsicKind::SqrtF64 && isUnaryDouble()) {
                 asmjit::x86::Vec x = m_cc.new_xmm("sqrtd_x");
                 asmjit::x86::Vec zero = m_cc.new_xmm("sqrtd_zero");
+                asmjit::x86::Vec posZero = m_cc.new_xmm("sqrtd_pzero");
                 m_cc.movsd(x, SpSlot(0, 8));
                 m_cc.add(m_spPtr, asmjit::imm(8));
                 m_cc.xorpd(zero, zero);
+                m_cc.xorpd(posZero, posZero);
                 m_cc.maxsd(zero, x);
+                m_cc.addsd(zero, posZero);
                 m_cc.sqrtsd(zero, zero);
                 m_cc.movsd(RegPtr(kRegValueRegister, 8), zero);
                 return true;

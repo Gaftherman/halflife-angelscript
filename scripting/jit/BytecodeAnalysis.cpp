@@ -144,9 +144,6 @@ bool AnalyzeBytecode(asIScriptFunction* func, const JitConfig& config, FunctionA
         case asBC_PSF:
         case asBC_PshVPtr:
         case asBC_VAR:
-        case asBC_GETOBJ:
-        case asBC_GETOBJREF:
-        case asBC_GETREF:
         case asBC_LOADOBJ:
         case asBC_STOREOBJ:
             jit_analysis_detail::RecordLocal(out.locals, ReadBcSWordArg0(bc + pos), LocalKind::Unknown, true);

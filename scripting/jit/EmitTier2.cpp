@@ -1281,6 +1281,8 @@ struct Tier2Context {
                                         !analysis.insts[i + 1].hasJitEntry && analysis.insts[i + 1].opcode == asBC_RDR4;
                 if (!okVecField) {
                     taintedWords.insert(off);
+                    taintedWords.insert(static_cast<short>(off - 1));
+                    taintedWords.insert(static_cast<short>(off - 2));
                 }
             } else if (inst.opcode == asBC_PshVPtr || inst.opcode == asBC_ClrVPtr || inst.opcode == asBC_CpyVtoV4 ||
                        inst.opcode == asBC_CpyVtoR4 || inst.opcode == asBC_CpyRtoV4 || inst.opcode == asBC_CpyGtoV4 ||
@@ -1571,7 +1573,7 @@ struct Tier2Context {
                                     return true;
                                 }
                                 if (si.kind == VStackKind::PshNull || si.kind == VStackKind::PGA ||
-                                    si.kind == VStackKind::PshGPtr || si.kind == VStackKind::PshVPtr) {
+                                    si.kind == VStackKind::PshGPtr) {
                                     return true;
                                 }
                                 return false;
@@ -1588,8 +1590,13 @@ struct Tier2Context {
                             for (std::size_t ai = 0; ai < purePlan.argKinds.size(); ++ai) {
                                 if (purePlan.argKinds[ai] == DirectArgKind::Ptr) {
                                     const asCDataType& dt = cf->parameterTypes[static_cast<asUINT>(ai)];
-                                    const int argWords =
-                                        (dt.IsObject() && !dt.IsObjectHandle()) ? dt.GetSizeInMemoryDWords() : 4;
+                                    int argWords = 0;
+                                    if (dt.IsObject() && !dt.IsObjectHandle()) {
+                                        argWords = dt.GetSizeInMemoryDWords();
+                                    } else if (dt.GetTypeInfo() != nullptr) {
+                                        const asUINT bytes = dt.GetTypeInfo()->GetSize();
+                                        argWords = bytes > 0 ? static_cast<int>((bytes + 3u) / 4u) : 0;
+                                    }
                                     if (argWords <= 0 || !markPtrOrigin(purePlan.argByteOffsets[ai], argWords)) {
                                         pure = false;
                                         break;
@@ -1968,7 +1975,7 @@ struct Tier2Context {
                         const int span = std::max(1, argWords);
                         escapedRanges.push_back(EscapedRange{static_cast<short>(it.slot - (span - 1)), it.slot});
                     } else if (it.kind == VStackKind::PshNull || it.kind == VStackKind::PGA ||
-                               it.kind == VStackKind::PshGPtr || it.kind == VStackKind::PshVPtr) {
+                               it.kind == VStackKind::PshGPtr) {
                         return;
                     } else {
                         selectiveOk = false;
@@ -1990,15 +1997,19 @@ struct Tier2Context {
                         const int argIdx = FindStackIndexAtByteOffset(savedItems, plan.argByteOffsets[i]);
                         if (argIdx >= 0) {
                             const asCDataType& dt = callee->parameterTypes[static_cast<asUINT>(i)];
+                            int w = 0;
                             if (dt.IsObject() && !dt.IsObjectHandle()) {
-                                const int w = dt.GetSizeInMemoryDWords();
-                                if (w <= 0) {
-                                    selectiveOk = false;
-                                } else {
-                                    notePtrOrigin(savedItems[static_cast<std::size_t>(argIdx)], w);
-                                }
+                                w = dt.GetSizeInMemoryDWords();
+                            } else if (dt.GetTypeInfo() != nullptr) {
+                                const asUINT bytes = dt.GetTypeInfo()->GetSize();
+                                w = bytes > 0 ? static_cast<int>((bytes + 3u) / 4u) : 0;
+                            } else if (dt.IsReference() && dt.GetSizeOnStackDWords() > 0) {
+                                w = 1;
+                            }
+                            if (w <= 0) {
+                                selectiveOk = false;
                             } else {
-                                notePtrOrigin(savedItems[static_cast<std::size_t>(argIdx)], 4);
+                                notePtrOrigin(savedItems[static_cast<std::size_t>(argIdx)], w);
                             }
                         } else {
                             selectiveOk = false;
@@ -2021,7 +2032,7 @@ struct Tier2Context {
                         return;
                     }
                     for (const auto& kv : intRegs) {
-                        if (true || overlapsEscaped(kv.first, 1)) {
+                        if (overlapsEscaped(kv.first, 1)) {
                             cc.mov(FpSlot(kv.first, 4), kv.second);
                         }
                     }
@@ -2044,7 +2055,7 @@ struct Tier2Context {
                         return;
                     }
                     for (const auto& kv : intRegs) {
-                        if (true || overlapsEscaped(kv.first, 1)) {
+                        if (overlapsEscaped(kv.first, 1)) {
                             cc.mov(kv.second, FpSlot(kv.first, 4));
                         }
                     }
@@ -3115,7 +3126,10 @@ struct Tier2Context {
                         cc.movss(x, SpSlot(0, 4));
                         cc.add(spPtr, asmjit::imm(4));
                         cc.xorps(z, z);
+                        asmjit::x86::Vec pz = cc.new_xmm("inl_sqrt_pz");
+                        cc.xorps(pz, pz);
                         cc.maxss(z, x);
+                        cc.addss(z, pz);
                         cc.sqrtss(z, z);
                         cc.movss(RegPtr(kRegValueRegister, 4), z);
                         cc.mov(RegPtr(kRegValueRegister + 4, 4), asmjit::imm(0));
@@ -5823,7 +5837,10 @@ struct Tier2Context {
                             asmjit::x86::Vec z = cc.new_xmm("t2_sz");
                             LoadFloatItem(xIt, x);
                             cc.xorps(z, z);
+                            asmjit::x86::Vec pz = cc.new_xmm("t2_sqrt_pz");
+                            cc.xorps(pz, pz);
                             cc.maxss(z, x);
+                            cc.addss(z, pz);
                             cc.sqrtss(z, z);
                             SetVRegFloat32(z);
                             ++stats.intrinsicHits;

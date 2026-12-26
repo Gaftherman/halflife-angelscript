@@ -347,6 +347,14 @@ struct Stage17Env {
             {"void ClientAccumAdd(float)", jit::NativeEffectFlags::kThinCallSafe},
             {"float ClientGetDt()", jit::NativeEffectFlags::kThinCallSafe | jit::NativeEffectFlags::kNoMemoryWrites},
             {"int ClientGetFrame()", jit::NativeEffectFlags::kThinCallSafe | jit::NativeEffectFlags::kNoMemoryWrites},
+            {"void RayTraceTargets(const Vector &in, const Vector &in, TraceOut &out)",
+             jit::NativeEffectFlags::kNoThrow | jit::NativeEffectFlags::kNoContextObserve |
+                 jit::NativeEffectFlags::kNoReentry | jit::NativeEffectFlags::kNoLifetimeChanges |
+                 jit::NativeEffectFlags::kNoEntityDestroy},
+            {"void MutateAliasedPair(const AliasedPair &in, int, AliasedPair &out)",
+             jit::NativeEffectFlags::kNoThrow | jit::NativeEffectFlags::kNoContextObserve |
+                 jit::NativeEffectFlags::kNoReentry | jit::NativeEffectFlags::kNoLifetimeChanges |
+                 jit::NativeEffectFlags::kNoEntityDestroy},
         };
         auto& ev = desc.entVars;
         ev.typeName = "entvars_t";
