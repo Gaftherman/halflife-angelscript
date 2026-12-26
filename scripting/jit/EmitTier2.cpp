@@ -7231,4 +7231,534 @@ bool EmitTier2Function(asmjit::x86::Compiler& cc, asIScriptFunction* func, const
     return ctx.Emit();
 }
 
+namespace thin_detail {
+
+enum class ThinValKind : std::uint8_t { I32 = 0, F32, ThisPtr, GlobalPtr };
+
+struct ThinItem {
+    ThinValKind kind = ThinValKind::I32;
+    asmjit::x86::Gp gp;
+    asmjit::x86::Vec xm;
+    std::int32_t thisOff = 0;
+    asPWORD globalAddr = 0;
+    bool isConst = false;
+    std::uint32_t constBits = 0;
+};
+
+bool IsThinScalarSysCall(asCScriptFunction* cf, const JitConfig& config, asmjit::CallConvId& outCc, bool& outHasRet,
+                         bool& outRetFloat, std::vector<bool>& outArgFloat) {
+    if (cf == nullptr || cf->funcType != asFUNC_SYSTEM || cf->sysFuncIntf == nullptr) {
+        return false;
+    }
+    const auto effIt = config.nativeEffectFlags.find(cf->id);
+    if (effIt == config.nativeEffectFlags.end() ||
+        (effIt->second & NativeEffectFlags::kThinCallSafe) != NativeEffectFlags::kThinCallSafe) {
+        return false;
+    }
+    const asSSystemFunctionInterface& sys = *cf->sysFuncIntf;
+    if (sys.func == nullptr || sys.takesObjByVal || sys.hostReturnInMemory || cf->DoesReturnOnStack() ||
+        sys.returnAutoHandle || sys.cleanArgs.GetLength() != 0 || sys.baseOffset != 0 || sys.compositeOffset != 0 ||
+        sys.auxiliary != nullptr) {
+        return false;
+    }
+    if (sys.callConv == ICC_CDECL) {
+        outCc = asmjit::CallConvId::kCDecl;
+#if defined(_WIN32) && AS_PTR_SIZE == 1
+    } else if (sys.callConv == ICC_STDCALL) {
+        outCc = asmjit::CallConvId::kStdCall;
+#endif
+    } else {
+        return false;
+    }
+    const asCDataType& rt = cf->returnType;
+    if (rt.IsReference() || rt.IsObject() || rt.IsObjectHandle() || rt.IsFuncdef() || rt.IsDoubleType()) {
+        return false;
+    }
+    if (rt.GetTokenType() == ttVoid) {
+        outHasRet = false;
+        outRetFloat = false;
+    } else if (rt.IsFloatType()) {
+        outHasRet = true;
+        outRetFloat = true;
+    } else if ((rt.IsIntegerType() || rt.IsUnsignedType() || rt.IsEnumType()) && !rt.IsBooleanType() &&
+               rt.GetSizeInMemoryBytes() == 4) {
+        outHasRet = true;
+        outRetFloat = false;
+    } else {
+        return false;
+    }
+    const asUINT pc = cf->parameterTypes.GetLength();
+    if (pc > 4) {
+        return false;
+    }
+    outArgFloat.clear();
+    outArgFloat.reserve(pc);
+    for (asUINT i = 0; i < pc; ++i) {
+        const asCDataType& pt = cf->parameterTypes[i];
+        if (pt.IsReference() || pt.IsObject() || pt.IsObjectHandle() || pt.IsFuncdef() || pt.IsDoubleType()) {
+            return false;
+        }
+        if (pt.IsFloatType()) {
+            outArgFloat.push_back(true);
+        } else if ((pt.IsIntegerType() || pt.IsUnsignedType() || pt.IsEnumType()) && !pt.IsBooleanType() &&
+                   pt.GetSizeInMemoryBytes() == 4) {
+            outArgFloat.push_back(false);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace thin_detail
+
+bool EmitThinVoidFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc, asUINT bcLen,
+                          const JitConfig& config, JitCompilerStats& stats) {
+    (void)stats;
+    if (!config.enableThinEntry || func == nullptr || bc == nullptr || bcLen == 0) {
+        return false;
+    }
+    auto* impl = static_cast<asCScriptFunction*>(func);
+    if (impl->funcType != asFUNC_SCRIPT || impl->scriptData == nullptr) {
+        return false;
+    }
+    if (impl->parameterTypes.GetLength() != 0 || impl->returnType.GetTokenType() != ttVoid ||
+        impl->DoesReturnOnStack() || impl->scriptData->tryCatchInfo.GetLength() != 0) {
+        return false;
+    }
+    for (asUINT i = 0; i < impl->scriptData->objVariableInfo.GetLength(); ++i) {
+        const asEObjVarInfoOption opt = impl->scriptData->objVariableInfo[i].option;
+        if (opt == asOBJ_INIT || opt == asOBJ_UNINIT) {
+            return false;
+        }
+    }
+    for (asUINT i = 0; i < impl->scriptData->variables.GetLength(); ++i) {
+        const asSScriptVariable* v = impl->scriptData->variables[i];
+        if (v == nullptr) {
+            continue;
+        }
+        if (v->type.IsObject() || v->type.IsObjectHandle() || v->type.IsFuncdef()) {
+            return false;
+        }
+    }
+    if (impl->scriptData->variableSpace > 32) {
+        return false;
+    }
+    const bool hasObj = (impl->objectType != nullptr);
+    const std::int32_t objSize = hasObj ? static_cast<std::int32_t>(impl->objectType->GetSize()) : 0;
+    auto* engine = static_cast<asCScriptEngine*>(impl->GetEngine());
+
+    // Pre-pass: prove loop-free, no JMPP, and collect jump targets.
+    std::vector<asUINT> instOffs;
+    std::vector<asEBCInstr> instOps;
+    std::unordered_map<asUINT, std::size_t> offToIdx;
+    asUINT pos = 0;
+    while (pos < bcLen) {
+        const asEBCInstr op = static_cast<asEBCInstr>(*reinterpret_cast<const asBYTE*>(bc + pos));
+        const int sz = asBCTypeSize[asBCInfo[op].type];
+        if (sz <= 0 || pos + static_cast<asUINT>(sz) > bcLen || op == asBC_JMPP) {
+            return false;
+        }
+        offToIdx[pos] = instOffs.size();
+        instOffs.push_back(pos);
+        instOps.push_back(op);
+        pos += static_cast<asUINT>(sz);
+    }
+    if (instOffs.empty()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < instOffs.size(); ++i) {
+        const asEBCInstr op = instOps[i];
+        if (op == asBC_JMP || op == asBC_JZ || op == asBC_JNZ || op == asBC_JS || op == asBC_JNS || op == asBC_JP ||
+            op == asBC_JNP) {
+            const int sz = asBCTypeSize[asBCInfo[op].type];
+            const int rel = ReadBcIntArg(bc + instOffs[i], 1);
+            if (rel <= 0) {
+                return false;
+            }
+            const asUINT dstOff = instOffs[i] + static_cast<asUINT>(sz) + static_cast<asUINT>(rel);
+            if (offToIdx.find(dstOff) == offToIdx.end()) {
+                return false;
+            }
+            // Reject control flow joins in thin emitter for guaranteed single-path SSA safety.
+            return false;
+        }
+    }
+
+    asmjit::FuncNode* fnNode = cc.add_func(asmjit::FuncSignature::build<void, void*>());
+    if (fnNode == nullptr) {
+        return false;
+    }
+    asmjit::x86::Gp objReg = cc.new_gp_ptr("thin_obj");
+    fnNode->set_arg(0, objReg);
+
+    std::vector<thin_detail::ThinItem> stack;
+    std::unordered_map<short, std::uint32_t> localConst;
+    std::unordered_map<short, thin_detail::ThinItem> locals;
+    bool vRegValid = false;
+    thin_detail::ThinItem vReg;
+    (void)localConst;
+
+    auto readLocal32 = [&](short slot, bool wantFloat, asmjit::x86::Gp& outGp, asmjit::x86::Vec& outXm) -> bool {
+        auto it = locals.find(slot);
+        if (it == locals.end()) {
+            return false;
+        }
+        if (wantFloat) {
+            if (it->second.kind == thin_detail::ThinValKind::F32) {
+                outXm = it->second.xm;
+                return true;
+            }
+            outXm = cc.new_xmm_ss("thin_lf");
+            if (it->second.isConst) {
+                float fv = 0.0f;
+                std::memcpy(&fv, &it->second.constBits, sizeof(fv));
+                asmjit::x86::Mem m = cc.new_float_const(asmjit::ConstPoolScope::kLocal, fv);
+                cc.movss(outXm, m);
+            } else {
+                cc.movd(outXm, it->second.gp);
+            }
+            return true;
+        }
+        if (it->second.kind == thin_detail::ThinValKind::I32) {
+            outGp = it->second.gp;
+            return true;
+        }
+        outGp = cc.new_gp32("thin_li");
+        cc.movd(outGp, it->second.xm);
+        return true;
+    };
+
+    auto storeLocalF = [&](short slot, const asmjit::x86::Vec& xm) {
+        thin_detail::ThinItem it;
+        it.kind = thin_detail::ThinValKind::F32;
+        it.xm = xm;
+        locals[slot] = it;
+    };
+    auto storeLocalI = [&](short slot, const asmjit::x86::Gp& gp, bool isC = false, std::uint32_t cb = 0) {
+        thin_detail::ThinItem it;
+        it.kind = thin_detail::ThinValKind::I32;
+        it.gp = gp;
+        it.isConst = isC;
+        it.constBits = cb;
+        locals[slot] = it;
+    };
+
+    for (std::size_t i = 0; i < instOffs.size(); ++i) {
+        const asDWORD* ip = bc + instOffs[i];
+        const asEBCInstr op = instOps[i];
+        switch (op) {
+        case asBC_JitEntry:
+        case asBC_SUSPEND:
+        case asBC_ClrHi:
+            break;
+        case asBC_RET:
+            cc.ret();
+            cc.end_func();
+            return true;
+        case asBC_LoadThisR: {
+            if (!hasObj) {
+                return false;
+            }
+            const short off = ReadBcSWordArg0(ip);
+            if (off < 0 || off + 4 > objSize) {
+                return false;
+            }
+            vReg = thin_detail::ThinItem{};
+            vReg.kind = thin_detail::ThinValKind::ThisPtr;
+            vReg.thisOff = off;
+            vRegValid = true;
+            break;
+        }
+        case asBC_RDR4: {
+            if (!vRegValid || vReg.kind != thin_detail::ThinValKind::ThisPtr) {
+                return false;
+            }
+            const short dst = ReadBcSWordArg0(ip);
+            asmjit::x86::Vec xm = cc.new_xmm_ss("thin_rf");
+            cc.movss(xm, asmjit::x86::dword_ptr(objReg, vReg.thisOff));
+            storeLocalF(dst, xm);
+            break;
+        }
+        case asBC_WRTV4: {
+            if (!vRegValid || vReg.kind != thin_detail::ThinValKind::ThisPtr) {
+                return false;
+            }
+            const short src = ReadBcSWordArg0(ip);
+            auto it = locals.find(src);
+            if (it == locals.end()) {
+                return false;
+            }
+            if (it->second.kind == thin_detail::ThinValKind::F32) {
+                cc.movss(asmjit::x86::dword_ptr(objReg, vReg.thisOff), it->second.xm);
+            } else if (it->second.kind == thin_detail::ThinValKind::I32) {
+                cc.mov(asmjit::x86::dword_ptr(objReg, vReg.thisOff), it->second.gp);
+            } else {
+                return false;
+            }
+            break;
+        }
+        case asBC_PshC4: {
+            const std::uint32_t bits = ReadBcDWordArg(ip, 1);
+            thin_detail::ThinItem it;
+            it.kind = thin_detail::ThinValKind::I32;
+            it.isConst = true;
+            it.constBits = bits;
+            stack.push_back(it);
+            break;
+        }
+        case asBC_PshV4: {
+            const short slot = ReadBcSWordArg0(ip);
+            auto it = locals.find(slot);
+            if (it == locals.end()) {
+                return false;
+            }
+            stack.push_back(it->second);
+            break;
+        }
+        case asBC_PopPtr:
+            if (stack.empty()) {
+                return false;
+            }
+            stack.pop_back();
+            break;
+        case asBC_CpyVtoR4: {
+            const short slot = ReadBcSWordArg0(ip);
+            auto it = locals.find(slot);
+            if (it == locals.end()) {
+                return false;
+            }
+            vReg = it->second;
+            vRegValid = true;
+            break;
+        }
+        case asBC_CpyRtoV4: {
+            if (!vRegValid ||
+                (vReg.kind != thin_detail::ThinValKind::I32 && vReg.kind != thin_detail::ThinValKind::F32)) {
+                return false;
+            }
+            locals[ReadBcSWordArg0(ip)] = vReg;
+            break;
+        }
+        case asBC_SetV4: {
+            const short dst = ReadBcSWordArg0(ip);
+            const std::uint32_t bits = ReadBcDWordArg(ip, 1);
+            asmjit::x86::Gp g = cc.new_gp32("thin_sv4");
+            cc.mov(g, asmjit::imm(bits));
+            storeLocalI(dst, g, true, bits);
+            break;
+        }
+        case asBC_CpyVtoV4: {
+            auto it = locals.find(ReadBcSWordArg1(ip));
+            if (it == locals.end()) {
+                return false;
+            }
+            locals[ReadBcSWordArg0(ip)] = it->second;
+            break;
+        }
+        case asBC_ADDIf:
+        case asBC_SUBIf:
+        case asBC_MULIf: {
+            const short dst = ReadBcSWordArg0(ip);
+            const short src = ReadBcSWordArg1(ip);
+            const float immF = ReadBcFloatArg(ip, 2);
+            asmjit::x86::Gp dg;
+            asmjit::x86::Vec sx;
+            if (!readLocal32(src, true, dg, sx)) {
+                return false;
+            }
+            asmjit::x86::Vec out = cc.new_xmm_ss("thin_fop");
+            cc.movss(out, sx);
+            asmjit::x86::Mem c = cc.new_float_const(asmjit::ConstPoolScope::kLocal, immF);
+            if (op == asBC_ADDIf) {
+                cc.addss(out, c);
+            } else if (op == asBC_SUBIf) {
+                cc.subss(out, c);
+            } else {
+                cc.mulss(out, c);
+            }
+            storeLocalF(dst, out);
+            break;
+        }
+        case asBC_ADDf:
+        case asBC_SUBf:
+        case asBC_MULf: {
+            const short dst = ReadBcSWordArg0(ip);
+            const short s1 = ReadBcSWordArg1(ip);
+            const short s2 = ReadBcSWordArg2(ip);
+            asmjit::x86::Gp dg;
+            asmjit::x86::Vec x1, x2;
+            if (!readLocal32(s1, true, dg, x1) || !readLocal32(s2, true, dg, x2)) {
+                return false;
+            }
+            asmjit::x86::Vec out = cc.new_xmm_ss("thin_fb");
+            cc.movss(out, x1);
+            if (op == asBC_ADDf) {
+                cc.addss(out, x2);
+            } else if (op == asBC_SUBf) {
+                cc.subss(out, x2);
+            } else {
+                cc.mulss(out, x2);
+            }
+            storeLocalF(dst, out);
+            break;
+        }
+        case asBC_ADDIi:
+        case asBC_SUBIi:
+        case asBC_MULIi: {
+            const short dst = ReadBcSWordArg0(ip);
+            const short src = ReadBcSWordArg1(ip);
+            const int immI = ReadBcIntArg(ip, 2);
+            asmjit::x86::Gp sg;
+            asmjit::x86::Vec dx;
+            if (!readLocal32(src, false, sg, dx)) {
+                return false;
+            }
+            asmjit::x86::Gp out = cc.new_gp32("thin_iop");
+            cc.mov(out, sg);
+            if (op == asBC_ADDIi) {
+                cc.add(out, asmjit::imm(immI));
+            } else if (op == asBC_SUBIi) {
+                cc.sub(out, asmjit::imm(immI));
+            } else {
+                cc.imul(out, asmjit::imm(immI));
+            }
+            storeLocalI(dst, out);
+            break;
+        }
+        case asBC_BAND: {
+            const short dst = ReadBcSWordArg0(ip);
+            const short s1 = ReadBcSWordArg1(ip);
+            const short s2 = ReadBcSWordArg2(ip);
+            asmjit::x86::Gp g1, g2;
+            asmjit::x86::Vec dx;
+            if (!readLocal32(s1, false, g1, dx) || !readLocal32(s2, false, g2, dx)) {
+                return false;
+            }
+            asmjit::x86::Gp out = cc.new_gp32("thin_and");
+            cc.mov(out, g1);
+            cc.and_(out, g2);
+            storeLocalI(dst, out);
+            break;
+        }
+        case asBC_IncVi:
+        case asBC_DecVi: {
+            const short slot = ReadBcSWordArg0(ip);
+            asmjit::x86::Gp g;
+            asmjit::x86::Vec dx;
+            if (!readLocal32(slot, false, g, dx)) {
+                return false;
+            }
+            asmjit::x86::Gp out = cc.new_gp32("thin_id");
+            cc.mov(out, g);
+            if (op == asBC_IncVi) {
+                cc.add(out, asmjit::imm(1));
+            } else {
+                cc.sub(out, asmjit::imm(1));
+            }
+            storeLocalI(slot, out);
+            break;
+        }
+        case asBC_iTOf: {
+            const short slot = ReadBcSWordArg0(ip);
+            asmjit::x86::Gp sg;
+            asmjit::x86::Vec dx;
+            if (!readLocal32(slot, false, sg, dx)) {
+                return false;
+            }
+            asmjit::x86::Vec out = cc.new_xmm_ss("thin_i2f");
+            cc.cvtsi2ss(out, sg);
+            storeLocalF(slot, out);
+            break;
+        }
+        case asBC_CALLSYS: {
+            if (!config.thinAllowCalls || engine == nullptr) {
+                return false;
+            }
+            const int fid = ReadBcIntArg(ip, 1);
+            if (fid < 0 || static_cast<asUINT>(fid) >= engine->scriptFunctions.GetLength()) {
+                return false;
+            }
+            asCScriptFunction* cf = engine->scriptFunctions[fid];
+            asmjit::CallConvId ccId = asmjit::CallConvId::kCDecl;
+            bool hasRet = false;
+            bool retFloat = false;
+            std::vector<bool> argFloat;
+            if (!thin_detail::IsThinScalarSysCall(cf, config, ccId, hasRet, retFloat, argFloat)) {
+                return false;
+            }
+            if (stack.size() < argFloat.size()) {
+                return false;
+            }
+            for (std::size_t a = 0; a < argFloat.size(); ++a) {
+                const auto kind = stack[stack.size() - 1 - a].kind;
+                if (kind != thin_detail::ThinValKind::I32 && kind != thin_detail::ThinValKind::F32) {
+                    return false;
+                }
+            }
+            asPWORD fnAddr = 0;
+            std::memcpy(&fnAddr, &cf->sysFuncIntf->func, sizeof(fnAddr));
+            if (fnAddr == 0) {
+                return false;
+            }
+            asmjit::FuncSignature sig(ccId);
+            if (!hasRet) {
+                sig.set_ret(asmjit::TypeId::kVoid);
+            } else {
+                sig.set_ret(retFloat ? asmjit::TypeId::kFloat32 : asmjit::TypeId::kInt32);
+            }
+            for (bool isF : argFloat) {
+                sig.add_arg(isF ? asmjit::TypeId::kFloat32 : asmjit::TypeId::kInt32);
+            }
+            asmjit::InvokeNode* call = nullptr;
+            cc.invoke(asmjit::Out(call), asmjit::imm(fnAddr), sig);
+            for (std::size_t a = 0; a < argFloat.size(); ++a) {
+                const thin_detail::ThinItem item = stack.back();
+                stack.pop_back();
+                if (argFloat[a]) {
+                    asmjit::x86::Vec av = cc.new_xmm_ss("thin_af");
+                    if (item.isConst) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, &item.constBits, sizeof(fv));
+                        cc.movss(av, cc.new_float_const(asmjit::ConstPoolScope::kLocal, fv));
+                    } else if (item.kind == thin_detail::ThinValKind::F32) {
+                        av = item.xm;
+                    } else {
+                        cc.movd(av, item.gp);
+                    }
+                    call->set_arg(static_cast<std::uint32_t>(a), av);
+                } else {
+                    asmjit::x86::Gp ag = cc.new_gp32("thin_ai");
+                    if (item.isConst) {
+                        cc.mov(ag, asmjit::imm(item.constBits));
+                    } else if (item.kind == thin_detail::ThinValKind::I32) {
+                        ag = item.gp;
+                    } else {
+                        cc.movd(ag, item.xm);
+                    }
+                    call->set_arg(static_cast<std::uint32_t>(a), ag);
+                }
+            }
+            if (hasRet) {
+                vReg = thin_detail::ThinItem{};
+                if (retFloat) {
+                    vReg.kind = thin_detail::ThinValKind::F32;
+                    vReg.xm = cc.new_xmm_ss("thin_rf");
+                    call->set_ret(0, vReg.xm);
+                } else {
+                    vReg.kind = thin_detail::ThinValKind::I32;
+                    vReg.gp = cc.new_gp32("thin_ri");
+                    call->set_ret(0, vReg.gp);
+                }
+                vRegValid = true;
+            }
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
 } // namespace hl::scripting::jit

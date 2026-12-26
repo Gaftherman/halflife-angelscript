@@ -343,6 +343,11 @@ struct Stage17Env {
             "void RayTraceTargets(const Vector &in, const Vector &in, TraceOut &out)",
             "void MutateAliasedPair(const AliasedPair &in, int, AliasedPair &out)",
         };
+        desc.nativeEffectDecls = {
+            {"void ClientAccumAdd(float)", jit::NativeEffectFlags::kThinCallSafe},
+            {"float ClientGetDt()", jit::NativeEffectFlags::kThinCallSafe | jit::NativeEffectFlags::kNoMemoryWrites},
+            {"int ClientGetFrame()", jit::NativeEffectFlags::kThinCallSafe | jit::NativeEffectFlags::kNoMemoryWrites},
+        };
         auto& ev = desc.entVars;
         ev.typeName = "entvars_t";
         ev.rawPtrOffset = offsetof(MockEvWrap, rawPtr);
@@ -1037,13 +1042,12 @@ void RunStressA(const BenchOptions& opt) {
         Require(env.pool.ExecuteFunction(*initFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, kEntities); })
                         .status == ExecutionStatus::Ok,
                 "StressA init failed");
-        Require(env.pool
-                    .ExecuteFunction(*runFn, 1, false,
-                                     [](asIScriptContext& c) {
-                                         c.SetArgDWord(0, 2);
-                                         c.SetArgFloat(1, kDt);
-                                     })
-                    .status == ExecutionStatus::Ok,
+        Require(env.pool.ExecuteFunction(*runFn, 1, false,
+                                         [](asIScriptContext& c) {
+                                             c.SetArgDWord(0, 2);
+                                             c.SetArgFloat(1, kDt);
+                                         })
+                        .status == ExecutionStatus::Ok,
                 "StressA warmup failed");
     };
     asIScriptFunction *i0 = nullptr, *r0 = nullptr, *gh0 = nullptr, *gx0 = nullptr;
@@ -1132,22 +1136,28 @@ void RunStressA(const BenchOptions& opt) {
     // Per-object state verification across all 1000 entities.
     for (int i = 0; i < kEntities; i += 17) {
         float h0 = 0, h1 = 0, h2 = 0, x0 = 0, x1 = 0, x2 = 0;
-        env0.pool.ExecuteFunction(*gh0, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
-                                  [&](asIScriptContext& c) { h0 = c.GetReturnFloat(); });
-        env1.pool.ExecuteFunction(*gh1, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
-                                  [&](asIScriptContext& c) { h1 = c.GetReturnFloat(); });
-        env2.pool.ExecuteFunction(*gh2, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
-                                  [&](asIScriptContext& c) { h2 = c.GetReturnFloat(); });
-        env0.pool.ExecuteFunction(*gx0, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
-                                  [&](asIScriptContext& c) { x0 = c.GetReturnFloat(); });
-        env1.pool.ExecuteFunction(*gx1, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
-                                  [&](asIScriptContext& c) { x1 = c.GetReturnFloat(); });
-        env2.pool.ExecuteFunction(*gx2, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
-                                  [&](asIScriptContext& c) { x2 = c.GetReturnFloat(); });
+        env0.pool.ExecuteFunction(
+            *gh0, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
+            [&](asIScriptContext& c) { h0 = c.GetReturnFloat(); });
+        env1.pool.ExecuteFunction(
+            *gh1, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
+            [&](asIScriptContext& c) { h1 = c.GetReturnFloat(); });
+        env2.pool.ExecuteFunction(
+            *gh2, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
+            [&](asIScriptContext& c) { h2 = c.GetReturnFloat(); });
+        env0.pool.ExecuteFunction(
+            *gx0, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
+            [&](asIScriptContext& c) { x0 = c.GetReturnFloat(); });
+        env1.pool.ExecuteFunction(
+            *gx1, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
+            [&](asIScriptContext& c) { x1 = c.GetReturnFloat(); });
+        env2.pool.ExecuteFunction(
+            *gx2, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, i); },
+            [&](asIScriptContext& c) { x2 = c.GetReturnFloat(); });
         const float ch = cppEnts[static_cast<std::size_t>(i)]->health;
         const float cx = cppEnts[static_cast<std::size_t>(i)]->origin.x;
-        Require(ApproxEq(ch, h0, 1e-4) && ApproxEq(h0, h1, 1e-4) && ApproxEq(h0, h2, 1e-4) &&
-                    ApproxEq(cx, x0, 1e-4) && ApproxEq(x0, x1, 1e-4) && ApproxEq(x0, x2, 1e-4),
+        Require(ApproxEq(ch, h0, 1e-4) && ApproxEq(h0, h1, 1e-4) && ApproxEq(h0, h2, 1e-4) && ApproxEq(cx, x0, 1e-4) &&
+                    ApproxEq(x0, x1, 1e-4) && ApproxEq(x0, x2, 1e-4),
                 "StressA per-object mismatch at i=" + std::to_string(i));
     }
     for (CppEntBase* e : cppEnts) {
@@ -1166,9 +1176,9 @@ void RunStressA(const BenchOptions& opt) {
     RecordJsonCase("stressA_het_ent", "m2", sM2, stM2);
     std::cout << "[stage17][stressA_het_ent] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
-              << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median
-              << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal
-              << ") m2/eq=" << (stM2.median / stEq.median) << "x sum=" << sums[4] << "\n";
+              << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
+              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
+              << "x sum=" << sums[4] << "\n";
 }
 
 void RunStressB(const BenchOptions& opt) {
@@ -1264,8 +1274,8 @@ void RunStressB(const BenchOptions& opt) {
     RecordJsonCase("stressB_ray_aabb", "m1", sM1, stM1);
     RecordJsonCase("stressB_ray_aabb", "m2", sM2, stM2);
     std::cout << "[stage17][stressB_ray_aabb] cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr
-              << ") vm=" << stM0.median << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr
-              << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal
+              << ") vm=" << stM0.median << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median
+              << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal
               << ") m2/eq=" << (stM2.median / stEq.median) << "x sum=" << sums[3] << "\n";
 }
 
@@ -1358,11 +1368,13 @@ void RunStressC(const BenchOptions& opt) {
     RecordJsonCase("stressC_client_frame", "m0", sM0, stM0);
     RecordJsonCase("stressC_client_frame", "m1", sM1, stM1);
     RecordJsonCase("stressC_client_frame", "m2", sM2, stM2);
+    const auto m2Stats = env2.jit.GetStats();
     std::cout << "[stage17][stressC_client_frame] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
-              << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median
-              << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal
-              << ") m2/eq=" << (stM2.median / stEq.median) << "x sum=" << sums[4] << "\n";
+              << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
+              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
+              << "x thin=" << m2Stats.thinEntries << " miss=" << m2Stats.thinMisses << " comp_us=" << m2Stats.compileUs
+              << " sum=" << sums[4] << "\n";
 }
 
 void RunStressD(const BenchOptions& opt) {
@@ -1410,16 +1422,18 @@ void RunStressD(const BenchOptions& opt) {
         }
         void ResetAll() {
             for (int i = 0; i < kEnts; ++i) {
-                env.pool.ExecuteFunction(*resetFn, 1, false,
-                                         [&](asIScriptContext& c) { c.SetArgObject(0, objs[static_cast<std::size_t>(i)]); });
+                env.pool.ExecuteFunction(*resetFn, 1, false, [&](asIScriptContext& c) {
+                    c.SetArgObject(0, objs[static_cast<std::size_t>(i)]);
+                });
             }
         }
         void VerifyAll(float expectedPerObj, const char* label) {
             for (int i = 0; i < kEnts; ++i) {
                 float v = 0.0f;
-                env.pool.ExecuteFunction(*getFn, 1, false,
-                                         [&](asIScriptContext& c) { c.SetArgObject(0, objs[static_cast<std::size_t>(i)]); },
-                                         [&](asIScriptContext& c) { v = c.GetReturnFloat(); });
+                env.pool.ExecuteFunction(
+                    *getFn, 1, false,
+                    [&](asIScriptContext& c) { c.SetArgObject(0, objs[static_cast<std::size_t>(i)]); },
+                    [&](asIScriptContext& c) { v = c.GetReturnFloat(); });
                 Require(ApproxEq(v, expectedPerObj, 1e-4),
                         std::string("StressD per-object mismatch in ") + label + " i=" + std::to_string(i));
             }
@@ -1478,9 +1492,9 @@ void RunStressD(const BenchOptions& opt) {
                 sd.ResetAll();
                 const auto t0 = std::chrono::steady_clock::now();
                 for (int i = 0; i < kCalls; ++i) {
-                    ok = ok && (sd.env.pool.ExecuteVoidNoArgFast(
-                                    *sd.thinkFn, sd.objs[static_cast<std::size_t>(i % kEnts)], 1) ==
-                                ExecutionStatus::Ok);
+                    ok = ok &&
+                         (sd.env.pool.ExecuteVoidNoArgFast(*sd.thinkFn, sd.objs[static_cast<std::size_t>(i % kEnts)],
+                                                           1) == ExecutionStatus::Ok);
                 }
                 const auto t1 = std::chrono::steady_clock::now();
                 Require(ok, "StressD Think failed");
@@ -1524,16 +1538,17 @@ void RunStressD(const BenchOptions& opt) {
     RecordJsonCase("stressD_think_500", "m0", sM0, stM0);
     RecordJsonCase("stressD_think_500", "m1", sM1, stM1);
     RecordJsonCase("stressD_think_500", "m2", sM2, stM2);
+    const auto d2Stats = d2.env.jit.GetStats();
     std::cout << "[stage17][stressD_think_500] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
-              << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median
-              << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal
-              << ") m2/eq=" << (stM2.median / stEq.median) << "x";
+              << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
+              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
+              << "x thin=" << d2Stats.thinEntries << " miss=" << d2Stats.thinMisses << " comp_us=" << d2Stats.compileUs;
     if (opt.aaCheck) {
         const BenchStats stM2b = SummarizeSamples(sM2b);
         RecordJsonCase("stressD_think_500", "m2_aa", sM2b, stM2b);
-        std::cout << " aa_m2b=" << stM2b.median << "ns(iqr=" << stM2b.iqr
-                  << ",delta=" << (stM2b.median - stM2.median) << "ns)";
+        std::cout << " aa_m2b=" << stM2b.median << "ns(iqr=" << stM2b.iqr << ",delta=" << (stM2b.median - stM2.median)
+                  << "ns)";
     }
     std::cout << " sum=" << (expectedPerObj * kEnts) << "\n";
 }

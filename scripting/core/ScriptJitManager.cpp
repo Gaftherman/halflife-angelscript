@@ -225,7 +225,7 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hoistLoopGuards = true;
         opts.inlineEntVarsRefcount = true;
         opts.inlineSmallCallees = true;
-        opts.enableThinEntry = false;
+        opts.enableThinEntry = true;
         opts.enablePolyInline = false;
         opts.enableZeroBookkeepingNative = false;
         opts.enableArrayLicm = false;
@@ -331,6 +331,7 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.entVarsUnchecked = options.entVarsUnchecked;
     cfg.inlineSmallCallees = options.inlineSmallCallees && fastPathsAllowed;
     cfg.enableThinEntry = options.enableThinEntry && fastPathsAllowed;
+    cfg.thinAllowCalls = cfg.enableThinEntry && options.ignoreSuspend;
     cfg.enablePolyInline = options.enablePolyInline && fastPathsAllowed;
     cfg.enableZeroBookkeepingNative = options.enableZeroBookkeepingNative && fastPathsAllowed;
     cfg.enableArrayLicm = options.enableArrayLicm && fastPathsAllowed;
@@ -356,6 +357,13 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
             asPWORD fp = 0;
             if (jit::ResolveSystemFunctionAddress(fn, fp)) {
                 cfg.pureNoEntityDestroyFuncs.push_back(fp);
+            }
+        }
+        cfg.nativeEffectFlags = descriptors->nativeEffectFlags;
+        for (const auto& entry : descriptors->nativeEffectDecls) {
+            asIScriptFunction* fn = engine.GetGlobalFunctionByDecl(entry.first.c_str());
+            if (fn != nullptr) {
+                cfg.nativeEffectFlags[fn->GetId()] |= entry.second;
             }
         }
         if (descriptors->entVars.IsValid()) {

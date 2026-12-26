@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <angelscript.h>
@@ -19,6 +21,8 @@ struct JitIntrinsicDescriptors {
     std::vector<jit::PodCtorEntry> podCtors;
     std::vector<asPWORD> pureNoEntityDestroyFuncs;
     std::vector<std::string> pureNoEntityDestroyDecls;
+    std::unordered_map<int, std::uint32_t> nativeEffectFlags;
+    std::vector<std::pair<std::string, std::uint32_t>> nativeEffectDecls;
     jit::EntVarsIntrinsicConfig entVars;
     bool directNativeNoThrow = false;
 };

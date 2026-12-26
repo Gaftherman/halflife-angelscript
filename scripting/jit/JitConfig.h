@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <angelscript.h>
@@ -89,6 +90,17 @@ struct EntVarsIntrinsicConfig {
     }
 };
 
+namespace NativeEffectFlags {
+inline constexpr std::uint32_t kNone = 0u;
+inline constexpr std::uint32_t kNoThrow = 1u << 0;
+inline constexpr std::uint32_t kNoContextObserve = 1u << 1;
+inline constexpr std::uint32_t kNoReentry = 1u << 2;
+inline constexpr std::uint32_t kNoMemoryWrites = 1u << 3;
+inline constexpr std::uint32_t kNoLifetimeChanges = 1u << 4;
+inline constexpr std::uint32_t kNoEntityDestroy = 1u << 5;
+inline constexpr std::uint32_t kThinCallSafe = kNoThrow | kNoContextObserve | kNoReentry | kNoLifetimeChanges;
+} // namespace NativeEffectFlags
+
 struct JitConfig {
     bool eager = false;
     bool eagerTier2 = false;
@@ -112,6 +124,7 @@ struct JitConfig {
     bool entVarsUnchecked = false;
     bool inlineSmallCallees = true;
     bool enableThinEntry = false;
+    bool thinAllowCalls = false;
     bool enablePolyInline = false;
     bool enableZeroBookkeepingNative = false;
     bool enableArrayLicm = false;
@@ -125,6 +138,7 @@ struct JitConfig {
     std::vector<MathIntrinsicEntry> mathIntrinsics;
     std::vector<PodCtorEntry> podCtors;
     std::vector<asPWORD> pureNoEntityDestroyFuncs;
+    std::unordered_map<int, std::uint32_t> nativeEffectFlags;
     EntVarsIntrinsicConfig entVars;
 };
 

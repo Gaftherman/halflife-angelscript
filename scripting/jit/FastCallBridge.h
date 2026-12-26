@@ -69,12 +69,18 @@ struct FastJitReturn {
     }
 };
 
+using FastThinVoidFn = void (*)(void* obj);
+
 struct PreparedFastCall {
+    asIScriptEngine* engine = nullptr;
+    void* compilerOwner = nullptr;
+    std::uint64_t codeEpoch = 0;
     asIScriptFunction* func = nullptr;
     asIScriptFunction* resolvedFunc = nullptr;
     int resolvedFuncId = -1;
     void* expectedObjType = nullptr;
     asJITFunction jitFn = nullptr;
+    FastThinVoidFn thinVoidFn = nullptr;
     asDWORD* byteCode = nullptr;
     std::uint32_t variableSpace = 0;
     asUINT totalNeeded = 0;
@@ -101,6 +107,8 @@ bool ResolveSystemFunctionAddress(asIScriptFunction* rawFn, asPWORD& outAddr) no
 // Returns: 0 = Ok, 1 = Exception, 2 = Timeout/Aborted, -1 = Not eligible (use normal VM path).
 int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall& prepared, asIScriptObject* obj,
                                const FastJitArg* args, FastJitReturn* outRet, bool allowSuspendPoll) noexcept;
+
+bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepared, asIScriptObject* obj) noexcept;
 
 int ExecuteFastJitCall(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asIScriptObject* obj, const FastJitArg* args,
                        std::size_t argCount, FastJitReturn* outRet, bool allowSuspendPoll) noexcept;

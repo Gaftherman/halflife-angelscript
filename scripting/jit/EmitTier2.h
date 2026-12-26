@@ -16,8 +16,13 @@ struct Tier2CompileHooks {
     JitInlineCacheSlot* (*allocPicSlot)(void* userData, asIScriptFunction* caller) = nullptr;
 };
 
+using FastThinVoidFn = void (*)(void* obj);
+
 bool EmitTier2Function(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
                        const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
                        JitCompilerStats& stats, const Tier2CompileHooks* hooks = nullptr);
+
+bool EmitThinVoidFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc, asUINT bcLen,
+                          const JitConfig& config, JitCompilerStats& stats);
 
 } // namespace hl::scripting::jit

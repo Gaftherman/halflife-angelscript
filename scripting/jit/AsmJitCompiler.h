@@ -27,6 +27,8 @@ struct Tier1OsrSlot {
     asJITFunction tier2Fn = nullptr;
 };
 
+using FastThinVoidFn = void (*)(void* obj);
+
 class AsmJitCompiler final : public asIJITCompilerV2 {
 public:
     AsmJitCompiler(const JitConfig& config, asIScriptEngine& engine);
@@ -45,6 +47,17 @@ public:
     std::string GetCpuSummary() const;
     bool IsSupported() const noexcept;
     const JitConfig& GetConfig() const noexcept;
+    std::uint64_t GetCodeEpoch() const noexcept {
+        return m_codeEpoch.load(std::memory_order_acquire);
+    }
+    FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
+    void RecordThinEntry() noexcept {
+        // Single-threaded engine execution invariant avoids locked RMW on hot thin calls.
+        m_thinEntries.store(m_thinEntries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+    void RecordThinMiss() noexcept {
+        m_thinMisses.store(m_thinMisses.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
 
     static void LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg);
 
@@ -54,6 +67,8 @@ private:
         asJITFunction code = nullptr;
         std::size_t codeSize = 0;
         bool isTier2 = false;
+        FastThinVoidFn thinVoidFn = nullptr;
+        std::size_t thinCodeSize = 0;
     };
 
     struct LazySlot {
@@ -66,6 +81,7 @@ private:
 
     asJITFunction CompileTier1Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize, Tier1OsrSlot* osrSlot);
     asJITFunction CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize);
+    FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
     static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
     static JitInlineCacheSlot* AllocPicSlotThunk(void* userData, asIScriptFunction* caller);
@@ -77,10 +93,14 @@ private:
     CpuCapabilities m_caps;
     asmjit::JitRuntime m_runtime;
     JitCompilerStats m_stats;
+    std::atomic<std::uint64_t> m_codeEpoch{1};
+    std::atomic<std::uint64_t> m_thinEntries{0};
+    std::atomic<std::uint64_t> m_thinMisses{0};
 
     mutable std::mutex m_mutex;
     std::unordered_map<asJITFunction, CompiledEntry> m_entries;
     std::unordered_map<asIScriptFunction*, asJITFunction> m_tier1ByFunc;
+    std::unordered_map<asIScriptFunction*, FastThinVoidFn> m_thinVoidByFunc;
     std::unordered_map<asIScriptFunction*, std::vector<asJITFunction>> m_retiredByFunc;
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;

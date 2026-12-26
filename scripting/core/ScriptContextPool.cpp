@@ -544,6 +544,11 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
         return ExecutionStatus::DepthExceeded;
     }
     if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
+        if (prepared.thinVoidFn != nullptr && m_activeBudget == nullptr) {
+            if (jit::ExecuteThinVoidCall(m_engine, prepared, obj)) {
+                return ExecutionStatus::Ok;
+            }
+        }
         if (m_fastCtx == nullptr) {
             m_fastCtx = m_engine->CreateContext();
             if (m_fastCtx != nullptr) {
