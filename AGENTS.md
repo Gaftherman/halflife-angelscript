@@ -1,6 +1,6 @@
 # Repository Instructions
 
-Stages 0 through 13 are finished, verified, and published on `exp/angelscript-hl1` at `2ae24c82bca76d954e193a180735c3e8909cb336` (with the legacy offline AOT snapshot frozen on `archive/hl1-aot-legacy` at the same commit). Stage 14 (clean-room unified `asmjit/asmjit` in-process JIT for Win32 x86, Linux x86 `-m32`, and Linux x64 sanitizers, with complete offline AOT and `external/angelscript-jit` removal) passed Design Review Pass 2 (`NO BLOCKERS`) and Independent Pass 1 Verification (`PASS`) at `1d6174d903aec38a3dd087e4640c16120f306862` and is publishing to `exp/angelscript-hl1`.
+For Stage 18, read the [agent plan](docs/STAGE18-AGENT-PLAN.md) for the published baseline, parallel JIT profiles, SDK rollback and verification gates. Keep optimization decisions independent of benchmark names, fixture identities and expected answers. Preserve the frozen AOT archive.
 
 The active stage and its exit criteria are defined in [docs/PLAN.md](docs/PLAN.md). Consult [docs/BUILD.md](docs/BUILD.md), [docs/TESTING.md](docs/TESTING.md), [docs/HANDOFF.md](docs/HANDOFF.md), and [docs/JIT_BACKEND_EVAL.md](docs/JIT_BACKEND_EVAL.md) before modifying build profiles, tests, or branches.
 

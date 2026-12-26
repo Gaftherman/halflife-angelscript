@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 16 are finished, verified, and published on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a45e28639ce114` (with `archive/hl1-aot-legacy` frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`). Stage 17 is in progress on `codex/hl1-stage17-jit-deep-opt-stress`.
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 17 are published on `exp/angelscript-hl1` at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`. The AOT archive remains frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`. The [Stage 18 agent plan](STAGE18-AGENT-PLAN.md) describes the proposed implementation and verification sequence.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -209,7 +209,7 @@ Published and verified on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a4
 3. Generalize `FastCallBridge` (`ExecuteFastJitCall`) to 0..4 typed args and `Void`/`I32`/`F32`/`Bool` returns with a zero-arg/void fast branch.
 4. Add `stage4-win64-jit` preset in `CMakePresets.json` (4th platform, `23/23` CTest PASS) and `tests/scripting/Stage16EntityJitTests.cpp` (`stage16_entity_jit_tests`).
 
-## Stage 17. Deep Tier 2 Optimization and Anti-Cheat Stress Suite (In Progress)
+## Stage 17. Deep Tier 2 Optimization and Anti-Cheat Stress Suite (Published)
 
 1. Speculative `CALLINTF` devirtualization and inlining for both `asFUNC_VIRTUAL` and `asFUNC_SCRIPT` virtual targets (`vfTableIdx >= 0`) with POD locals, `depth == 0` `entvars_t@` handle params, inline refcount `asBC_FREE`, mini `simStack` receiver tracking, deferred `asBC_ChkNullV`, and x64-safe `gExpected` compare.
 2. Lower `asBC_REFCPY`, `asBC_RefCpyV` (with `*d != s` self-assignment guard), and inline `entvars_t@` `asBC_FREE` directly in Tier 2, and widen `JitInlineCacheSlot` PICs from 2-way to 4-way (`kPicWays = 4`).
@@ -218,7 +218,11 @@ Published and verified on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a4
 5. Add `tests/scripting/Stage17StressBench.cpp` (`stage17_stress_bench`) covering 4 unit tests and Stress A-D benchmarks with `HL_S17_NOINLINE` C++ baselines and checksum parity.
 6. Complete Design Review, independent 6-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
 
-## Stage 18 and Stage 19 Roadmap (Planned)
+## Stage 18. MaxPerf and AdaptiveAuto (Planned)
 
-- **Stage 18:** Full category port of all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind general macro `HL_SCRIPTED_WEAPONS` (replacing the `CRpg` cast in `dlls/client.cpp:1802-1803` with a virtual method), zero C++ weapon symbols, and A/B HLDS 1:1 parity.
-- **Stage 19:** Full category port of all HL1 items and chargers behind general macro `HL_SCRIPTED_ITEMS`.
+Develop M2 and M3 in parallel. Measure against Stage 17 and comparable C++ references. Evaluate the reversible SDK patch, differential fuzzing, held-out workloads and mutation testing under the [Stage 18 acceptance criteria](STAGE18-AGENT-PLAN.md).
+
+## Stage 19 and Stage 20 Roadmap (Planned)
+
+- **Stage 19:** Full category port of all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind general macro `HL_SCRIPTED_WEAPONS` (replacing the `CRpg` cast in `dlls/client.cpp:1802-1803` with a virtual method), zero C++ weapon symbols, and A/B HLDS 1:1 parity.
+- **Stage 20:** Full category port of all HL1 items and chargers behind general macro `HL_SCRIPTED_ITEMS`.

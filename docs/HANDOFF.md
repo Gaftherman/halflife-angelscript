@@ -32,6 +32,8 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 15 published SHA | `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461` (5/5 workflows green: `51852429146`, `51852429129`, `51852429208`, `51852429203`, `51852429159`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage15-evidence/publish/RELEASE.md`) |
 | Stage 16 published SHA | `92c6d2f9f25e353cd763e43fb3a45e28639ce114` (5/5 workflows green: `51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`) |
 | Stage 17 working branch | `codex/hl1-stage17-jit-deep-opt-stress` (from `92c6d2f9f25e353cd763e43fb3a45e28639ce114`) |
+| Stage 17 published SHA | `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c` (5/5 workflows green, `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage17-evidence/publish/RELEASE.md`) |
+| Stage 18 proposed branch | `codex/hl1-stage18-jit-m2-m3-patch` from Stage 17. See the [implementation and verification brief](STAGE18-AGENT-PLAN.md). |
 | AOT archive branch (frozen) | `archive/hl1-aot-legacy` (`2ae24c82bca76d954e193a180735c3e8909cb336`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
