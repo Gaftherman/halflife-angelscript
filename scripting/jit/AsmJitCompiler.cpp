@@ -432,6 +432,11 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
                 std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
                 failRef.store(1, std::memory_order_release);
             }
+            if (auto aIt = m_adaptiveState.find(caller); aIt != m_adaptiveState.end()) {
+                aIt->second.promoted = false;
+                aIt->second.guardMissCount = 0u;
+                ++aIt->second.codeGeneration;
+            }
         }
     }
     if (invalidatedAny) {
@@ -478,6 +483,11 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
                     hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
                     std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
                     failRef.store(1, std::memory_order_release);
+                }
+                if (auto aIt = m_adaptiveState.find(caller); aIt != m_adaptiveState.end()) {
+                    aIt->second.promoted = false;
+                    aIt->second.guardMissCount = 0u;
+                    ++aIt->second.codeGeneration;
                 }
             }
         }
@@ -529,7 +539,8 @@ FastThinVoidFn AsmJitCompiler::CompileThinVoidLocked(asIScriptFunction* scriptFu
 }
 
 asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
-                                                 const JitConfig* overrideCfg, std::uint32_t codeGeneration) {
+                                                 const JitConfig* overrideCfg, std::uint32_t codeGeneration,
+                                                 std::vector<JitInlineCacheSlot*>* outPicSlots) {
     const JitConfig& effectiveCfg = (overrideCfg != nullptr) ? *overrideCfg : m_config;
     const auto tStart = std::chrono::steady_clock::now();
     outCodeSize = 0;
@@ -640,6 +651,14 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
         WriteBcPtrArg(bc + entry.wordOffset, entry.jitArg, 1);
     }
 
+    if (outPicSlots != nullptr) {
+        outPicSlots->clear();
+        auto picIt = m_picSlotsByFunc.find(scriptFunc);
+        if (picIt != m_picSlotsByFunc.end() && picIt->second.size() > prevPicCount) {
+            outPicSlots->assign(picIt->second.begin() + static_cast<std::ptrdiff_t>(prevPicCount), picIt->second.end());
+        }
+    }
+
     outCodeSize = code.code_size();
     const auto tEnd = std::chrono::steady_clock::now();
     m_stats.compileUs +=
@@ -695,7 +714,8 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 promoGen = st.codeGeneration + 1u;
             }
             std::size_t codeSize = 0;
-            tier2 = CompileTier2Locked(slot->func, codeSize, cfgPtr, promoGen);
+            std::vector<JitInlineCacheSlot*> ownedPicSlots;
+            tier2 = CompileTier2Locked(slot->func, codeSize, cfgPtr, promoGen, &ownedPicSlots);
             if (tier2 != nullptr) {
                 asJITFunction oldFn = impl->scriptData != nullptr ? impl->scriptData->jitFunction : nullptr;
                 asJITFunction retainedTier1 = nullptr;
@@ -716,7 +736,8 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                     m_stats.totalCodeBytes += thinCodeSize;
                     m_stats.activeCodeBytes += thinCodeSize;
                 }
-                m_entries[tier2] = CompiledEntry{slot->func, tier2, codeSize, true, thinFn, thinCodeSize};
+                m_entries[tier2] =
+                    CompiledEntry{slot->func, tier2, codeSize, true, thinFn, thinCodeSize, std::move(ownedPicSlots)};
                 ++m_stats.compiledFunctions;
                 ++m_stats.tier2Functions;
                 ++m_stats.osrUpgrades;
@@ -852,7 +873,8 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
     if (m_config.eagerTier2) {
         std::lock_guard<std::mutex> lock(m_mutex);
         std::size_t codeSize = 0;
-        asJITFunction compiled = CompileTier2Locked(scriptFunc, codeSize);
+        std::vector<JitInlineCacheSlot*> ownedPicSlots;
+        asJITFunction compiled = CompileTier2Locked(scriptFunc, codeSize, nullptr, 0, &ownedPicSlots);
         if (compiled != nullptr) {
             std::size_t thinCodeSize = 0;
             FastThinVoidFn thinFn = CompileThinVoidLocked(scriptFunc, thinCodeSize);
@@ -866,7 +888,8 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
             impl->scriptData->jitThinFunction = reinterpret_cast<void*>(thinFn);
             impl->scriptData->jitMetaFlags = (thinFn != nullptr) ? 1u : 0u;
 #endif
-            m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, true, thinFn, thinCodeSize};
+            m_entries[compiled] =
+                CompiledEntry{scriptFunc, compiled, codeSize, true, thinFn, thinCodeSize, std::move(ownedPicSlots)};
             ++m_stats.compiledFunctions;
             ++m_stats.tier2Functions;
             m_stats.totalCodeBytes += codeSize;
@@ -977,6 +1000,24 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
         }
         m_runtime.release(it->second.code);
         ++m_stats.releasedFunctions;
+    }
+    if (!it->second.ownedPicSlots.empty() && it->second.func != nullptr) {
+        auto picIt = m_picSlotsByFunc.find(it->second.func);
+        if (picIt != m_picSlotsByFunc.end()) {
+            auto& vec = picIt->second;
+            for (JitInlineCacheSlot* slot : it->second.ownedPicSlots) {
+                for (std::size_t idx = 0; idx < vec.size(); ++idx) {
+                    if (vec[idx] == slot) {
+                        vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(idx));
+                        delete slot;
+                        break;
+                    }
+                }
+            }
+            if (vec.empty()) {
+                m_picSlotsByFunc.erase(picIt);
+            }
+        }
     }
     m_entries.erase(it);
 }

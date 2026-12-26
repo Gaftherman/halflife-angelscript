@@ -297,7 +297,7 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
 - **Submodules (immutable):** `external/angelscript` `4857f0b48a3122967478417c1270ecef1f4fe590`, `external/asbind20` `345570625e978efc0fe1a6f1536f9450490708a4`, `external/asmjit` `c5e044a02494a0f01c2399940b7cd50e59880d67`.
 - **Evidence root:** `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-8-evidence/`.
 - **Verified pre-freeze results:** 196/196 CTest `OFF` & `ON` across Win32 (`23/23` each), Win64 (`26/26` each), Linux x86-32 (`23/23` each), Linux x64 strict ASan/LSan/UBSan (`26/26` each, `0` findings); Stage 17 `M0` cross-build trace comparison (`64/64, diffs=0`); Win32 `OFF` == Win64 `ON` trace determinism (`802EB742...`); 63-run Linux HLDS exit `139` isolation matrix (proving `-nomaster`/`+sv_lan 1` offline `steamengine.cpp (3319)` trigger across all four binaries and clean `rc=0` / `remaining_refs=0` with either flag).
-- **Pending on frozen SHA:** Multi-ABI mutation matrix (`M01..M20`), Neon High read-only review, independent Helium High 6-track verifier (2,000 fresh holdouts per Release arch, 11-round paired benches vs `f63bac3`, live HLDS/client parity), and owner confirmation before any push or fast-forward.
+- **Pending on frozen SHA:** Multi-ABI mutation matrix (`M01..M20`, `M21`), Neon High Pass 2 read-only review, independent Helium High 6-track verifier (2,000 fresh holdouts per Release arch, 11-round paired benches vs `f63bac3`, live HLDS/client parity), and owner confirmation before any push or fast-forward.
 
 ## Candidate Record Template
 

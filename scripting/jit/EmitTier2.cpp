@@ -1514,12 +1514,16 @@ struct Tier2Context {
                        inst.opcode == asBC_SetV4 || inst.opcode == asBC_IncVi || inst.opcode == asBC_DecVi ||
                        inst.opcode == asBC_NEGi || inst.opcode == asBC_NEGf || inst.opcode == asBC_BNOT ||
                        inst.opcode == asBC_RDR4 || inst.opcode == asBC_WRTV4 || inst.opcode == asBC_ChkNullV ||
-                       inst.opcode == asBC_LoadRObjR || inst.opcode == asBC_FREE) {
+                       inst.opcode == asBC_LoadRObjR || inst.opcode == asBC_FREE || inst.opcode == asBC_AllocMem ||
+                       inst.opcode == asBC_SetListSize || inst.opcode == asBC_PshListElmnt ||
+                       inst.opcode == asBC_SetListType) {
                 const short off = ReadBcSWordArg0(ip);
                 if (inst.opcode == asBC_PshVPtr || inst.opcode == asBC_ClrVPtr || inst.opcode == asBC_ChkNullV ||
-                    inst.opcode == asBC_LoadRObjR || inst.opcode == asBC_FREE) {
+                    inst.opcode == asBC_LoadRObjR || inst.opcode == asBC_FREE || inst.opcode == asBC_AllocMem ||
+                    inst.opcode == asBC_SetListSize || inst.opcode == asBC_PshListElmnt ||
+                    inst.opcode == asBC_SetListType) {
                     taintedWords.insert(off);
-                    if constexpr (kPtrWords == 2) {
+                    if constexpr (kPtrBytes == 8) {
                         taintedWords.insert(static_cast<short>(off - 1));
                     }
                 }

@@ -776,6 +776,23 @@ void TestAdaptiveGuardMissProductionWiring() {
     Require(jit.GetStats().retiredFunctions == 0 && jit.GetStats().retiredCodeBytes == 0,
             "Retired code must reclaim cleanly on repeated cycles");
 
+    for (int f = 0; f < 60; ++f) {
+        jit.NotifyFrameBoundary();
+    }
+    for (int w = 0; w < 6; ++w) {
+        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "Mid-loop test re-warmup failed");
+    }
+    const auto preMidLoop = jit.GetStats();
+    const int sideMidBefore = *gSide;
+    Require(runSpec(o5, 20, ret) == ExecutionStatus::Ok, "Single active-frame mid-loop demotion call failed");
+    const auto postMidLoop = jit.GetStats();
+    Require(*gSide == sideMidBefore + 20, "Mid-loop demotion must preserve exact 20 side effects");
+    Require(postMidLoop.autoDemotions == preMidLoop.autoDemotions + 1,
+            "Single n=20 active-frame miss burst must demote cleanly mid-loop");
+    jit.NotifyFrameBoundary();
+    Require(jit.GetStats().retiredFunctions == 0 && jit.GetStats().retiredCodeBytes == 0,
+            "Mid-loop retired code must reclaim cleanly after call returns");
+
     o1->Release();
     o2->Release();
     o3->Release();

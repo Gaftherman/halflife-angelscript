@@ -39,7 +39,7 @@
 
 namespace hl::scripting::tests::stage18_fuzz {
 
-constexpr const char* kGeneratorRevision = "s18.8-v1";
+constexpr const char* kGeneratorRevision = "s18.8-v2";
 constexpr int kNumFamilies = 8;
 constexpr int kSubcasesPerFamily = 2;
 
@@ -142,7 +142,6 @@ struct OwnershipSnapshot {
     std::size_t poolActiveContexts = 0;
     std::uint64_t poolCreated = 0;
     std::uint64_t poolDestroyed = 0;
-    bool weakCheckPassed = true;
     bool gcInstrumented = false;
 };
 
@@ -180,14 +179,18 @@ int g_createdTrackedObjs = 0;
 int g_destroyedTrackedObjs = 0;
 std::vector<int> g_dtorOrder;
 
-void ResetHostTracking() {
+void ResetTraceOnly() {
     g_activeTrace.clear();
     g_callbackCounter = 0;
     g_nextLogicalObjId = 1;
+    g_dtorOrder.clear();
+}
+
+void ResetHostTracking() {
+    ResetTraceOnly();
     g_liveTrackedObjs = 0;
     g_createdTrackedObjs = 0;
     g_destroyedTrackedObjs = 0;
-    g_dtorOrder.clear();
 }
 
 struct TrackedObj {
@@ -370,6 +373,7 @@ struct FuzzCase {
     std::string source;
     std::string entryName = "Entry";
     int argN = 0;
+    int warmupArgN = -1;
     float argF = 0.0f;
     int warmupCalls = 18;
     FloatRule floatRule = FloatRule::ExactBits;
@@ -380,8 +384,6 @@ struct FuzzCase {
     bool exerciseReload = false;
     bool exerciseFailedReload = false;
     bool isFloatRet = false;
-    bool checkWeak = false;
-    bool requireJitCompiled = true;
     bool intentionallyIneligible = false;
     bool checkGlobalsAndArray = true;
 };
@@ -394,6 +396,7 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
     fc.family = idx % kNumFamilies;
     const int familyPass = idx / kNumFamilies;
     fc.subcase = familyPass % kSubcasesPerFamily;
+    const int subPass = familyPass / kSubcasesPerFamily;
     fc.transform = transform;
 
     const bool renameIds = (transform == 1 || transform == 2 || transform == 3 || transform == 4);
@@ -426,8 +429,8 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
     }
     fc.argF = fA;
     fc.warmupCalls = 18;
-    fc.exerciseReload = ((familyPass % 4) == 2);
-    fc.exerciseFailedReload = ((familyPass % 4) == 3);
+    fc.exerciseReload = ((subPass % 4) == 2);
+    fc.exerciseFailedReload = ((subPass % 4) == 3);
 
     std::ostringstream os;
     int prefixLines = 0;
@@ -496,7 +499,7 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
         }
     } else if (fc.family == 1) {
         fc.name = "poly_dispatch_s" + std::to_string(fc.subcase) + "_" + std::to_string(idx);
-        const int numClasses = (fc.subcase == 0) ? (1 + static_cast<int>(rng() % 3)) : (4 + (familyPass & 1));
+        const int numClasses = (fc.subcase == 0) ? (1 + static_cast<int>(rng() % 3)) : (4 + (subPass & 1));
         os << "class " << pfx << "Base { int v; int " << pfx << "Step(int x) { return v + x; } }\n";
         for (int k = 0; k < numClasses; ++k) {
             os << "class " << pfx << "Sub" << k << " : " << pfx << "Base { int " << pfx << "Step(int x) override { "
@@ -577,7 +580,6 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
            << "}\n";
     } else if (fc.family == 4) {
         fc.name = "ref_alias_s" + std::to_string(fc.subcase) + "_" + std::to_string(idx);
-        fc.checkWeak = true;
         if (fc.subcase == 0) {
             os << "class " << pfx << "Node { int id; " << pfx << "Node@ next; " << pfx << "Node(int x) { id = x; } }\n"
                << "int " << pfx << "Entry(int n, float f) {\n"
@@ -657,25 +659,27 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
     } else {
         fc.expectException = true;
         fc.expectedStatus = ExecutionStatus::Exception;
-        fc.warmupCalls = 0;
-        fc.requireJitCompiled = false;
+        fc.warmupCalls = 18;
+        fc.warmupArgN = 1;
         fc.exerciseReload = false;
         fc.exerciseFailedReload = false;
         if (fc.subcase == 0) {
             fc.name = "exc_oob_s0_" + std::to_string(idx);
             fc.expectedExcCategory = ExcCategory::IndexOutOfBounds;
             fc.argN = 0;
-            if ((familyPass & 1) == 0) {
-                fc.expectedExcLine = prefixLines + 4;
+            if ((subPass & 1) == 0) {
+                fc.expectedExcLine = prefixLines + 5;
                 os << "int " << pfx << "Entry(int n, float f) {\n"
                    << "  array<int> a;\n"
+                   << "  if (n != 0) { a.resize(2); return a[1]; }\n"
                    << "  FuzzTrace(8, 1, f);\n"
                    << "  return a[n];\n"
                    << "}\n";
             } else {
-                fc.expectedExcLine = prefixLines + 6;
+                fc.expectedExcLine = prefixLines + 7;
                 os << "int " << pfx << "Entry(int n, float f) {\n"
                    << "  array<int> a = {1, 2, 3};\n"
+                   << "  if (n != 0) return a[0];\n"
                    << "  FuzzMutateArray(a, 1);\n"
                    << "  int idx = int(a.length());\n"
                    << "  FuzzTrace(8, 3, float(idx));\n"
@@ -685,9 +689,10 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform) {
         } else {
             fc.name = "exc_div0_s1_" + std::to_string(idx);
             fc.expectedExcCategory = ExcCategory::DivideByZero;
-            fc.expectedExcLine = prefixLines + 3;
+            fc.expectedExcLine = prefixLines + 4;
             fc.argN = 0;
             os << "int " << pfx << "Entry(int n, float f) {\n"
+               << "  if (n != 0) return 100 / n;\n"
                << "  FuzzTrace(8, 2, f);\n"
                << "  return 100 / n;\n"
                << "}\n";
@@ -765,12 +770,13 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
         asIScriptFunction* fn = mod->GetFunctionByName(fc.entryName.c_str());
         Require(fn != nullptr, "Missing entry " + fc.entryName + " in " + fc.name);
         if (captureTrace) {
-            ResetHostTracking();
+            ResetTraceOnly();
         }
+        const int useArgN = (!captureTrace && fc.warmupArgN >= 0) ? fc.warmupArgN : fc.argN;
         return pool.ExecuteFunction(
             *fn, 1, false,
             [&](asIScriptContext& c) {
-                c.SetArgDWord(0, static_cast<asDWORD>(fc.argN));
+                c.SetArgDWord(0, static_cast<asDWORD>(useArgN));
                 c.SetArgFloat(1, fc.argF);
             },
             [&](asIScriptContext& c) {
@@ -789,6 +795,7 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
             "Build failed for " + fc.name + ":\n" + fc.source);
     Require(pool.ResetGlobalVars(*mod, 1, false).status == ExecutionStatus::Ok, "ResetGlobalVars failed");
 
+    const JitStats stBefore = jit.GetStats();
     for (int w = 0; w < fc.warmupCalls; ++w) {
         (void)runOnce(mod, false);
         jit.NotifyFrameBoundary();
@@ -802,6 +809,9 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
     }
     if (fc.exerciseReload) {
         pool.DiscardModuleBounded("fuzz_mod");
+        pool.RunBoundedGC(4);
+        Require(g_liveTrackedObjs == 0, "Warmup/reload leaked TrackedObj before rebuild in " + fc.name +
+                                            " live=" + std::to_string(g_liveTrackedObjs));
         mod = engine->GetModule("fuzz_mod", asGM_ALWAYS_CREATE);
         Require(mod != nullptr && mod->AddScriptSection("fuzz", fc.source.c_str()) >= 0 && mod->Build() >= 0,
                 "Reload build failed for " + fc.name);
@@ -812,7 +822,6 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
         }
     }
 
-    const JitStats stBefore = jit.GetStats();
     const ExecutionResult res = runOnce(mod, true);
     const JitStats stAfter = jit.GetStats();
 
@@ -1193,9 +1202,10 @@ void RunTimeoutLane(const char* argv0) {
 struct BucketStats {
     int generated = 0;
     int compiled = 0;
+    int tier2Compiled = 0;
     int executed = 0;
     int rejected = 0;
-    std::uint64_t pathHits = 0;
+    std::uint64_t execHits = 0;
 };
 
 } // namespace hl::scripting::tests::stage18_fuzz
@@ -1326,12 +1336,15 @@ int main(int argc, char** argv) {
                 if (r.compiledFuncs > 0) {
                     ++b.compiled;
                 }
+                if (r.tier2Funcs > 0) {
+                    ++b.tier2Compiled;
+                }
                 if (r.status == ExecutionStatus::Exception && fc.expectException) {
                     ++b.rejected;
                 }
-                const std::uint64_t hits = r.tier2Funcs + r.inlinedDelta + r.picSitesDelta + r.thinEntriesDelta +
-                                           r.fastEntriesDelta + r.hoistedDelta + r.autoPromotionsDelta;
-                b.pathHits += hits;
+                const std::uint64_t hits = r.inlinedDelta + r.picSitesDelta + r.thinEntriesDelta + r.fastEntriesDelta +
+                                           r.hoistedDelta + r.guardExitsDelta + r.autoPromotionsDelta;
+                b.execHits += hits;
                 VerifyParity(fc, m, ref, r, dumpDir);
                 if (exportOut.is_open()) {
                     exportOut << SerializeTraceLine(fc, m, r) << "\n";
@@ -1341,7 +1354,7 @@ int main(int argc, char** argv) {
                     totalCompiledM1 += r.compiledFuncs;
                 } else if (m == JitMode::MaxPerf) {
                     totalCompiledM2 += r.compiledFuncs;
-                    totalPathHitsM2 += hits;
+                    totalPathHitsM2 += r.tier2Funcs + hits;
                 } else {
                     totalCompiledM3 += r.compiledFuncs;
                     totalPathHitsM3 += hits;
@@ -1373,7 +1386,7 @@ int main(int argc, char** argv) {
 
     std::ostringstream tbl;
     tbl << "# Stage 18.8 Differential Coverage Table (rev=" << kGeneratorRevision << " seed=" << seed << ")\n"
-        << "| Family | Subcase | M0 exec | M1 exec/comp | M2 exec/comp/hits | M3 exec/comp/hits |\n"
+        << "| Family | Subcase | M0 exec | M1 exec/comp/t2 | M2 exec/comp/t2/deltas | M3 exec/comp/t2/deltas |\n"
         << "| --- | --- | ---: | ---: | ---: | ---: |\n";
     for (int f = 0; f < kNumFamilies; ++f) {
         for (int s = 0; s < kSubcasesPerFamily; ++s) {
@@ -1382,8 +1395,9 @@ int main(int argc, char** argv) {
             const auto& b2 = cov[f][s][2];
             const auto& b3 = cov[f][s][3];
             tbl << "| F" << f << " | S" << s << " | " << b0.executed << " | " << b1.executed << "/" << b1.compiled
-                << " | " << b2.executed << "/" << b2.compiled << "/" << b2.pathHits << " | " << b3.executed << "/"
-                << b3.compiled << "/" << b3.pathHits << " |\n";
+                << "/" << b1.tier2Compiled << " | " << b2.executed << "/" << b2.compiled << "/" << b2.tier2Compiled
+                << "/" << b2.execHits << " | " << b3.executed << "/" << b3.compiled << "/" << b3.tier2Compiled << "/"
+                << b3.execHits << " |\n";
             if (checkCoverage && count >= kNumFamilies * kSubcasesPerFamily) {
                 Require(b0.executed > 0,
                         "Missing required M0 coverage bucket F" + std::to_string(f) + "S" + std::to_string(s));

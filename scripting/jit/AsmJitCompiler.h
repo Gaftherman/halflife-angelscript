@@ -75,6 +75,7 @@ private:
         bool isTier2 = false;
         FastThinVoidFn thinVoidFn = nullptr;
         std::size_t thinCodeSize = 0;
+        std::vector<JitInlineCacheSlot*> ownedPicSlots;
     };
 
     struct LazySlot {
@@ -104,7 +105,8 @@ private:
 
     asJITFunction CompileTier1Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize, Tier1OsrSlot* osrSlot);
     asJITFunction CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
-                                     const JitConfig* overrideCfg = nullptr, std::uint32_t codeGeneration = 0);
+                                     const JitConfig* overrideCfg = nullptr, std::uint32_t codeGeneration = 0,
+                                     std::vector<JitInlineCacheSlot*>* outPicSlots = nullptr);
     FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
                                          const JitConfig* overrideCfg = nullptr);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
