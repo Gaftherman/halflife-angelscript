@@ -279,3 +279,65 @@ jobs:
         with:
           name: stage4-linux-x64-jit-sanitizers
           path: ${{ runner.temp }}/stage4-linux-x64-jit-san
+
+  stage4-linux-x64-jit-opt-patch-sanitizers:
+    name: stage4-linux-x64-jit-opt-patch-sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository without automatic nested submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize required pinned submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule update --init external/angelscript external/asbind20 external/asmjit
+          test "$(git -C external/angelscript rev-parse HEAD)" = "${EXPECTED_ANGELSCRIPT_SHA}"
+          test "$(git -C external/asbind20 rev-parse HEAD)" = "${EXPECTED_ASBIND20_SHA}"
+          test "$(git -C external/asmjit rev-parse HEAD)" = "${EXPECTED_ASMJIT_SHA}"
+
+      - name: Build and test with HL_AS_JIT_OPT_PATCH=ON and strict ASan/LSan/UBSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${RUNNER_TEMP}/stage4-linux-x64-jit-opt-san"
+          mkdir -p "${OUT_DIR}"
+
+          EFFECTIVE_SHA="$(git rev-parse HEAD)"
+          AS_PATCH_SHA="$(sha256sum cmake/patches/angelscript-2.39.0-alignment.patch | awk '{print $1}')"
+          AS_OPT_PATCH_SHA="$(sha256sum cmake/patches/angelscript-2.39.0-jit-opt.patch | awk '{print $1}')"
+
+          cat > "${OUT_DIR}/manifest.txt" <<EOF
+          effective_head_sha=${EFFECTIVE_SHA}
+          angelscript_sha=${EXPECTED_ANGELSCRIPT_SHA}
+          asbind20_sha=${EXPECTED_ASBIND20_SHA}
+          asmjit_sha=${EXPECTED_ASMJIT_SHA}
+          angelscript_patch_sha256=${AS_PATCH_SHA}
+          angelscript_jit_opt_patch_sha256=${AS_OPT_PATCH_SHA}
+          hl_as_jit_opt_patch=ON
+          preset=stage4-linux-x64-jit-sanitizers
+          EOF
+
+          docker build --platform linux/amd64 -f cmake/stage3-linux.Dockerfile -t "${STAGE3_DOCKER_TAG}" cmake 2>&1 | tee "${OUT_DIR}/docker-build.log"
+
+          docker run --rm --platform linux/amd64 --security-opt seccomp=unconfined \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${OUT_DIR}:/out" \
+            "${STAGE3_DOCKER_TAG}" \
+            bash -lc '
+              set -euo pipefail
+              cd /src
+              cmake --preset stage4-linux-x64-jit-sanitizers -B /tmp/build-s4-jit-opt-san -DHL_AS_JIT_OPT_PATCH=ON 2>&1 | tee /out/cmake-configure.log
+              cmake --build /tmp/build-s4-jit-opt-san --parallel 2>&1 | tee /out/cmake-build.log
+              ctest --test-dir /tmp/build-s4-jit-opt-san --output-on-failure --no-tests=error 2>&1 | tee /out/ctest.log
+            '
+
+      - name: Upload Stage 4 Linux x64 JIT opt-patch sanitizer artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stage4-linux-x64-jit-opt-patch-sanitizers
+          path: ${{ runner.temp }}/stage4-linux-x64-jit-opt-san

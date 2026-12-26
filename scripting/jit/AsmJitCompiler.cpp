@@ -76,9 +76,15 @@ FastThinVoidFn AsmJitCompiler::LookupThinVoid(asIScriptFunction* func) const noe
     if (func == nullptr) {
         return nullptr;
     }
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+    auto* impl = static_cast<asCScriptFunction*>(func);
+    return (impl->scriptData != nullptr) ? reinterpret_cast<FastThinVoidFn>(impl->scriptData->jitThinFunction)
+                                         : nullptr;
+#else
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_thinVoidByFunc.find(func);
     return (it != m_thinVoidByFunc.end()) ? it->second : nullptr;
+#endif
 }
 
 const CpuCapabilities& AsmJitCompiler::GetCpuCapabilities() const noexcept {
@@ -505,6 +511,10 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 if (impl->scriptData != nullptr) {
                     // Single-threaded engine execution invariant: VM and FastCallBridge read jitFunction unlocked.
                     impl->scriptData->jitFunction = tier2;
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+                    impl->scriptData->jitThinFunction = reinterpret_cast<void*>(thinFn);
+                    impl->scriptData->jitMetaFlags = (thinFn != nullptr) ? 1u : 0u;
+#endif
                 }
                 m_codeEpoch.fetch_add(1, std::memory_order_release);
             } else {
@@ -627,6 +637,10 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
                 m_stats.activeCodeBytes += thinCodeSize;
             }
             impl->scriptData->jitFunction = compiled;
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+            impl->scriptData->jitThinFunction = reinterpret_cast<void*>(thinFn);
+            impl->scriptData->jitMetaFlags = (thinFn != nullptr) ? 1u : 0u;
+#endif
             m_entries[compiled] = CompiledEntry{scriptFunc, compiled, codeSize, true, thinFn, thinCodeSize};
             ++m_stats.compiledFunctions;
             ++m_stats.tier2Functions;
@@ -746,6 +760,15 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     std::lock_guard<std::mutex> lock(m_mutex);
     m_codeEpoch.fetch_add(1, std::memory_order_release);
     m_thinVoidByFunc.erase(scriptFunc);
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+    if (scriptFunc != nullptr) {
+        auto* impl = static_cast<asCScriptFunction*>(scriptFunc);
+        if (impl->scriptData != nullptr) {
+            impl->scriptData->jitThinFunction = nullptr;
+            impl->scriptData->jitMetaFlags = 0u;
+        }
+    }
+#endif
     asIScriptModule* depMod = (scriptFunc != nullptr) ? scriptFunc->GetModule() : nullptr;
     ClearPicRefsLocked(scriptFunc, jitFunc);
     InvalidateInlineDependentsLocked(scriptFunc);

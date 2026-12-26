@@ -1,4 +1,5 @@
 option(HL_SCRIPT_SANITIZERS "Enable strict ASan, UBSan, and LSan on Stage 1 targets" OFF)
+option(HL_AS_JIT_OPT_PATCH "Enable optional AngelScript 2.39.0 JIT optimization patch" OFF)
 
 if(HL_SCRIPT_SANITIZERS)
   if(NOT (UNIX AND NOT APPLE AND (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")))
@@ -9,14 +10,20 @@ endif()
 set(HL_AS_ROOT "${CMAKE_SOURCE_DIR}/external/angelscript")
 set(HL_AS_SRC_SDK_DIR "${HL_AS_ROOT}/sdk")
 set(HL_AS_PATCH_FILE "${CMAKE_SOURCE_DIR}/cmake/patches/angelscript-2.39.0-alignment.patch")
+set(HL_AS_JIT_OPT_PATCH_FILE "${CMAKE_SOURCE_DIR}/cmake/patches/angelscript-2.39.0-jit-opt.patch")
 set(HL_ASBIND20_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/external/asbind20/include")
+
+set(_hl_as_patch_files "${HL_AS_PATCH_FILE}")
+if(HL_AS_JIT_OPT_PATCH)
+  list(APPEND _hl_as_patch_files "${HL_AS_JIT_OPT_PATCH_FILE}")
+endif()
 
 foreach(_hl_required_path IN ITEMS
   "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h"
   "${HL_AS_SRC_SDK_DIR}/angelscript/projects/cmake/CMakeLists.txt"
   "${HL_AS_SRC_SDK_DIR}/tests/test_feature/projects/cmake/CMakeLists.txt"
   "${HL_AS_SRC_SDK_DIR}/tests/test_feature/bin/scripts"
-  "${HL_AS_PATCH_FILE}"
+  ${_hl_as_patch_files}
   "${HL_ASBIND20_INCLUDE_DIR}/asbind20/asbind.hpp"
 )
   if(NOT EXISTS "${_hl_required_path}")
@@ -25,7 +32,7 @@ foreach(_hl_required_path IN ITEMS
 endforeach()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${HL_AS_PATCH_FILE}"
+  ${_hl_as_patch_files}
   "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h"
   "${HL_AS_SRC_SDK_DIR}/angelscript/projects/cmake/CMakeLists.txt"
   "${HL_AS_SRC_SDK_DIR}/tests/test_feature/projects/cmake/CMakeLists.txt"
@@ -40,14 +47,21 @@ find_package(Git REQUIRED)
 
 file(SHA256 "${HL_AS_PATCH_FILE}" _hl_patch_sha)
 file(SHA256 "${HL_AS_SRC_SDK_DIR}/angelscript/include/angelscript.h" _hl_as_header_sha)
-string(SUBSTRING "${_hl_patch_sha}" 0 16 _hl_patch_sha_short)
+set(_hl_jit_opt_flag "0")
+set(_hl_jit_opt_sha "none")
+if(HL_AS_JIT_OPT_PATCH)
+  set(_hl_jit_opt_flag "1")
+  file(SHA256 "${HL_AS_JIT_OPT_PATCH_FILE}" _hl_jit_opt_sha)
+endif()
+set(_hl_expected_marker "patch_sha256=${_hl_patch_sha}\njit_opt_patch=${_hl_jit_opt_flag}\njit_opt_patch_sha256=${_hl_jit_opt_sha}\nheader_sha256=${_hl_as_header_sha}\n")
+string(SHA256 _hl_stage_key_sha "${_hl_expected_marker}")
+string(SUBSTRING "${_hl_stage_key_sha}" 0 16 _hl_stage_key_short)
 string(SUBSTRING "${_hl_as_header_sha}" 0 16 _hl_header_sha_short)
 
 set(_hl_stage_parent "${CMAKE_BINARY_DIR}/external/as-staged")
-set(_hl_stage_root "${_hl_stage_parent}/${_hl_patch_sha_short}-${_hl_header_sha_short}")
+set(_hl_stage_root "${_hl_stage_parent}/${_hl_stage_key_short}-${_hl_header_sha_short}")
 set(_hl_stage_tmp "${_hl_stage_root}.tmp")
 set(_hl_stage_marker "${_hl_stage_root}/.stage-complete")
-set(_hl_expected_marker "patch_sha256=${_hl_patch_sha}\nheader_sha256=${_hl_as_header_sha}\n")
 
 set(_hl_stage_ready FALSE)
 if(EXISTS "${_hl_stage_marker}")
@@ -66,41 +80,39 @@ if(NOT _hl_stage_ready)
   file(MAKE_DIRECTORY "${_hl_stage_tmp}")
   file(COPY "${HL_AS_SRC_SDK_DIR}" DESTINATION "${_hl_stage_tmp}")
 
-  file(READ "${HL_AS_PATCH_FILE}" _hl_patch_raw)
-  string(REPLACE "\r\n" "\n" _hl_patch_lf "${_hl_patch_raw}")
-  set(_hl_stage_patch "${_hl_stage_tmp}/.applied.patch")
-  file(COPY_FILE "${HL_AS_PATCH_FILE}" "${_hl_stage_patch}")
-
-  set(_hl_patch_header_lines "")
-  string(REGEX MATCHALL "(^|\n)--- [^\n]+" _hl_patch_minus "${_hl_patch_lf}")
-  string(REGEX MATCHALL "(^|\n)\\+\\+\\+ [^\n]+" _hl_patch_plus "${_hl_patch_lf}")
-  list(APPEND _hl_patch_header_lines ${_hl_patch_minus} ${_hl_patch_plus})
-
   set(_hl_touched_paths "")
-  foreach(_hl_line IN LISTS _hl_patch_header_lines)
-    string(REGEX REPLACE "^\n" "" _hl_line "${_hl_line}")
-    string(REGEX REPLACE "^(--- |\\+\\+\\+ )" "" _hl_rel_path "${_hl_line}")
-    string(REGEX REPLACE "\t.*$" "" _hl_rel_path "${_hl_rel_path}")
-    string(STRIP "${_hl_rel_path}" _hl_rel_path)
-    if(_hl_rel_path STREQUAL "/dev/null")
-      continue()
-    endif()
-    string(REGEX REPLACE "^(a/|b/)" "" _hl_rel_path "${_hl_rel_path}")
-    if(NOT _hl_rel_path MATCHES "^sdk/"
-       OR _hl_rel_path MATCHES "(^|/)\\.\\.($|/)"
-       OR _hl_rel_path MATCHES "\\\\"
-       OR _hl_rel_path MATCHES ":")
-      file(REMOVE_RECURSE "${_hl_stage_tmp}")
-      message(FATAL_ERROR "Unsafe or unexpected patch target path in ${HL_AS_PATCH_FILE}: ${_hl_rel_path}")
-    endif()
-    list(APPEND _hl_touched_paths "${_hl_rel_path}")
+  foreach(_hl_pf IN LISTS _hl_as_patch_files)
+    file(READ "${_hl_pf}" _hl_patch_raw)
+    string(REPLACE "\r\n" "\n" _hl_patch_lf "${_hl_patch_raw}")
+    set(_hl_patch_header_lines "")
+    string(REGEX MATCHALL "(^|\n)--- [^\n]+" _hl_patch_minus "${_hl_patch_lf}")
+    string(REGEX MATCHALL "(^|\n)\\+\\+\\+ [^\n]+" _hl_patch_plus "${_hl_patch_lf}")
+    list(APPEND _hl_patch_header_lines ${_hl_patch_minus} ${_hl_patch_plus})
+    foreach(_hl_line IN LISTS _hl_patch_header_lines)
+      string(REGEX REPLACE "^\n" "" _hl_line "${_hl_line}")
+      string(REGEX REPLACE "^(--- |\\+\\+\\+ )" "" _hl_rel_path "${_hl_line}")
+      string(REGEX REPLACE "\t.*$" "" _hl_rel_path "${_hl_rel_path}")
+      string(STRIP "${_hl_rel_path}" _hl_rel_path)
+      if(_hl_rel_path STREQUAL "/dev/null")
+        continue()
+      endif()
+      string(REGEX REPLACE "^(a/|b/)" "" _hl_rel_path "${_hl_rel_path}")
+      if(NOT _hl_rel_path MATCHES "^sdk/"
+         OR _hl_rel_path MATCHES "(^|/)\\.\\.($|/)"
+         OR _hl_rel_path MATCHES "\\\\"
+         OR _hl_rel_path MATCHES ":")
+        file(REMOVE_RECURSE "${_hl_stage_tmp}")
+        message(FATAL_ERROR "Unsafe or unexpected patch target path in ${_hl_pf}: ${_hl_rel_path}")
+      endif()
+      list(APPEND _hl_touched_paths "${_hl_rel_path}")
+    endforeach()
   endforeach()
 
   list(REMOVE_DUPLICATES _hl_touched_paths)
   list(LENGTH _hl_touched_paths _hl_touched_count)
   if(_hl_touched_count EQUAL 0)
     file(REMOVE_RECURSE "${_hl_stage_tmp}")
-    message(FATAL_ERROR "No sdk/ file paths found in patch: ${HL_AS_PATCH_FILE}")
+    message(FATAL_ERROR "No sdk/ file paths found in AngelScript patch list.")
   endif()
 
   foreach(_hl_rel_path IN LISTS _hl_touched_paths)
@@ -123,28 +135,34 @@ if(NOT _hl_stage_ready)
     endif()
   endforeach()
 
-  foreach(_hl_apply_step IN ITEMS check apply)
-    if(_hl_apply_step STREQUAL "check")
-      set(_hl_apply_args --check --whitespace=nowarn "${_hl_stage_patch}")
-    else()
-      set(_hl_apply_args --whitespace=nowarn "${_hl_stage_patch}")
-    endif()
-    execute_process(
-      COMMAND "${CMAKE_COMMAND}" -E env
-        "GIT_CEILING_DIRECTORIES=${_hl_stage_parent}"
-        "${GIT_EXECUTABLE}" -c core.autocrlf=false apply ${_hl_apply_args}
-      WORKING_DIRECTORY "${_hl_stage_tmp}"
-      RESULT_VARIABLE _hl_apply_rc
-      OUTPUT_VARIABLE _hl_apply_out
-      ERROR_VARIABLE _hl_apply_err
-    )
-    if(NOT "${_hl_apply_rc}" STREQUAL "0")
-      file(REMOVE_RECURSE "${_hl_stage_tmp}")
-      message(FATAL_ERROR "Patch ${_hl_apply_step} failed for ${HL_AS_PATCH_FILE} (exit ${_hl_apply_rc}):\n${_hl_apply_out}\n${_hl_apply_err}")
-    endif()
+  set(_hl_patch_idx 0)
+  foreach(_hl_pf IN LISTS _hl_as_patch_files)
+    set(_hl_stage_patch "${_hl_stage_tmp}/.applied-${_hl_patch_idx}.patch")
+    file(COPY_FILE "${_hl_pf}" "${_hl_stage_patch}")
+    foreach(_hl_apply_step IN ITEMS check apply)
+      if(_hl_apply_step STREQUAL "check")
+        set(_hl_apply_args --check --whitespace=nowarn "${_hl_stage_patch}")
+      else()
+        set(_hl_apply_args --whitespace=nowarn "${_hl_stage_patch}")
+      endif()
+      execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E env
+          "GIT_CEILING_DIRECTORIES=${_hl_stage_parent}"
+          "${GIT_EXECUTABLE}" -c core.autocrlf=false apply ${_hl_apply_args}
+        WORKING_DIRECTORY "${_hl_stage_tmp}"
+        RESULT_VARIABLE _hl_apply_rc
+        OUTPUT_VARIABLE _hl_apply_out
+        ERROR_VARIABLE _hl_apply_err
+      )
+      if(NOT "${_hl_apply_rc}" STREQUAL "0")
+        file(REMOVE_RECURSE "${_hl_stage_tmp}")
+        message(FATAL_ERROR "Patch ${_hl_apply_step} failed for ${_hl_pf} (exit ${_hl_apply_rc}):\n${_hl_apply_out}\n${_hl_apply_err}")
+      endif()
+    endforeach()
+    file(REMOVE "${_hl_stage_patch}")
+    math(EXPR _hl_patch_idx "${_hl_patch_idx} + 1")
   endforeach()
 
-  file(REMOVE "${_hl_stage_patch}")
   file(WRITE "${_hl_stage_tmp}/.stage-complete" "${_hl_expected_marker}")
   file(RENAME "${_hl_stage_tmp}" "${_hl_stage_root}")
 endif()
@@ -189,7 +207,7 @@ endif()
 
 add_subdirectory(
   "${HL_AS_CMAKE_DIR}"
-  "${CMAKE_BINARY_DIR}/external/angelscript-${_hl_patch_sha_short}"
+  "${CMAKE_BINARY_DIR}/external/angelscript-${_hl_stage_key_short}"
   EXCLUDE_FROM_ALL
 )
 
@@ -207,6 +225,7 @@ get_target_property(_hl_as_type angelscript TYPE)
 if(NOT _hl_as_type STREQUAL "STATIC_LIBRARY")
   message(FATAL_ERROR "Expected angelscript to be STATIC_LIBRARY (got ${_hl_as_type}).")
 endif()
+target_compile_definitions(angelscript PUBLIC HL_AS_JIT_OPT_PATCH=$<BOOL:${HL_AS_JIT_OPT_PATCH}>)
 
 set(_hl_common_addons
   "${HL_AS_ADDON_DIR}/scriptstdstring/scriptstdstring.cpp"

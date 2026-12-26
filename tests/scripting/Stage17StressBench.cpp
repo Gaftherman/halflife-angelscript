@@ -1725,6 +1725,32 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
     const int d2 = runI(env2, m2, "TestRefSelfAssignAndDtor", s2);
     Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && d0 == d2 && d2 == 7,
             "TestRefSelfAssignAndDtor mismatch");
+#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
+    {
+        const char* kSelfRc1 = R"(
+            int g_rc1Dtor = 0;
+            class Rc1Obj {
+                int id = 0;
+                Rc1Obj(int i) { id = i; }
+                ~Rc1Obj() { g_rc1Dtor += id; }
+            }
+            int RunSelfAssignRc1() {
+                g_rc1Dtor = 0;
+                Rc1Obj@ a = Rc1Obj(9);
+                @a = a;
+                int before = g_rc1Dtor;
+                @a = null;
+                return before * 100 + g_rc1Dtor;
+            }
+        )";
+        asIScriptModule* pm0 = env0.BuildModule("s18_rc1", kSelfRc1);
+        asIScriptModule* pm2 = env2.BuildModule("s18_rc1", kSelfRc1);
+        const int p0 = runI(env0, pm0, "RunSelfAssignRc1", s0);
+        const int p2 = runI(env2, pm2, "RunSelfAssignRc1", s2);
+        Require(s0 == ExecutionStatus::Ok && s2 == ExecutionStatus::Ok && p0 == p2 && p2 == 9,
+                "RunSelfAssignRc1 mismatch");
+    }
+#endif
     std::cout << "[stage18] TestArrayLicmAndRefcountElisionEdgeCases PASS (fifth=" << r2 << " dtor=" << d2 << ")\n";
 }
 

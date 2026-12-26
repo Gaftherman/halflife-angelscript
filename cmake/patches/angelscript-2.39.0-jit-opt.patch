@@ -1,0 +1,123 @@
+diff --git a/sdk/angelscript/source/as_scriptfunction.h b/sdk/angelscript/source/as_scriptfunction.h
+index 08b850f..b616408 100644
+--- a/sdk/angelscript/source/as_scriptfunction.h
++++ b/sdk/angelscript/source/as_scriptfunction.h
+@@ -371,6 +371,10 @@ public:
+ 
+ 		// JIT compiled code of this function
+ 		asJITFunction                   jitFunction;
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++		void*                           jitThinFunction;
++		asDWORD                         jitMetaFlags;
++#endif
+ 
+ 		// Holds type information on both explicitly declared variables and temporary variables
+ 		// Used during exception handling, byte code serialization, debugging, and context serialization
+diff --git a/sdk/angelscript/source/as_scriptfunction.cpp b/sdk/angelscript/source/as_scriptfunction.cpp
+index 0411c62..1f9ae66 100644
+--- a/sdk/angelscript/source/as_scriptfunction.cpp
++++ b/sdk/angelscript/source/as_scriptfunction.cpp
+@@ -395,6 +395,10 @@ void asCScriptFunction::AllocateScriptFunctionData()
+ 	scriptData->scriptSectionIdx = -1;
+ 	scriptData->declaredAt       = 0;
+ 	scriptData->jitFunction      = 0;
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++	scriptData->jitThinFunction  = 0;
++	scriptData->jitMetaFlags     = 0;
++#endif
+ }
+ 
+ void asCScriptFunction::DeallocateScriptFunctionData()
+@@ -1499,6 +1503,10 @@ void asCScriptFunction::ReleaseReferences()
+ 		if (funcType == asFUNC_SCRIPT && scriptData && engine->ep.jitInterfaceVersion == 2)
+ 			static_cast<asIJITCompilerV2*>(engine->jitCompiler)->CleanFunction(this, scriptData->jitFunction);
+ 		scriptData->jitFunction = 0;
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++		scriptData->jitThinFunction = 0;
++		scriptData->jitMetaFlags = 0;
++#endif
+ 	}
+ 
+ 	// Delegate
+@@ -1630,6 +1638,10 @@ int asCScriptFunction::SetJITFunction(asJITFunction jitFunc)
+ 		if (engine->ep.jitInterfaceVersion == 2)
+ 			static_cast<asIJITCompilerV2*>(engine->jitCompiler)->CleanFunction(this, scriptData->jitFunction);
+ 		scriptData->jitFunction = 0;
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++		scriptData->jitThinFunction = 0;
++		scriptData->jitMetaFlags = 0;
++#endif
+ 	}
+ 
+ 	scriptData->jitFunction = jitFunc;
+@@ -1692,6 +1704,10 @@ void asCScriptFunction::JITCompile()
+ 		else if (engine->ep.jitInterfaceVersion == 2)
+ 			static_cast<asIJITCompilerV2*>(engine->jitCompiler)->CleanFunction(this, scriptData->jitFunction);
+ 		scriptData->jitFunction = 0;
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++		scriptData->jitThinFunction = 0;
++		scriptData->jitMetaFlags = 0;
++#endif
+ 	}
+ 
+ 	if (engine->ep.jitInterfaceVersion == 1)
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 0d13607..579361d 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -3380,6 +3380,19 @@ static const void *const dispatch_table[256] = {
+ 			m_regs.stackFramePointer = l_fp;
+ 
+ 			// Update ref counter for object types that require it
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
++			{
++				void *prev = asLoadPtr(d);
++				if( prev != s )
++				{
++					if( s != 0 && beh->addref )
++						m_engine->CallObjectMethod(s, beh->addref);
++					if( prev != 0 && beh->release )
++						m_engine->CallObjectMethod(prev, beh->release);
++				}
++			}
++#else
+ 			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
+ 			{
+ 				// Release previous object held by destination pointer
+@@ -3390,6 +3403,7 @@ static const void *const dispatch_table[256] = {
+ 				if( s != 0 && beh->addref )
+ 					m_engine->CallObjectMethod(s, beh->addref);
+ 			}
++#endif
+ 
+ 			// Set the new object in the destination
+ 			asStorePtr(d, s);
+@@ -4703,6 +4717,19 @@ static const void *const dispatch_table[256] = {
+ 			m_regs.stackFramePointer = l_fp;
+ 
+ 			// Update ref counter for object types that require it
++#if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
++			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
++			{
++				void *prev = asLoadPtr(d);
++				if( prev != s )
++				{
++					if( s != 0 && beh->addref )
++						m_engine->CallObjectMethod(s, beh->addref);
++					if( prev != 0 && beh->release )
++						m_engine->CallObjectMethod(prev, beh->release);
++				}
++			}
++#else
+ 			if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) )
+ 			{
+ 				// Release previous object held by destination pointer
+@@ -4713,6 +4740,7 @@ static const void *const dispatch_table[256] = {
+ 				if( s != 0 && beh->addref )
+ 					m_engine->CallObjectMethod(s, beh->addref);
+ 			}
++#endif
+ 
+ 			// Set the new object in the destination
+ 			asStorePtr(d, s);
