@@ -478,11 +478,9 @@ int OnOuterMsg(const string &in name, int size) {
 #define HL_S11_NOINLINE __attribute__((noinline))
 #endif
 
-HL_S11_NOINLINE float BenchTickCpp() {
-    float px = 1.0f, py = 2.0f, pz = 3.0f;
-    const float vx = 0.5f, vy = -0.25f, vz = 0.75f;
+HL_S11_NOINLINE float BenchTickCpp(float px, float py, float pz, float vx, float vy, float vz, int iters) {
     float acc = 0.0f;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < iters; ++i) {
         px += vx * 0.125f;
         py += vy * 0.125f;
         pz += vz * 0.125f;
@@ -493,12 +491,15 @@ HL_S11_NOINLINE float BenchTickCpp() {
 
 void RunClientBench() {
     const std::string benchSrc = R"(
+float g_px = 1.0f, g_py = 2.0f, g_pz = 3.0f;
+float g_vx = 0.5f, g_vy = -0.25f, g_vz = 0.75f;
+int g_iters = 64;
 float g_sink = 0.0f;
 void BenchTick() {
-    Vector pos(1.0f, 2.0f, 3.0f);
-    Vector vel(0.5f, -0.25f, 0.75f);
+    Vector pos(g_px, g_py, g_pz);
+    Vector vel(g_vx, g_vy, g_vz);
     float acc = 0.0f;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < g_iters; ++i) {
         pos = pos + vel * 0.125f;
         acc += pos.DotProduct(vel);
     }
@@ -511,13 +512,16 @@ void BenchTick() {
     WriteFile(gameDir / "scripts" / "client" / "plugins.json", R"({"plugins":["bench_client.as"]})");
 
     const int iters = 2000;
+    volatile float inPx = 1.0f, inPy = 2.0f, inPz = 3.0f;
+    volatile float inVx = 0.5f, inVy = -0.25f, inVz = 0.75f;
+    volatile int inIters = 64;
     volatile float cppVol = 0.0f;
     for (int w = 0; w < 50; ++w) {
-        cppVol = BenchTickCpp();
+        cppVol = BenchTickCpp(inPx, inPy, inPz, inVx, inVy, inVz, inIters);
     }
     const auto ct0 = std::chrono::steady_clock::now();
     for (int i = 0; i < iters; ++i) {
-        cppVol = BenchTickCpp();
+        cppVol = BenchTickCpp(inPx, inPy, inPz, inVx, inVy, inVz, inIters);
     }
     const auto cppNsTotal =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ct0).count();
@@ -540,17 +544,26 @@ void BenchTick() {
                 mod = m;
         }
         Require(mod != nullptr, "bench mod missing");
+        *static_cast<float*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_px"))) = inPx;
+        *static_cast<float*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_py"))) = inPy;
+        *static_cast<float*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_pz"))) = inPz;
+        *static_cast<float*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_vx"))) = inVx;
+        *static_cast<float*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_vy"))) = inVy;
+        *static_cast<float*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_vz"))) = inVz;
+        *static_cast<int*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_iters"))) = inIters;
         asIScriptFunction* fn = mod->GetFunctionByName("BenchTick");
         Require(fn != nullptr, "BenchTick missing");
         for (int w = 0; w < 50; ++w) {
             rt.GetContextPool().ExecuteVoidNoArgFast(*fn, nullptr, 1);
         }
+        bool ok = true;
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; ++i) {
-            rt.GetContextPool().ExecuteVoidNoArgFast(*fn, nullptr, 1);
+            ok = ok && (rt.GetContextPool().ExecuteVoidNoArgFast(*fn, nullptr, 1) == ExecutionStatus::Ok);
         }
         const auto ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        Require(ok, "BenchTick returned non-Ok status");
         const int sinkIdx = mod->GetGlobalVarIndexByName("g_sink");
         Require(sinkIdx >= 0, "g_sink missing");
         outSink = *static_cast<const float*>(mod->GetAddressOfGlobalVar(static_cast<asUINT>(sinkIdx)));
