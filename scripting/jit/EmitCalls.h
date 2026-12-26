@@ -41,6 +41,7 @@ bool AnalyzeDirectNativeCall(asCScriptFunction* callee, const JitConfig& config,
 bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativePlan& plan,
                                   const asmjit::x86::Gp& regsPtr, const asmjit::x86::Gp& objReg,
                                   const std::vector<DirectNativeLoadedArg>& loaded, const asDWORD* ip,
-                                  const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel);
+                                  const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel,
+                                  bool* outUsedExitLabel = nullptr);
 
 } // namespace hl::scripting::jit

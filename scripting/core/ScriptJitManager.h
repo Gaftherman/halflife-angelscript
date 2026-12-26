@@ -60,6 +60,7 @@ struct JitOptions {
     std::size_t hitsBeforeCompile = 4;
     std::size_t tier2EntryThreshold = 16;
     std::size_t tier2BackedgeThreshold = 64;
+    std::uint32_t backedgePollStride = 256;
 };
 
 struct JitStats {
@@ -108,6 +109,11 @@ public:
     const JitOptions& GetOptions() const noexcept;
     JitStats GetStats() const noexcept;
     std::string CpuIsaSummary() const;
+    void NotifyFrameBoundary() noexcept;
+    void SetSuppressPromotion(bool suppress) noexcept;
+    void NotifyAdaptiveFault(asIScriptFunction* func) noexcept;
+    void NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept;
+    static void AdaptiveFaultTrampoline(void* userData, asIScriptFunction* func) noexcept;
 
     std::string FormatStatus() const;
 

@@ -50,6 +50,10 @@ public:
     std::uint64_t GetCodeEpoch() const noexcept {
         return m_codeEpoch.load(std::memory_order_acquire);
     }
+    void NotifyFrameBoundary() noexcept;
+    void SetSuppressPromotion(bool suppress) noexcept;
+    void NotifyAdaptiveFault(asIScriptFunction* func) noexcept;
+    void NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept;
     FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
     void RecordThinEntry() noexcept {
         // Single-threaded engine execution invariant avoids locked RMW on hot thin calls.
@@ -79,9 +83,20 @@ private:
         std::vector<std::size_t> entryWordOffsets;
     };
 
+    struct AdaptiveFuncState {
+        std::uint64_t callCount = 0;
+        std::uint64_t stableExecutions = 0;
+        std::uint32_t guardMissCount = 0;
+        std::uint32_t instabilityCount = 0;
+        std::uint64_t cooldownUntilFrame = 0;
+        bool promoted = false;
+    };
+
     asJITFunction CompileTier1Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize, Tier1OsrSlot* osrSlot);
-    asJITFunction CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize);
-    FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize);
+    asJITFunction CompileTier2Locked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
+                                     const JitConfig* overrideCfg = nullptr);
+    FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
+                                         const JitConfig* overrideCfg = nullptr);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
     static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
     static void RegisterInlineModuleDepThunk(void* userData, asIScriptModule* depModule, asIScriptFunction* caller);
@@ -109,6 +124,11 @@ private:
     std::unordered_map<asIScriptFunction*, std::vector<asIScriptFunction*>> m_inlineDependents;
     std::unordered_map<asIScriptModule*, std::vector<asIScriptFunction*>> m_inlineModuleDeps;
     std::unordered_map<asIScriptFunction*, std::vector<JitInlineCacheSlot*>> m_picSlotsByFunc;
+    std::unordered_map<asIScriptFunction*, AdaptiveFuncState> m_adaptiveState;
+    std::uint64_t m_frameIndex = 0;
+    std::uint32_t m_promotionsThisFrame = 0;
+    std::uint32_t m_maxPromotionsPerFrame = 2;
+    bool m_suppressPromotion = false;
 };
 
 } // namespace hl::scripting::jit

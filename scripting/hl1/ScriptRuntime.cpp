@@ -125,6 +125,11 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
 
     m_pool.SetFastJitPolicy(m_jit.IsAttached() && jitMode != JitMode::Off,
                             jitMode == JitMode::SafeFast || jitMode == JitMode::AdaptiveAuto);
+    if (jitMode == JitMode::AdaptiveAuto) {
+        m_pool.SetAdaptiveFaultCallback(&m_jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+    } else {
+        m_pool.SetAdaptiveFaultCallback(nullptr, nullptr);
+    }
     m_modules.Attach(m_engine.Ref(), *m_host, m_pool, m_hooks, &m_dispatch, &m_entities, &m_jit, &m_entityReplacements,
                      &m_schedules, &m_gameRules);
     if (!m_modules.LoadBaseModule(outError)) {
@@ -172,6 +177,7 @@ int ScriptRuntime::Shutdown() noexcept {
     } catch (...) {
     }
 
+    m_jit.SetSuppressPromotion(true);
     m_pool.EnterShutdownMode();
     m_pool.DrainAndRelease();
     m_lastRemainingRefs = m_engine.Shutdown();
@@ -238,9 +244,11 @@ void ScriptRuntime::OnWorldPrecache(bool fromSpawn) {
     SyncUserMsgIds(*this);
 
     std::string err;
+    m_jit.SetSuppressPromotion(true);
     if (!m_modules.LoadMapModule(m_host->GetMapName(), err)) {
         m_host->LogError("[hl_as] Map module load failed: " + err);
     }
+    m_jit.SetSuppressPromotion(false);
     DispatchSimpleHooks(HookType::MapPrecache);
 }
 
@@ -305,6 +313,7 @@ void ScriptRuntime::OnStartFrame() {
         return;
     }
     SyncBudgetFromHost();
+    m_jit.NotifyFrameBoundary();
 
     const auto start = std::chrono::steady_clock::now();
     DispatchSimpleHooks(HookType::StartFrame);
@@ -361,7 +370,10 @@ bool ScriptRuntime::LoadPlugin(const std::string& relativePath, std::string& out
         outError = "AngelScript runtime is disabled";
         return false;
     }
-    return m_modules.LoadPlugin(relativePath, outError);
+    m_jit.SetSuppressPromotion(true);
+    const bool ok = m_modules.LoadPlugin(relativePath, outError);
+    m_jit.SetSuppressPromotion(false);
+    return ok;
 }
 
 bool ScriptRuntime::ReloadPlugin(const std::string& nameOrPath, std::string& outError) {
@@ -370,7 +382,10 @@ bool ScriptRuntime::ReloadPlugin(const std::string& nameOrPath, std::string& out
         return false;
     }
     SyncBudgetFromHost();
-    return m_modules.ReloadPlugin(nameOrPath, outError);
+    m_jit.SetSuppressPromotion(true);
+    const bool ok = m_modules.ReloadPlugin(nameOrPath, outError);
+    m_jit.SetSuppressPromotion(false);
+    return ok;
 }
 
 bool ScriptRuntime::UnloadPlugin(const std::string& nameOrPath, std::string& outError) {
@@ -745,12 +760,14 @@ void ScriptRuntime::LoadPluginsFromManifest() {
     }
     m_pluginsLoaded = true;
     const std::vector<std::string> entries = m_modules.ReadPluginManifest(m_host->GetGameDir());
+    m_jit.SetSuppressPromotion(true);
     for (const std::string& relPath : entries) {
         std::string err;
         if (!m_modules.LoadPlugin(relPath, err)) {
             m_host->LogError("[hl_as] Failed to load plugin from manifest '" + relPath + "': " + err);
         }
     }
+    m_jit.SetSuppressPromotion(false);
 }
 
 void ScriptRuntime::CleanupMapSessionIfOpen(const char* reason) {

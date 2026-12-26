@@ -2493,18 +2493,19 @@ struct Tier2Context {
                     cc.jz(slowPath);
                 }
                 asmjit::Label nativeExit = cc.new_label();
+                bool usedExitLabel = false;
                 syncSelected();
                 cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
                 cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
                 if (!EmitDirectNativeInvokeAndRet(cc, plan, regsPtr, objReg, loaded, ip, nextIp, config,
-                                                  selectiveOk ? nativeExit : exitLabel)) {
+                                                  selectiveOk ? nativeExit : exitLabel, &usedExitLabel)) {
                     return false;
                 }
                 reloadSelected();
-                if (plan.hasObj || selectiveOk) {
+                if (plan.hasObj || (selectiveOk && usedExitLabel)) {
                     cc.jmp(done);
                 }
-                if (selectiveOk) {
+                if (selectiveOk && usedExitLabel) {
                     cc.bind(nativeExit);
                     SyncAllRegsToFrame();
                     cc.jmp(exitLabel);

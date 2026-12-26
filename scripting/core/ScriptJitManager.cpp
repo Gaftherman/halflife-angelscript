@@ -207,6 +207,7 @@ JitOptions ScriptJitManager::MakePreset(JitMode mode) noexcept {
         opts.hitsBeforeCompile = 4;
         opts.tier2EntryThreshold = 16;
         opts.tier2BackedgeThreshold = 64;
+        opts.backedgePollStride = 4096;
     } else {
         opts.registerLocals = true;
         opts.directNativeCall = true;
@@ -337,6 +338,7 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.enableArrayLicm = options.enableArrayLicm && fastPathsAllowed;
     cfg.enableRefcountElision = options.enableRefcountElision && fastPathsAllowed;
     cfg.adaptiveAuto = options.adaptiveAuto;
+    cfg.backedgePollStride = options.backedgePollStride > 0 ? options.backedgePollStride : 256u;
     cfg.arrayAccessFastPath = options.arrayAccessFastPath && fastPathsAllowed;
     if (cfg.arrayAccessFastPath) {
         cfg.arrayAccess = CachedArrayLayout();
@@ -451,6 +453,44 @@ std::string ScriptJitManager::CpuIsaSummary() const {
 #else
     return "disabled";
 #endif
+}
+
+void ScriptJitManager::NotifyFrameBoundary() noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->NotifyFrameBoundary();
+    }
+#endif
+}
+
+void ScriptJitManager::SetSuppressPromotion(bool suppress) noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->SetSuppressPromotion(suppress);
+    }
+#endif
+}
+
+void ScriptJitManager::NotifyAdaptiveFault(asIScriptFunction* func) noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->NotifyAdaptiveFault(func);
+    }
+#endif
+}
+
+void ScriptJitManager::NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept {
+#ifdef HL_ENABLE_JIT
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->NotifyAdaptiveGuardMiss(func);
+    }
+#endif
+}
+
+void ScriptJitManager::AdaptiveFaultTrampoline(void* userData, asIScriptFunction* func) noexcept {
+    if (userData != nullptr) {
+        static_cast<ScriptJitManager*>(userData)->NotifyAdaptiveFault(func);
+    }
 }
 
 std::string ScriptJitManager::FormatStatus() const {

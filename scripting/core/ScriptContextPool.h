@@ -158,6 +158,11 @@ public:
         m_fastJitEnabled = enabled;
         m_fastSuspendPoll = allowSuspendPoll;
     }
+    using AdaptiveFaultFn = void (*)(void* userData, asIScriptFunction* func) noexcept;
+    void SetAdaptiveFaultCallback(void* userData, AdaptiveFaultFn fn) noexcept {
+        m_adaptiveFaultUserData = userData;
+        m_adaptiveFaultFn = fn;
+    }
     static void* GetActiveUserRuntime() noexcept;
     static void JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept;
 
@@ -208,6 +213,8 @@ private:
     bool m_internalOwnsBudget = false;
     bool m_rejectContextRequests = false;
     bool m_callbacksInstalled = false;
+    void* m_adaptiveFaultUserData = nullptr;
+    AdaptiveFaultFn m_adaptiveFaultFn = nullptr;
 
     static constexpr std::size_t kProfileCapacity = 4096;
     std::array<std::uint32_t, kProfileCapacity> m_frameSamples{};

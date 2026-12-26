@@ -603,4 +603,11 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
     return ExecuteFastJitCall(rawCtx, rawFn, obj, nullptr, 0, nullptr, allowSuspendPoll);
 }
 
+bool IsPreparedCallEpochStale(const PreparedFastCall& prepared) noexcept {
+    if (!prepared.valid || prepared.compilerOwner == nullptr) {
+        return true;
+    }
+    return static_cast<const AsmJitCompiler*>(prepared.compilerOwner)->GetCodeEpoch() != prepared.codeEpoch;
+}
+
 } // namespace hl::scripting::jit

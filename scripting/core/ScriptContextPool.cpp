@@ -371,6 +371,9 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
     } else if (execRc == asEXECUTION_ABORTED || (!hadPriorTimeout && m_activeBudget->timedOut)) {
         result.status = ExecutionStatus::Timeout;
         ++m_stats.timeoutCount;
+        if (m_adaptiveFaultFn != nullptr) {
+            m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+        }
         const char* reason = m_activeBudget->deadlineExceeded ? "wall-clock deadline" : "step budget";
         std::ostringstream oss;
         oss << "TIMEOUT (" << reason << ", steps=" << m_activeBudget->stepsUsed << ", limit_ms=" << m_config.budgetMs
@@ -389,6 +392,9 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
     } else if (execRc == asEXECUTION_EXCEPTION) {
         result.status = ExecutionStatus::Exception;
         ++m_stats.exceptionCount;
+        if (m_adaptiveFaultFn != nullptr) {
+            m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+        }
         result.diagnostic = "EXCEPTION " + FormatExceptionDiagnostic(*ctx);
         forceDestroy = false;
     } else if (execRc == asEXECUTION_SUSPENDED) {
@@ -508,10 +514,16 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
     } else if (execRc == asEXECUTION_ABORTED || (!hadPriorTimeout && m_activeBudget->timedOut)) {
         status = ExecutionStatus::Timeout;
         ++m_stats.timeoutCount;
+        if (m_adaptiveFaultFn != nullptr) {
+            m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+        }
         forceDestroy = true;
     } else if (execRc == asEXECUTION_EXCEPTION) {
         status = ExecutionStatus::Exception;
         ++m_stats.exceptionCount;
+        if (m_adaptiveFaultFn != nullptr) {
+            m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+        }
     } else if (execRc == asEXECUTION_SUSPENDED) {
         status = ExecutionStatus::Timeout;
         ++m_stats.timeoutCount;
@@ -570,9 +582,15 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                     }
                     if (fastRc == 1) {
                         ++m_stats.exceptionCount;
+                        if (m_adaptiveFaultFn != nullptr) {
+                            m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                        }
                         return ExecutionStatus::Exception;
                     }
                     ++m_stats.timeoutCount;
+                    if (m_adaptiveFaultFn != nullptr) {
+                        m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                    }
                     return ExecutionStatus::Timeout;
                 }
                 return ExecutionStatus::EngineError;
@@ -591,15 +609,24 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 if (fastRc == 0) {
                     if (m_activeBudget != nullptr && m_activeBudget->timedOut) {
                         ++m_stats.timeoutCount;
+                        if (m_adaptiveFaultFn != nullptr) {
+                            m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                        }
                         return ExecutionStatus::Timeout;
                     }
                     return ExecutionStatus::Ok;
                 }
                 if (fastRc == 1) {
                     ++m_stats.exceptionCount;
+                    if (m_adaptiveFaultFn != nullptr) {
+                        m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                    }
                     return ExecutionStatus::Exception;
                 }
                 ++m_stats.timeoutCount;
+                if (m_adaptiveFaultFn != nullptr) {
+                    m_adaptiveFaultFn(m_adaptiveFaultUserData, prepared.func);
+                }
                 return ExecutionStatus::Timeout;
             }
         }
@@ -612,7 +639,8 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                                                         std::uint64_t moduleId) {
 #ifdef HL_ENABLE_JIT
     if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
-        if (m_lastVoidFastFn != &function || !m_lastVoidFastPrepared.valid) {
+        const bool stale = (m_lastVoidFastPrepared.valid && jit::IsPreparedCallEpochStale(m_lastVoidFastPrepared));
+        if (m_lastVoidFastFn != &function || !m_lastVoidFastPrepared.valid || stale) {
             jit::PreparedFastCall p;
             if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, p, obj)) {
                 m_lastVoidFastFn = &function;
@@ -931,14 +959,15 @@ void ScriptContextPool::OnJitPollSteps(asIScriptContext* ctx, asDWORD steps) noe
         return;
     }
     b->stepsRemaining -= weight;
-    const auto now = std::chrono::steady_clock::now();
     if (!b->deadlineInitialized) {
-        b->deadline = now + std::chrono::milliseconds(m_config.budgetMs);
+        b->deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_config.budgetMs);
         b->deadlineInitialized = true;
-    } else if (now >= b->deadline) {
-        b->timedOut = true;
-        b->deadlineExceeded = true;
-        ctx->Abort();
+    } else if ((++b->clockCheckTick & 7u) == 0u) {
+        if (std::chrono::steady_clock::now() >= b->deadline) {
+            b->timedOut = true;
+            b->deadlineExceeded = true;
+            ctx->Abort();
+        }
     }
 }
 

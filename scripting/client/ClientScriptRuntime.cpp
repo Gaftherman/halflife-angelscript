@@ -1912,6 +1912,11 @@ bool ClientScriptRuntime::EnsureInitialized(std::string& outError) {
 
     m_pool.SetFastJitPolicy(m_jit.IsAttached() && jmode != JitMode::Off,
                             jmode == JitMode::SafeFast || jmode == JitMode::AdaptiveAuto);
+    if (jmode == JitMode::AdaptiveAuto) {
+        m_pool.SetAdaptiveFaultCallback(&m_jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+    } else {
+        m_pool.SetAdaptiveFaultCallback(nullptr, nullptr);
+    }
     m_initialized = true;
     m_pluginsLoaded = false;
     if (m_autoLoadPlugins) {
@@ -1993,6 +1998,7 @@ int ClientScriptRuntime::Shutdown() noexcept {
         }
     } catch (...) {
     }
+    m_jit.SetSuppressPromotion(true);
     m_pool.EnterShutdownMode();
     m_pool.DrainAndRelease();
     m_lastRemainingRefs = m_engine.Shutdown();
@@ -2092,6 +2098,7 @@ void ClientScriptRuntime::OnRedraw(float time, int intermission) {
     if (!m_initialized) {
         return;
     }
+    m_jit.NotifyFrameBoundary();
     SyncBudgetFromHost();
     const auto t0 = std::chrono::steady_clock::now();
     if (intermission == 0) {

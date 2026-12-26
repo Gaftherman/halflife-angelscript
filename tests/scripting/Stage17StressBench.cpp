@@ -381,7 +381,11 @@ struct Stage17Env {
             opts.tier2BackedgeThreshold = tier2Backedge;
         }
         Require(jit.Attach(*engine, opts, err, &desc), "jit.Attach failed: " + err);
-        pool.SetFastJitPolicy(jit.IsAttached() && mode != JitMode::Off, mode == JitMode::SafeFast);
+        pool.SetFastJitPolicy(jit.IsAttached() && mode != JitMode::Off,
+                              mode == JitMode::SafeFast || mode == JitMode::AdaptiveAuto);
+        if (mode == JitMode::AdaptiveAuto) {
+            pool.SetAdaptiveFaultCallback(&jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+        }
     }
 
     ~Stage17Env() {
@@ -1040,6 +1044,7 @@ void RunStressA(const BenchOptions& opt) {
     Stage17Env env0(JitMode::Off);
     Stage17Env env1(JitMode::SafeFast);
     Stage17Env env2(JitMode::MaxPerf);
+    Stage17Env env3(JitMode::AdaptiveAuto);
     auto setupEnv = [&](Stage17Env& env, asIScriptFunction*& initFn, asIScriptFunction*& runFn,
                         asIScriptFunction*& ghFn, asIScriptFunction*& gxFn) {
         asIScriptModule* mod = env.BuildModule("s17_sa", kCode);
@@ -1050,20 +1055,25 @@ void RunStressA(const BenchOptions& opt) {
         Require(env.pool.ExecuteFunction(*initFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, kEntities); })
                         .status == ExecutionStatus::Ok,
                 "StressA init failed");
-        Require(env.pool.ExecuteFunction(*runFn, 1, false,
-                                         [](asIScriptContext& c) {
-                                             c.SetArgDWord(0, 2);
-                                             c.SetArgFloat(1, kDt);
-                                         })
-                        .status == ExecutionStatus::Ok,
-                "StressA warmup failed");
+        for (int w = 0; w < 4; ++w) {
+            Require(env.pool.ExecuteFunction(*runFn, 1, false,
+                                             [](asIScriptContext& c) {
+                                                 c.SetArgDWord(0, 2);
+                                                 c.SetArgFloat(1, kDt);
+                                             })
+                            .status == ExecutionStatus::Ok,
+                    "StressA warmup failed");
+            env.jit.NotifyFrameBoundary();
+        }
     };
     asIScriptFunction *i0 = nullptr, *r0 = nullptr, *gh0 = nullptr, *gx0 = nullptr;
     asIScriptFunction *i1 = nullptr, *r1 = nullptr, *gh1 = nullptr, *gx1 = nullptr;
     asIScriptFunction *i2 = nullptr, *r2 = nullptr, *gh2 = nullptr, *gx2 = nullptr;
+    asIScriptFunction *i3 = nullptr, *r3 = nullptr, *gh3 = nullptr, *gx3 = nullptr;
     setupEnv(env0, i0, r0, gh0, gx0);
     setupEnv(env1, i1, r1, gh1, gx1);
     setupEnv(env2, i2, r2, gh2, gx2);
+    setupEnv(env3, i3, r3, gh3, gx3);
 
     // Warmup C++ references.
     resetCppMin();
@@ -1074,10 +1084,10 @@ void RunStressA(const BenchOptions& opt) {
     }
     (void)refSum;
 
-    std::vector<double> sMin, sEq, sM0, sM1, sM2;
-    std::vector<float> sums(5, 0.0f);
+    std::vector<double> sMin, sEq, sM0, sM1, sM2, sM3;
+    std::vector<float> sums(6, 0.0f);
     std::mt19937 rng(opt.seed);
-    std::vector<int> order = {0, 1, 2, 3, 4};
+    std::vector<int> order = {0, 1, 2, 3, 4, 5};
     for (int rd = 0; rd < opt.rounds; ++rd) {
         std::shuffle(order.begin(), order.end(), rng);
         for (int slot : order) {
@@ -1109,9 +1119,9 @@ void RunStressA(const BenchOptions& opt) {
                 sEq.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / (kEntities * kTicks));
                 sums[1] = acc;
             } else {
-                Stage17Env& env = (slot == 2) ? env0 : ((slot == 3) ? env1 : env2);
-                asIScriptFunction* initFn = (slot == 2) ? i0 : ((slot == 3) ? i1 : i2);
-                asIScriptFunction* runFn = (slot == 2) ? r0 : ((slot == 3) ? r1 : r2);
+                Stage17Env& env = (slot == 2) ? env0 : ((slot == 3) ? env1 : ((slot == 4) ? env2 : env3));
+                asIScriptFunction* initFn = (slot == 2) ? i0 : ((slot == 3) ? i1 : ((slot == 4) ? i2 : i3));
+                asIScriptFunction* runFn = (slot == 2) ? r0 : ((slot == 3) ? r1 : ((slot == 4) ? r2 : r3));
                 env.pool.ExecuteFunction(*initFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, kEntities); });
                 float acc = 0.0f;
                 const auto t0 = std::chrono::steady_clock::now();
@@ -1131,15 +1141,18 @@ void RunStressA(const BenchOptions& opt) {
                 } else if (slot == 3) {
                     sM1.push_back(ns);
                     sums[3] = acc;
-                } else {
+                } else if (slot == 4) {
                     sM2.push_back(ns);
                     sums[4] = acc;
+                } else {
+                    sM3.push_back(ns);
+                    sums[5] = acc;
                 }
             }
         }
     }
     Require(ApproxEq(sums[0], sums[1], 1e-3) && ApproxEq(sums[1], sums[2], 1e-3) && ApproxEq(sums[2], sums[3], 1e-3) &&
-                ApproxEq(sums[2], sums[4], 1e-3),
+                ApproxEq(sums[2], sums[4], 1e-3) && ApproxEq(sums[2], sums[5], 1e-3),
             "StressA aggregate checksum mismatch");
     // Per-object state verification across all 1000 entities.
     for (int i = 0; i < kEntities; i += 17) {
@@ -1177,19 +1190,24 @@ void RunStressA(const BenchOptions& opt) {
     const BenchStats stM0 = SummarizeSamples(sM0);
     const BenchStats stM1 = SummarizeSamples(sM1);
     const BenchStats stM2 = SummarizeSamples(sM2);
+    const BenchStats stM3 = SummarizeSamples(sM3);
     RecordJsonCase("stressA_het_ent", "cpp_min", sMin, stMin);
     RecordJsonCase("stressA_het_ent", "cpp_equiv", sEq, stEq);
     RecordJsonCase("stressA_het_ent", "m0", sM0, stM0);
     RecordJsonCase("stressA_het_ent", "m1", sM1, stM1);
     RecordJsonCase("stressA_het_ent", "m2", sM2, stM2);
+    RecordJsonCase("stressA_het_ent", "m3", sM3, stM3);
     const auto a2Stats = env2.jit.GetStats();
+    const auto a3Stats = env3.jit.GetStats();
     std::cout << "[stage17][stressA_het_ent] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
               << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
-              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
-              << "x inlined=" << a2Stats.inlinedCallees << " hoisted=" << a2Stats.hoistedGuards
-              << " intr=" << a2Stats.intrinsicHits << " pic=" << a2Stats.picSites
-              << " bytes=" << a2Stats.activeCodeBytes << " comp_us=" << a2Stats.compileUs << " sum=" << sums[4] << "\n";
+              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m3=" << stM3.median << "ns(iqr=" << stM3.iqr
+              << ") m3_of_m2=" << (100.0 * stM2.median / stM3.median) << "% m3_promo=" << a3Stats.autoPromotions
+              << " m2/eq=" << (stM2.median / stEq.median) << "x inlined=" << a2Stats.inlinedCallees
+              << " hoisted=" << a2Stats.hoistedGuards << " intr=" << a2Stats.intrinsicHits
+              << " pic=" << a2Stats.picSites << " bytes=" << a2Stats.activeCodeBytes << " comp_us=" << a2Stats.compileUs
+              << " sum=" << sums[4] << "\n";
 }
 
 void RunStressB(const BenchOptions& opt) {
@@ -1211,24 +1229,30 @@ void RunStressB(const BenchOptions& opt) {
     Stage17Env env0(JitMode::Off);
     Stage17Env env1(JitMode::SafeFast);
     Stage17Env env2(JitMode::MaxPerf);
+    Stage17Env env3(JitMode::AdaptiveAuto);
     asIScriptFunction* f0 = env0.BuildModule("s17_sb", kCode)->GetFunctionByName("RunBursts");
     asIScriptFunction* f1 = env1.BuildModule("s17_sb", kCode)->GetFunctionByName("RunBursts");
     asIScriptFunction* f2 = env2.BuildModule("s17_sb", kCode)->GetFunctionByName("RunBursts");
+    asIScriptFunction* f3 = env3.BuildModule("s17_sb", kCode)->GetFunctionByName("RunBursts");
     auto warm = [](Stage17Env& env, asIScriptFunction* fn) {
-        env.pool.ExecuteFunction(*fn, 1, false, [](asIScriptContext& c) {
-            c.SetArgDWord(0, 64);
-            c.SetArgDWord(1, 0);
-        });
+        for (int w = 0; w < 4; ++w) {
+            env.pool.ExecuteFunction(*fn, 1, false, [](asIScriptContext& c) {
+                c.SetArgDWord(0, 64);
+                c.SetArgDWord(1, 0);
+            });
+        }
+        env.jit.NotifyFrameBoundary();
     };
     warm(env0, f0);
     warm(env1, f1);
     warm(env2, f2);
+    warm(env3, f3);
 
     const int seedOff = static_cast<int>(opt.seed & 1023u);
-    std::vector<double> sEq, sM0, sM1, sM2;
-    std::vector<float> sums(4, 0.0f);
+    std::vector<double> sEq, sM0, sM1, sM2, sM3;
+    std::vector<float> sums(5, 0.0f);
     std::mt19937 rng(opt.seed ^ 0xB00B1001u);
-    std::vector<int> order = {0, 1, 2, 3};
+    std::vector<int> order = {0, 1, 2, 3, 4};
     for (int rd = 0; rd < opt.rounds; ++rd) {
         std::shuffle(order.begin(), order.end(), rng);
         for (int slot : order) {
@@ -1247,8 +1271,8 @@ void RunStressB(const BenchOptions& opt) {
                 sEq.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / kBursts);
                 sums[0] = acc;
             } else {
-                Stage17Env& env = (slot == 1) ? env0 : ((slot == 2) ? env1 : env2);
-                asIScriptFunction* fn = (slot == 1) ? f0 : ((slot == 2) ? f1 : f2);
+                Stage17Env& env = (slot == 1) ? env0 : ((slot == 2) ? env1 : ((slot == 3) ? env2 : env3));
+                asIScriptFunction* fn = (slot == 1) ? f0 : ((slot == 2) ? f1 : ((slot == 3) ? f2 : f3));
                 float acc = 0.0f;
                 const auto t0 = std::chrono::steady_clock::now();
                 auto r = env.pool.ExecuteFunction(
@@ -1267,27 +1291,37 @@ void RunStressB(const BenchOptions& opt) {
                 } else if (slot == 2) {
                     sM1.push_back(ns);
                     sums[2] = acc;
-                } else {
+                } else if (slot == 3) {
                     sM2.push_back(ns);
                     sums[3] = acc;
+                } else {
+                    sM3.push_back(ns);
+                    sums[4] = acc;
                 }
             }
         }
     }
-    Require(ApproxEq(sums[0], sums[1], 1e-4) && ApproxEq(sums[0], sums[2], 1e-4) && ApproxEq(sums[0], sums[3], 1e-4),
+    Require(ApproxEq(sums[0], sums[1], 1e-4) && ApproxEq(sums[0], sums[2], 1e-4) && ApproxEq(sums[0], sums[3], 1e-4) &&
+                ApproxEq(sums[0], sums[4], 1e-4),
             "StressB checksum mismatch");
     const BenchStats stEq = SummarizeSamples(sEq);
     const BenchStats stM0 = SummarizeSamples(sM0);
     const BenchStats stM1 = SummarizeSamples(sM1);
     const BenchStats stM2 = SummarizeSamples(sM2);
+    const BenchStats stM3 = SummarizeSamples(sM3);
     RecordJsonCase("stressB_ray_aabb", "cpp_equiv", sEq, stEq);
     RecordJsonCase("stressB_ray_aabb", "m0", sM0, stM0);
     RecordJsonCase("stressB_ray_aabb", "m1", sM1, stM1);
     RecordJsonCase("stressB_ray_aabb", "m2", sM2, stM2);
+    RecordJsonCase("stressB_ray_aabb", "m3", sM3, stM3);
+    const auto b3Stats = env3.jit.GetStats();
     std::cout << "[stage17][stressB_ray_aabb] cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr
               << ") vm=" << stM0.median << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median
-              << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal
-              << ") m2/eq=" << (stM2.median / stEq.median) << "x sum=" << sums[3] << "\n";
+              << "ns(iqr=" << stM2.iqr << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m3=" << stM3.median
+              << "ns(iqr=" << stM3.iqr << ") m3_of_m2=" << (100.0 * stM2.median / stM3.median)
+              << "% m3_promo=" << b3Stats.autoPromotions << " m3_t2=" << b3Stats.tier2Functions
+              << " m3_fb=" << b3Stats.fallbackFunctions << " m2/eq=" << (stM2.median / stEq.median)
+              << "x sum=" << sums[3] << "\n";
 }
 
 void RunStressC(const BenchOptions& opt) {
@@ -1300,30 +1334,34 @@ void RunStressC(const BenchOptions& opt) {
     Stage17Env env0(JitMode::Off);
     Stage17Env env1(JitMode::SafeFast);
     Stage17Env env2(JitMode::MaxPerf);
+    Stage17Env env3(JitMode::AdaptiveAuto);
     asIScriptFunction* f0 = env0.BuildModule("s17_sc", kCode)->GetFunctionByName("ClientFrame");
     asIScriptFunction* f1 = env1.BuildModule("s17_sc", kCode)->GetFunctionByName("ClientFrame");
     asIScriptFunction* f2 = env2.BuildModule("s17_sc", kCode)->GetFunctionByName("ClientFrame");
+    asIScriptFunction* f3 = env3.BuildModule("s17_sc", kCode)->GetFunctionByName("ClientFrame");
     auto warm = [](Stage17Env& env, asIScriptFunction* fn) {
         g_clientAccum = 0.0f;
         g_clientDt = 0.016f;
-        for (int w = 0; w < 32; ++w) {
+        for (int w = 0; w < 64; ++w) {
             g_clientFrame = w;
             env.pool.ExecuteVoidNoArgFast(*fn, nullptr, 1);
         }
+        env.jit.NotifyFrameBoundary();
     };
     warm(env0, f0);
     warm(env1, f1);
     warm(env2, f2);
+    warm(env3, f3);
     for (int w = 0; w < 32; ++w) {
         g_clientFrame = w;
         CppClientFrameMin();
         CppClientFrameEquiv();
     }
 
-    std::vector<double> sMin, sEq, sM0, sM1, sM2;
-    std::vector<float> sums(5, 0.0f);
+    std::vector<double> sMin, sEq, sM0, sM1, sM2, sM3;
+    std::vector<float> sums(6, 0.0f);
     std::mt19937 rng(opt.seed ^ 0xC00C2002u);
-    std::vector<int> order = {0, 1, 2, 3, 4};
+    std::vector<int> order = {0, 1, 2, 3, 4, 5};
     for (int rd = 0; rd < opt.rounds; ++rd) {
         std::shuffle(order.begin(), order.end(), rng);
         for (int slot : order) {
@@ -1342,8 +1380,8 @@ void RunStressC(const BenchOptions& opt) {
                     CppClientFrameEquiv();
                 }
             } else {
-                Stage17Env& env = (slot == 2) ? env0 : ((slot == 3) ? env1 : env2);
-                asIScriptFunction* fn = (slot == 2) ? f0 : ((slot == 3) ? f1 : f2);
+                Stage17Env& env = (slot == 2) ? env0 : ((slot == 3) ? env1 : ((slot == 4) ? env2 : env3));
+                asIScriptFunction* fn = (slot == 2) ? f0 : ((slot == 3) ? f1 : ((slot == 4) ? f2 : f3));
                 for (int f = 0; f < kFrames; ++f) {
                     g_clientFrame = f;
                     ok = ok && (env.pool.ExecuteVoidNoArgFast(*fn, nullptr, 1) == ExecutionStatus::Ok);
@@ -1361,31 +1399,38 @@ void RunStressC(const BenchOptions& opt) {
                 sM0.push_back(ns);
             } else if (slot == 3) {
                 sM1.push_back(ns);
-            } else {
+            } else if (slot == 4) {
                 sM2.push_back(ns);
+            } else {
+                sM3.push_back(ns);
             }
         }
     }
     Require(ApproxEq(sums[0], sums[1], 1e-4) && ApproxEq(sums[0], sums[2], 1e-4) && ApproxEq(sums[0], sums[3], 1e-4) &&
-                ApproxEq(sums[0], sums[4], 1e-4),
+                ApproxEq(sums[0], sums[4], 1e-4) && ApproxEq(sums[0], sums[5], 1e-4),
             "StressC checksum mismatch");
     const BenchStats stMin = SummarizeSamples(sMin);
     const BenchStats stEq = SummarizeSamples(sEq);
     const BenchStats stM0 = SummarizeSamples(sM0);
     const BenchStats stM1 = SummarizeSamples(sM1);
     const BenchStats stM2 = SummarizeSamples(sM2);
+    const BenchStats stM3 = SummarizeSamples(sM3);
     RecordJsonCase("stressC_client_frame", "cpp_min", sMin, stMin);
     RecordJsonCase("stressC_client_frame", "cpp_equiv", sEq, stEq);
     RecordJsonCase("stressC_client_frame", "m0", sM0, stM0);
     RecordJsonCase("stressC_client_frame", "m1", sM1, stM1);
     RecordJsonCase("stressC_client_frame", "m2", sM2, stM2);
+    RecordJsonCase("stressC_client_frame", "m3", sM3, stM3);
     const auto m2Stats = env2.jit.GetStats();
+    const auto m3Stats = env3.jit.GetStats();
     std::cout << "[stage17][stressC_client_frame] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
               << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
-              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
-              << "x thin=" << m2Stats.thinEntries << " miss=" << m2Stats.thinMisses << " comp_us=" << m2Stats.compileUs
-              << " sum=" << sums[4] << "\n";
+              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m3=" << stM3.median << "ns(iqr=" << stM3.iqr
+              << ") m3_of_m2=" << (100.0 * stM2.median / stM3.median) << "% m3_thin=" << m3Stats.thinEntries
+              << " m3_promo=" << m3Stats.autoPromotions << " m3_t2=" << m3Stats.tier2Functions
+              << " m2/eq=" << (stM2.median / stEq.median) << "x thin=" << m2Stats.thinEntries
+              << " miss=" << m2Stats.thinMisses << " comp_us=" << m2Stats.compileUs << " sum=" << sums[4] << "\n";
 }
 
 void RunStressD(const BenchOptions& opt) {
@@ -1461,6 +1506,8 @@ void RunStressD(const BenchOptions& opt) {
     StressDEnv d0(JitMode::Off, kCode);
     StressDEnv d1(JitMode::SafeFast, kCode);
     StressDEnv d2(JitMode::MaxPerf, kCode);
+    StressDEnv d3(JitMode::AdaptiveAuto, kCode);
+    d3.env.jit.NotifyFrameBoundary();
     StressDEnv d2b(JitMode::MaxPerf, kCode);
 
     for (int w = 0; w < 64; ++w) {
@@ -1468,10 +1515,10 @@ void RunStressD(const BenchOptions& opt) {
         cppHeap[static_cast<std::size_t>(w % kEnts)]->Think();
     }
 
-    const int maxSlots = opt.aaCheck ? 6 : 5;
+    const int maxSlots = opt.aaCheck ? 7 : 6;
     std::vector<int> order(static_cast<std::size_t>(maxSlots));
     std::iota(order.begin(), order.end(), 0);
-    std::vector<double> sMin, sEq, sM0, sM1, sM2, sM2b;
+    std::vector<double> sMin, sEq, sM0, sM1, sM2, sM3, sM2b;
     std::mt19937 rng(opt.seed ^ 0xD00D3003u);
 
     for (int rd = 0; rd < opt.rounds; ++rd) {
@@ -1499,7 +1546,7 @@ void RunStressD(const BenchOptions& opt) {
                 const auto t1 = std::chrono::steady_clock::now();
                 sEq.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / kCalls);
             } else {
-                StressDEnv& sd = (slot == 2) ? d0 : ((slot == 3) ? d1 : ((slot == 4) ? d2 : d2b));
+                StressDEnv& sd = (slot == 2) ? d0 : ((slot == 3) ? d1 : ((slot == 4) ? d2 : ((slot == 5) ? d3 : d2b)));
                 sd.ResetAll();
                 const auto t0 = std::chrono::steady_clock::now();
                 for (int i = 0; i < kCalls; ++i) {
@@ -1516,6 +1563,8 @@ void RunStressD(const BenchOptions& opt) {
                     sM1.push_back(ns);
                 } else if (slot == 4) {
                     sM2.push_back(ns);
+                } else if (slot == 5) {
+                    sM3.push_back(ns);
                 } else {
                     sM2b.push_back(ns);
                 }
@@ -1532,6 +1581,7 @@ void RunStressD(const BenchOptions& opt) {
     d0.VerifyAll(expectedPerObj, "m0");
     d1.VerifyAll(expectedPerObj, "m1");
     d2.VerifyAll(expectedPerObj, "m2");
+    d3.VerifyAll(expectedPerObj, "m3");
     if (opt.aaCheck) {
         d2b.VerifyAll(expectedPerObj, "m2_aa");
     }
@@ -1544,17 +1594,22 @@ void RunStressD(const BenchOptions& opt) {
     const BenchStats stM0 = SummarizeSamples(sM0);
     const BenchStats stM1 = SummarizeSamples(sM1);
     const BenchStats stM2 = SummarizeSamples(sM2);
+    const BenchStats stM3 = SummarizeSamples(sM3);
     RecordJsonCase("stressD_think_500", "cpp_min", sMin, stMin);
     RecordJsonCase("stressD_think_500", "cpp_equiv", sEq, stEq);
     RecordJsonCase("stressD_think_500", "m0", sM0, stM0);
     RecordJsonCase("stressD_think_500", "m1", sM1, stM1);
     RecordJsonCase("stressD_think_500", "m2", sM2, stM2);
+    RecordJsonCase("stressD_think_500", "m3", sM3, stM3);
     const auto d2Stats = d2.env.jit.GetStats();
+    const auto d3Stats = d3.env.jit.GetStats();
     std::cout << "[stage17][stressD_think_500] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
               << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
-              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m2/eq=" << (stM2.median / stEq.median)
-              << "x thin=" << d2Stats.thinEntries << " miss=" << d2Stats.thinMisses << " comp_us=" << d2Stats.compileUs;
+              << ",min=" << stM2.minVal << ",max=" << stM2.maxVal << ") m3=" << stM3.median << "ns(iqr=" << stM3.iqr
+              << ") m3_of_m2=" << (100.0 * stM2.median / stM3.median) << "% m3_thin=" << d3Stats.thinEntries
+              << " m2/eq=" << (stM2.median / stEq.median) << "x thin=" << d2Stats.thinEntries
+              << " miss=" << d2Stats.thinMisses << " comp_us=" << d2Stats.compileUs;
     if (opt.aaCheck) {
         const BenchStats stM2b = SummarizeSamples(sM2b);
         RecordJsonCase("stressD_think_500", "m2_aa", sM2b, stM2b);
@@ -1758,6 +1813,7 @@ void TestArrayLicmAndRefcountElisionEdgeCases() {
 
 int main(int argc, char** argv) {
     using namespace hl::scripting::tests::stage17_stress;
+    std::cout << std::unitbuf;
     InitTargets();
     TestCallIntfSpeculativeGuardSubclass();
     TestCallIntfInlineCrossModuleReload();

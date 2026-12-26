@@ -110,6 +110,8 @@ int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall&
 
 bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepared, asIScriptObject* obj) noexcept;
 
+bool IsPreparedCallEpochStale(const PreparedFastCall& prepared) noexcept;
+
 int ExecuteFastJitCall(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asIScriptObject* obj, const FastJitArg* args,
                        std::size_t argCount, FastJitReturn* outRet, bool allowSuspendPoll) noexcept;
 

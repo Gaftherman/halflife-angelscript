@@ -265,7 +265,8 @@ bool AnalyzeDirectNativeCall(asCScriptFunction* callee, const JitConfig& config,
 bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativePlan& plan,
                                   const asmjit::x86::Gp& regsPtr, const asmjit::x86::Gp& objReg,
                                   const std::vector<DirectNativeLoadedArg>& loaded, const asDWORD* ip,
-                                  const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel) {
+                                  const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel,
+                                  bool* outUsedExitLabel) {
     auto regMem = [&](std::size_t off, std::uint32_t sz) noexcept {
         return asmjit::x86::ptr(regsPtr, static_cast<std::int32_t>(off), sz);
     };
@@ -293,9 +294,13 @@ bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativeP
     const bool omitCtxObserve =
         (effFlags & NativeEffectFlags::kNoContextObserve) != 0 && (effFlags & NativeEffectFlags::kNoReentry) != 0;
     const bool omitThrowCheck = (effFlags & NativeEffectFlags::kNoThrow) != 0 && omitCtxObserve;
+    const bool checkSuspend = config.backedgeSuspendPoll && !config.ignoreSuspend;
+    if (outUsedExitLabel != nullptr) {
+        *outUsedExitLabel = (!omitThrowCheck || checkSuspend);
+    }
 
     asmjit::x86::Gp ctx;
-    if (!omitCtxObserve || !omitThrowCheck) {
+    if (!omitCtxObserve || !omitThrowCheck || checkSuspend) {
         ctx = cc.new_gp_ptr("dc_ctx");
         cc.mov(ctx, regMem(kRegCtx, static_cast<std::uint32_t>(kPtrBytes)));
     }
