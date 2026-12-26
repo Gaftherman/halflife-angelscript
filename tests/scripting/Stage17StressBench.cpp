@@ -162,6 +162,10 @@ HL_S17_NOINLINE void MutateAliasedPair(const AliasedPair& inPair, int delta, Ali
     outPair.b = inPair.b + static_cast<float>(delta) * 0.25f;
 }
 
+HL_S17_NOINLINE void BumpIntOut(int& outVal) noexcept {
+    outVal = static_cast<int>(static_cast<std::uint32_t>(outVal) * 3u + 5u);
+}
+
 float g_clientAccum = 0.0f;
 float g_clientDt = 0.016f;
 int g_clientFrame = 0;
@@ -316,6 +320,8 @@ struct Stage17Env {
         Require(engine->RegisterGlobalFunction("void MutateAliasedPair(const AliasedPair &in, int, AliasedPair &out)",
                                                asFUNCTION(MutateAliasedPair), asCALL_CDECL) >= 0,
                 "MutateAliasedPair");
+        Require(engine->RegisterGlobalFunction("void BumpIntOut(int &out)", asFUNCTION(BumpIntOut), asCALL_CDECL) >= 0,
+                "BumpIntOut");
 
         Require(
             engine->RegisterGlobalFunction("void ClientAccumAdd(float)", asFUNCTION(ClientAccumAdd), asCALL_CDECL) >= 0,
@@ -577,15 +583,18 @@ void TestSelectiveNativeSyncAliasing() {
             p.a = 7;
             p.b = 1.5f;
             int localKeep = 13;
+            int localAliased = 4;
             float localFloat = 2.5f;
             float acc = 0.0f;
             for (int i = 0; i < n; ++i) {
                 AliasedPair nextP;
                 MutateAliasedPair(p, i & 7, nextP);
                 p = nextP;
+                localAliased += 1;
+                BumpIntOut(localAliased);
                 localKeep += 3;
                 localFloat += 0.5f;
-                acc += float(p.a) * 0.01f + p.b + float(localKeep) * 0.1f + localFloat + pev.health * 0.001f;
+                acc += float(p.a) * 0.01f + p.b + float(localKeep) * 0.1f + float(localAliased) * 0.001f + localFloat + pev.health * 0.001f;
             }
             return acc;
         }
@@ -596,6 +605,7 @@ void TestSelectiveNativeSyncAliasing() {
         env.vars.health = 80.0f;
         asIScriptModule* mod = env.BuildModule("s17_alias", kCode);
         asIScriptFunction* fn = mod->GetFunctionByName("TestAlias");
+        const int initialRc = env.entVars->refCount;
         for (int r = 0; r < 10; ++r) {
             auto res = env.pool.ExecuteFunction(
                 *fn, 1, false,
@@ -606,6 +616,7 @@ void TestSelectiveNativeSyncAliasing() {
                 [&](asIScriptContext& c) { outVal = c.GetReturnFloat(); });
             Require(res.status == ExecutionStatus::Ok, "TestAlias failed: " + res.diagnostic);
         }
+        Require(env.entVars->refCount == initialRc, "entVars refCount leaked after JIT release");
     };
 
     float v0 = 0, v1 = 0, v2 = 0;
@@ -670,6 +681,7 @@ void TestPreparedFastCallLeafAndNonLeaf() {
     rawCtx->Release();
     Require(staleRc == -1, "Expected stale PreparedFastCall to return -1 after jitFunction change");
     env.engine->DiscardModule("s17_pfc");
+    Require(jit::IsPreparedCallEpochStale(prep), "Expected IsPreparedCallEpochStale after DiscardModule");
     const ExecutionStatus discardedSt = env.pool.ExecutePreparedFastCall(prep, nullptr, 1, args, &ret);
     Require(discardedSt == ExecutionStatus::EngineError,
             "Expected EngineError for PreparedFastCall after DiscardModule");
@@ -1423,6 +1435,7 @@ void RunStressC(const BenchOptions& opt) {
     RecordJsonCase("stressC_client_frame", "m3", sM3, stM3);
     const auto m2Stats = env2.jit.GetStats();
     const auto m3Stats = env3.jit.GetStats();
+    Require(m2Stats.thinEntries > 0 && m3Stats.thinEntries > 0, "Expected thinEntries > 0 in StressC");
     std::cout << "[stage17][stressC_client_frame] cpp_min=" << stMin.median << "ns(iqr=" << stMin.iqr
               << ") cpp_equiv=" << stEq.median << "ns(iqr=" << stEq.iqr << ") vm=" << stM0.median
               << "ns m1=" << stM1.median << "ns(iqr=" << stM1.iqr << ") m2=" << stM2.median << "ns(iqr=" << stM2.iqr
