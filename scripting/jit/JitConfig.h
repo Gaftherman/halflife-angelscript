@@ -118,6 +118,7 @@ struct JitConfig {
     Vec3IntrinsicConfig vec3;
     std::vector<MathIntrinsicEntry> mathIntrinsics;
     std::vector<PodCtorEntry> podCtors;
+    std::vector<asPWORD> pureNoEntityDestroyFuncs;
     EntVarsIntrinsicConfig entVars;
 };
 

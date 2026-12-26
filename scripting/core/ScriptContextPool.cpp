@@ -123,11 +123,19 @@ bool ScriptContextPool::Attach(asIScriptEngine& engine, IGoldSrcHost& host, cons
         return false;
     }
     m_callbacksInstalled = true;
+#ifdef HL_ENABLE_JIT
+    m_lastVoidFastFn = nullptr;
+    m_lastVoidFastPrepared.Clear();
+#endif
     return true;
 }
 
 void ScriptContextPool::EnterShutdownMode() noexcept {
     m_rejectContextRequests = true;
+#ifdef HL_ENABLE_JIT
+    m_lastVoidFastFn = nullptr;
+    m_lastVoidFastPrepared.Clear();
+#endif
 }
 
 void ScriptContextPool::ResetAfterEngineShutdown() noexcept {
@@ -142,6 +150,10 @@ void ScriptContextPool::ResetAfterEngineShutdown() noexcept {
     m_rejectContextRequests = false;
     m_activeBudget = nullptr;
     m_internalOwnsBudget = false;
+#ifdef HL_ENABLE_JIT
+    m_lastVoidFastFn = nullptr;
+    m_lastVoidFastPrepared.Clear();
+#endif
 }
 
 void ScriptContextPool::DetachCallbacks() noexcept {
@@ -152,6 +164,10 @@ void ScriptContextPool::DetachCallbacks() noexcept {
 }
 
 void ScriptContextPool::DrainAndRelease() noexcept {
+#ifdef HL_ENABLE_JIT
+    m_lastVoidFastFn = nullptr;
+    m_lastVoidFastPrepared.Clear();
+#endif
     if (m_fastCtx != nullptr) {
         m_fastCtx->ClearLineCallback();
         m_fastCtx->Release();
@@ -513,8 +529,100 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
     return status;
 }
 
+#ifdef HL_ENABLE_JIT
+ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFastCall& prepared, asIScriptObject* obj,
+                                                           std::uint64_t moduleId, const jit::FastJitArg* fastArgs,
+                                                           jit::FastJitReturn* fastRet) {
+    if (m_engine == nullptr) {
+        return ExecutionStatus::EngineError;
+    }
+    if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
+        return ExecutionStatus::DepthExceeded;
+    }
+    if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
+        if (m_fastCtx == nullptr) {
+            m_fastCtx = m_engine->CreateContext();
+            if (m_fastCtx != nullptr) {
+                if (m_fastCtx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL) < 0) {
+                    m_fastCtx->Release();
+                    m_fastCtx = nullptr;
+                } else {
+                    ++m_stats.totalCreated;
+                }
+            }
+        }
+        if (m_fastCtx != nullptr) {
+            if (prepared.isLeafPure && prepared.isLoopFree && m_activeBudget == nullptr) {
+                const int fastRc =
+                    jit::ExecutePreparedFastJitCall(m_fastCtx, prepared, obj, fastArgs, fastRet, m_fastSuspendPoll);
+                if (fastRc >= 0) {
+                    if (fastRc == 0) {
+                        return ExecutionStatus::Ok;
+                    }
+                    if (fastRc == 1) {
+                        ++m_stats.exceptionCount;
+                        return ExecutionStatus::Exception;
+                    }
+                    ++m_stats.timeoutCount;
+                    return ExecutionStatus::Timeout;
+                }
+                return ExecutionStatus::EngineError;
+            }
+            FrameGuard guard(this, moduleId, false);
+            const int fastRc =
+                jit::ExecutePreparedFastJitCall(m_fastCtx, prepared, obj, fastArgs, fastRet, m_fastSuspendPoll);
+            if (fastRc >= 0) {
+                if (m_scriptMsgOpen && m_host != nullptr) {
+                    if (fastRc == 0) {
+                        m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
+                    }
+                    m_scriptMsgOpen = false;
+                    m_host->MessageAbort();
+                }
+                if (fastRc == 0) {
+                    if (m_activeBudget != nullptr && m_activeBudget->timedOut) {
+                        ++m_stats.timeoutCount;
+                        return ExecutionStatus::Timeout;
+                    }
+                    return ExecutionStatus::Ok;
+                }
+                if (fastRc == 1) {
+                    ++m_stats.exceptionCount;
+                    return ExecutionStatus::Exception;
+                }
+                ++m_stats.timeoutCount;
+                return ExecutionStatus::Timeout;
+            }
+        }
+    }
+    return ExecutionStatus::EngineError;
+}
+#endif
+
 ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj,
                                                         std::uint64_t moduleId) {
+#ifdef HL_ENABLE_JIT
+    if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
+        if (m_lastVoidFastFn != &function || !m_lastVoidFastPrepared.valid) {
+            jit::PreparedFastCall p;
+            if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, p, obj)) {
+                m_lastVoidFastFn = &function;
+                m_lastVoidFastPrepared = p;
+            } else {
+                m_lastVoidFastFn = nullptr;
+                m_lastVoidFastPrepared.Clear();
+            }
+        }
+        if (m_lastVoidFastPrepared.valid) {
+            const ExecutionStatus st = ExecutePreparedFastCall(m_lastVoidFastPrepared, obj, moduleId, nullptr, nullptr);
+            if (st != ExecutionStatus::EngineError) {
+                return st;
+            }
+            m_lastVoidFastFn = nullptr;
+            m_lastVoidFastPrepared.Clear();
+        }
+    }
+#endif
     return ExecuteFastCall(function, obj, moduleId, nullptr, 0, nullptr);
 }
 
@@ -620,6 +728,10 @@ void ScriptContextPool::DiscardModuleBounded(const std::string& moduleName) {
     if (m_engine == nullptr || moduleName.empty()) {
         return;
     }
+#ifdef HL_ENABLE_JIT
+    m_lastVoidFastFn = nullptr;
+    m_lastVoidFastPrepared.Clear();
+#endif
 
     TlsPoolGuard tlsGuard(this, m_userRuntime);
     bool ownsBudget = false;

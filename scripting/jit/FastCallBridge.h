@@ -69,7 +69,38 @@ struct FastJitReturn {
     }
 };
 
+struct PreparedFastCall {
+    asIScriptFunction* func = nullptr;
+    asIScriptFunction* resolvedFunc = nullptr;
+    void* expectedObjType = nullptr;
+    asJITFunction jitFn = nullptr;
+    asDWORD* byteCode = nullptr;
+    std::uint32_t variableSpace = 0;
+    asUINT totalNeeded = 0;
+    int offsetWords = 0;
+    std::size_t argCount = 0;
+    FastJitArgKind argKinds[4] = {FastJitArgKind::I32, FastJitArgKind::I32, FastJitArgKind::I32, FastJitArgKind::I32};
+    bool argIsBool[4] = {false, false, false, false};
+    FastJitRetKind retKind = FastJitRetKind::Void;
+    bool hasObj = false;
+    bool isLeafPure = false;
+    bool isLoopFree = false;
+    bool valid = false;
+
+    void Clear() noexcept {
+        *this = PreparedFastCall{};
+    }
+};
+
+bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds, std::size_t argCount,
+                        FastJitRetKind retKind, PreparedFastCall& out, asIScriptObject* obj = nullptr) noexcept;
+
+bool ResolveSystemFunctionAddress(asIScriptFunction* rawFn, asPWORD& outAddr) noexcept;
+
 // Returns: 0 = Ok, 1 = Exception, 2 = Timeout/Aborted, -1 = Not eligible (use normal VM path).
+int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall& prepared, asIScriptObject* obj,
+                               const FastJitArg* args, FastJitReturn* outRet, bool allowSuspendPoll) noexcept;
+
 int ExecuteFastJitCall(asIScriptContext* rawCtx, asIScriptFunction* rawFn, asIScriptObject* obj, const FastJitArg* args,
                        std::size_t argCount, FastJitReturn* outRet, bool allowSuspendPoll) noexcept;
 

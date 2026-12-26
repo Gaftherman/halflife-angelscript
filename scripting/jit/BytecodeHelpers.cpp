@@ -46,17 +46,23 @@ void RecordPicEntry(JitInlineCacheSlot* slot, void* objTypeKey, asCScriptFunctio
         return;
     }
     int idx = -1;
-    if (slot->cachedType[0] == objTypeKey && objTypeKey != nullptr) {
-        idx = 0;
-    } else if (slot->cachedType[1] == objTypeKey && objTypeKey != nullptr) {
-        idx = 1;
-    } else if (slot->cachedFunc[0] == nullptr) {
-        idx = 0;
-    } else if (slot->cachedFunc[1] == nullptr) {
-        idx = 1;
-    } else {
-        idx = static_cast<int>(slot->nextVictim & 1u);
-        slot->nextVictim ^= 1u;
+    for (std::size_t i = 0; i < JitInlineCacheSlot::kPicWays; ++i) {
+        if (objTypeKey != nullptr && slot->cachedType[i] == objTypeKey) {
+            idx = static_cast<int>(i);
+            break;
+        }
+    }
+    if (idx < 0) {
+        for (std::size_t i = 0; i < JitInlineCacheSlot::kPicWays; ++i) {
+            if (slot->cachedFunc[i] == nullptr) {
+                idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (idx < 0) {
+        idx = static_cast<int>(slot->nextVictim & (JitInlineCacheSlot::kPicWays - 1u));
+        slot->nextVictim = static_cast<std::uint8_t>((slot->nextVictim + 1u) & (JitInlineCacheSlot::kPicWays - 1u));
     }
     slot->cachedType[idx] = objTypeKey;
     slot->cachedFunc[idx] = realFunc;
@@ -407,6 +413,66 @@ asDWORD JitFree(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, short 
     (void)varOffset;
     regs->programPointer = curIp;
     return 1u;
+}
+
+void JitReleaseObject(asSVMRegisters* regs, void* obj, asPWORD objTypePtr) {
+    if (regs == nullptr || obj == nullptr || objTypePtr == 0) {
+        return;
+    }
+    asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    if (ctx != nullptr && ctx->m_engine != nullptr) {
+        ctx->m_engine->ReleaseScriptObject(obj, reinterpret_cast<asITypeInfo*>(objTypePtr));
+    }
+}
+
+asDWORD JitExecRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr) {
+    asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    auto* objType = reinterpret_cast<asCObjectType*>(objTypePtr);
+    void** d = nullptr;
+    std::memcpy(&d, regs->stackPointer, sizeof(d));
+    regs->stackPointer += AS_PTR_SIZE;
+    void* s = nullptr;
+    std::memcpy(&s, regs->stackPointer, sizeof(s));
+    regs->programPointer = curIp;
+    if (d == nullptr) {
+        ctx->SetInternalException(TXT_NULL_POINTER_ACCESS);
+        return 1u;
+    }
+    if (objType != nullptr && !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE))) {
+        asSTypeBehaviour* beh = &objType->beh;
+        if (*d != s) {
+            if (*d != nullptr && beh->release) {
+                ctx->m_engine->CallObjectMethod(*d, beh->release);
+            }
+            if (s != nullptr && beh->addref) {
+                ctx->m_engine->CallObjectMethod(s, beh->addref);
+            }
+        }
+    }
+    *d = s;
+    return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
+}
+
+asDWORD JitExecRefCpyV(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, short varOffset) {
+    asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    auto* objType = reinterpret_cast<asCObjectType*>(objTypePtr);
+    void** d = reinterpret_cast<void**>(regs->stackFramePointer - varOffset);
+    void* s = nullptr;
+    std::memcpy(&s, regs->stackPointer, sizeof(s));
+    regs->programPointer = curIp;
+    if (objType != nullptr && !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE))) {
+        asSTypeBehaviour* beh = &objType->beh;
+        if (*d != s) {
+            if (*d != nullptr && beh->release) {
+                ctx->m_engine->CallObjectMethod(*d, beh->release);
+            }
+            if (s != nullptr && beh->addref) {
+                ctx->m_engine->CallObjectMethod(s, beh->addref);
+            }
+        }
+    }
+    *d = s;
+    return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
 }
 
 asDWORD JitRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr) {

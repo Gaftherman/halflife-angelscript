@@ -75,6 +75,10 @@ bool ScriptRuntime::EnsureInitialized(std::string& outError) {
     jitDescs.podCtors.push_back({"Task", jit::PodCtorKind::ZeroInit, static_cast<std::uint32_t>(sizeof(TaskValue)), 0});
     jitDescs.podCtors.push_back({"Task", jit::PodCtorKind::IntFloat, static_cast<std::uint32_t>(sizeof(TaskValue)), 0});
     jitDescs.directNativeNoThrow = true;
+    jitDescs.pureNoEntityDestroyDecls = {
+        "void UTIL_TraceLine(const Vector &in, const Vector &in, int, const EHANDLE &in, TraceResult &out)",
+        "void UTIL_TraceHull(const Vector &in, const Vector &in, int, int, const EHANDLE &in, TraceResult &out)",
+    };
     if (const EntVarsLayoutDesc* evLayout = m_host->GetEntVarsLayoutDesc(); evLayout != nullptr && evLayout->valid) {
         using FK = jit::EntVarsFieldKind;
         auto& ev = jitDescs.entVars;

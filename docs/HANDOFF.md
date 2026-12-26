@@ -30,7 +30,8 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 13 published SHA | `2ae24c82bca76d954e193a180735c3e8909cb336` (5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA) |
 | Stage 14 published SHA | `1d6174d903aec38a3dd087e4640c16120f306862` (5/5 workflows green; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage14-evidence/publish/RELEASE.md`) |
 | Stage 15 published SHA | `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461` (5/5 workflows green: `51852429146`, `51852429129`, `51852429208`, `51852429203`, `51852429159`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage15-evidence/publish/RELEASE.md`) |
-| Stage 16 working branch | `codex/hl1-stage16-jit-max-ceiling` (from `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`) |
+| Stage 16 published SHA | `92c6d2f9f25e353cd763e43fb3a45e28639ce114` (5/5 workflows green: `51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`) |
+| Stage 17 working branch | `codex/hl1-stage17-jit-deep-opt-stress` (from `92c6d2f9f25e353cd763e43fb3a45e28639ce114`) |
 | AOT archive branch (frozen) | `archive/hl1-aot-legacy` (`2ae24c82bca76d954e193a180735c3e8909cb336`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
@@ -85,7 +86,8 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 13 | **Finished, published, and verified** | Published at `2ae24c82bca76d954e193a180735c3e8909cb336`; 5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA. |
 | 14 | **Finished, published, and verified** | Published at `1d6174d903aec38a3dd087e4640c16120f306862`; 5/5 workflows green; evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage14-evidence/publish/RELEASE.md`. |
 | 15 | **Finished, published, and verified** | Published at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`; 5/5 workflows green (`51852429146`, `51852429129`, `51852429208`, `51852429203`, `51852429159`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage15-evidence/publish/RELEASE.md`. |
-| 16 | **In progress** | Branch `codex/hl1-stage16-jit-max-ceiling`; pre-commit 4-platform matrix, live 6-plugin Win32 HLDS `c1a3a` (`731/733` = `99.73%` Tier 2), and `check_code_hygiene.py` PASS; pending Design Review, Pass 1 Verifier, and publication. |
+| 16 | **Finished, published, and verified** | Published at `92c6d2f9f25e353cd763e43fb3a45e28639ce114`; 5/5 workflows green (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`. |
+| 17 | **In progress** | Branch `codex/hl1-stage17-jit-deep-opt-stress`; pre-commit 4-platform matrix, live 6-plugin Win32 HLDS `c1a3a` (`731/733` pre-reload, `760/762` post-reload, `inlined_callees=4`, `pic_sites=852/925`), and `check_code_hygiene.py` (`131` files) PASS; pending Design Review, Pass 1 Verifier, and publication. |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
 

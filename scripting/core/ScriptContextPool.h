@@ -9,6 +9,9 @@
 #include <vector>
 
 #include <angelscript.h>
+#ifdef HL_ENABLE_JIT
+#include "scripting/jit/FastCallBridge.h"
+#endif
 
 namespace hl::scripting {
 
@@ -131,6 +134,12 @@ public:
 
     ExecutionStatus ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj, std::uint64_t moduleId);
 
+#ifdef HL_ENABLE_JIT
+    ExecutionStatus ExecutePreparedFastCall(const jit::PreparedFastCall& prepared, asIScriptObject* obj,
+                                            std::uint64_t moduleId, const jit::FastJitArg* fastArgs,
+                                            jit::FastJitReturn* fastRet);
+#endif
+
     ExecutionStatus ExecuteFastCall(asIScriptFunction& function, asIScriptObject* obj, std::uint64_t moduleId,
                                     const void* fastArgs, std::size_t argCount, void* fastRet,
                                     const std::function<void(asIScriptContext&)>& prepareFallback = {},
@@ -171,6 +180,10 @@ private:
     asIScriptContext* m_fastCtx = nullptr;
     bool m_fastJitEnabled = false;
     bool m_fastSuspendPoll = true;
+#ifdef HL_ENABLE_JIT
+    asIScriptFunction* m_lastVoidFastFn = nullptr;
+    jit::PreparedFastCall m_lastVoidFastPrepared;
+#endif
     BudgetConfig m_config;
     PoolStats m_stats;
     std::vector<asIScriptContext*> m_pool;

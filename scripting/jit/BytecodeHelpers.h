@@ -14,12 +14,13 @@ void SetPollStepsCallback(PollStepsCallback cb) noexcept;
 PollStepsCallback GetPollStepsCallback() noexcept;
 
 struct JitInlineCacheSlot {
-    void* cachedType[2] = {nullptr, nullptr};
-    asCScriptFunction* cachedFunc[2] = {nullptr, nullptr};
-    asJITFunction cachedJit[2] = {nullptr, nullptr};
-    asDWORD cachedVarSpace[2] = {0, 0};
-    asDWORD cachedStackNeed[2] = {0, 0};
-    asDWORD* cachedBc[2] = {nullptr, nullptr};
+    static constexpr std::size_t kPicWays = 4;
+    void* cachedType[kPicWays] = {};
+    asCScriptFunction* cachedFunc[kPicWays] = {};
+    asJITFunction cachedJit[kPicWays] = {};
+    asDWORD cachedVarSpace[kPicWays] = {};
+    asDWORD cachedStackNeed[kPicWays] = {};
+    asDWORD* cachedBc[kPicWays] = {};
     int cachedBoundId = -1;
     std::uint8_t nextVictim = 0;
 };
@@ -42,6 +43,9 @@ asDWORD JitRet(asSVMRegisters* regs, asDWORD* curIp, asDWORD argWords);
 
 asDWORD JitAlloc(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, asDWORD ctorFuncId);
 asDWORD JitFree(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, short varOffset);
+void JitReleaseObject(asSVMRegisters* regs, void* obj, asPWORD objTypePtr);
+asDWORD JitExecRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr);
+asDWORD JitExecRefCpyV(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, short varOffset);
 asDWORD JitRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr);
 asDWORD JitRefCpyV(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, short varOffset);
 asDWORD JitCast(asSVMRegisters* regs, asDWORD* curIp, asDWORD typeId);

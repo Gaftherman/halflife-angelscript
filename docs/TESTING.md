@@ -258,3 +258,13 @@ Evidence root: `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage14
   - **Linux x86 `server-stage4-linux-x86` (GCC 13 `-m32` Release):** `20/20` CTest PASS (`68.96s`), `stage7` `jit_maxperf=43.52ns`, `stage8` M2 `3.54ns`, `stage9` M2 `3.56ns` (`as_think_fast=24.81ns`).
   - **Linux x64 `stage4-linux-x64-jit-sanitizers` (ASan/LSan/UBSan `RelWithDebInfo`):** `23/23` CTest PASS (`132.02s`, **0 findings** after `FastCallBridge` zero-arg polish; initial run `137.37s`, **0 findings**).
 - **Hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` PASS (`130` first-party files, zero HL1 literals in `scripting/jit/` or `scripting/core/`).
+
+## Stage 17 Pre-Commit Verification (`codex/hl1-stage17-jit-deep-opt-stress`)
+
+- **New test target (`stage17_stress_bench`):** Runs `TestCallIntfSpeculativeGuardSubclass`, `TestCallIntfInlineCrossModuleReload`, `TestSelectiveNativeSyncAliasing`, and `TestPreparedFastCallLeafAndNonLeaf`, plus `--bench` anti-cheat stress benchmarks (`stressA_het_ent`, `stressB_ray_aabb`, `stressC_client_frame`, `stressD_think_500`) comparing Mode 0/1/2 against `HL_S17_NOINLINE` C++ baselines with checksum parity.
+- **Pre-commit matrix:**
+  - **Win32 `server-stage4-win32` (Release `/MT`):** `21/21` CTest PASS; `stage17_stress_bench` rebuilt and re-verified (`35.45s`) plus `--bench` PASS after final edit. Live 6-plugin `hlds.exe` `c1a3a` PASS with `as_plugin_reload weapon_glock`, `remaining_refs=0`, exit `0`: Mode 1 `compiled_funcs=21 tier2_funcs=3 osr_upgrades=3 fallback_funcs=0 direct_native=31`; Mode 2 pre-reload `compiled_funcs=733 tier2_funcs=731 (99.73%) fallback_funcs=0 intrinsics=214 direct_native=1044 direct_jit_calls=22 pic_sites=852 inlined_callees=4 fast_entries=4`, post-reload `compiled_funcs=762 tier2_funcs=760 (99.74%)`.
+  - **Win64 `stage4-win64-jit` (Release `/MT` x64):** `24/24` CTest PASS (`45.88s`); `stage17_stress_bench` rebuilt and re-verified (`1.20s`) plus `--bench` PASS after final edit.
+  - **Linux x86 `server-stage4-linux-x86` (GCC 13 `-m32` Release):** `21/21` CTest PASS (`68.44s`), including `stage16` (`inlined=3 pic_sites=2`), `stage17`, `stage7`, `stage8`, `stage9`, and `stage11`.
+  - **Linux x64 `stage4-linux-x64-jit-sanitizers` (ASan/LSan/UBSan `RelWithDebInfo`):** `24/24` CTest PASS (initial `23/24`; `stage17_stress_bench` UBSan/ASan fixes re-verified clean including `--bench`, **0 findings**).
+- **Hygiene:** `python tools/check_code_hygiene.py --source-root . --require-clang-format` PASS (`131` first-party files, `0` HL1 literals in `scripting/jit/` or `scripting/core/`).

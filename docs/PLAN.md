@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 15 are finished, verified, and published on `exp/angelscript-hl1` at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461` (with `archive/hl1-aot-legacy` frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`). Stage 16 is in progress on `codex/hl1-stage16-jit-max-ceiling`.
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 16 are finished, verified, and published on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a45e28639ce114` (with `archive/hl1-aot-legacy` frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`). Stage 17 is in progress on `codex/hl1-stage17-jit-deep-opt-stress`.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -21,7 +21,10 @@ This project prepares a mod on Valve's original Half-Life 1 SDK with official An
 | 13. Named namespaces, 1:1 client API, docs | 12 | Finished, published, and verified at `2ae24c82bca76d954e193a180735c3e8909cb336`; 5/5 workflows green; `archive/hl1-aot-legacy` frozen at the same SHA |
 | 14. Clean-room unified AsmJit JIT | 13 | Finished, published, and verified at `1d6174d903aec38a3dd087e4640c16120f306862`; 5/5 workflows green; `external/asmjit` (Zlib) at `c5e044a02494a0f01c2399940b7cd50e59880d67`, offline AOT removed |
 | 15. Tiered SSA/SIMD AsmJit optimizer | 14 | Finished, published, and verified at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`; 5/5 workflows green |
-| 16. Max-ceiling Tier 2 AsmJit & Win64 | 15 | In progress; universal Tier 2 coverage, small-callee inlining, direct JIT-to-JIT, 2-way PICs, virtualized `valueRegister`, AVX2+FMA, generalized `FastCallBridge`, and Win64 4th platform (`stage4-win64-jit`) |
+| 16. Max-ceiling Tier 2 AsmJit & Win64 | 15 | Finished, published, and verified at `92c6d2f9f25e353cd763e43fb3a45e28639ce114`; 5/5 workflows green (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`) |
+| 17. Deep Tier 2 opt & stress suite | 16 | In progress; speculative `CALLINTF` inlining, in-Tier2 `REFCPY`/`RefCpyV`/`FREE`, 4-way PICs, virtual `PreparedFastCall`, `pureNoEntityDestroyFuncs` LICM, selective native sync, and `stage17_stress_bench` |
+| 18. Full weapon category port | 17 | Planned; all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind `HL_SCRIPTED_WEAPONS` |
+| 19. Full items & chargers port | 18 | Planned; all HL1 items and chargers behind `HL_SCRIPTED_ITEMS` |
 
 See [Build](BUILD.md) for compilation paths, [Testing](TESTING.md) for required evidence, and [Handoff](HANDOFF.md) for roles, history, and closure records.
 
@@ -197,10 +200,25 @@ Stage 12 completed, published, and passed 5/5 CI workflows at `a642a52a45d11fe65
 5. Add `stage15_jit_opt_tests` covering `Vector`/NaN/math, direct native calls, exception propagation, OSR, `TIMEOUT`, `ExecuteVoidNoArgFast`, and `TestEntVarsHoistedLoop`.
 6. Published and verified on `exp/angelscript-hl1` at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461` with 5/5 green CI runs (`51852429146`, `51852429129`, `51852429208`, `51852429203`, `51852429159`).
 
-## Stage 16. Maximum-Ceiling Tier 2 AsmJit and Win64 4th Platform (In Progress)
+## Stage 16. Maximum-Ceiling Tier 2 AsmJit and Win64 4th Platform (Finished)
+
+Published and verified on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a45e28639ce114` with 5/5 green CI runs (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`). Evidence lives at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`.
 
 1. Share direct native call lowering (`scripting/jit/EmitCalls.{h,cpp}`) across Tier 1 and Tier 2, saving/restoring `ctx->m_callingSystemFunction` so `SetException` works under direct calls.
 2. Expand `EmitTier2.cpp` to universal opcode coverage (`731/733` = `99.73%` Tier 2 on live 6-plugin HLDS `c1a3a` Mode 2 with `fallback_funcs=0`), small-callee inlining with cross-module invalidation, direct JIT-to-JIT calls, 2-way PICs for `CALLINTF`/`CALLBND`, virtualized `valueRegister`, AVX2+FMA fusion, `thisReg` caching, `MULIi` shift reduction, and `SetV1`/`SetV2` `floatRegs` handling.
 3. Generalize `FastCallBridge` (`ExecuteFastJitCall`) to 0..4 typed args and `Void`/`I32`/`F32`/`Bool` returns with a zero-arg/void fast branch.
 4. Add `stage4-win64-jit` preset in `CMakePresets.json` (4th platform, `23/23` CTest PASS) and `tests/scripting/Stage16EntityJitTests.cpp` (`stage16_entity_jit_tests`).
-5. Complete Design Review, independent 6-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
+
+## Stage 17. Deep Tier 2 Optimization and Anti-Cheat Stress Suite (In Progress)
+
+1. Speculative `CALLINTF` devirtualization and inlining for both `asFUNC_VIRTUAL` and `asFUNC_SCRIPT` virtual targets (`vfTableIdx >= 0`) with POD locals, `depth == 0` `entvars_t@` handle params, inline refcount `asBC_FREE`, mini `simStack` receiver tracking, deferred `asBC_ChkNullV`, and x64-safe `gExpected` compare.
+2. Lower `asBC_REFCPY`, `asBC_RefCpyV` (with `*d != s` self-assignment guard), and inline `entvars_t@` `asBC_FREE` directly in Tier 2, and widen `JitInlineCacheSlot` PICs from 2-way to 4-way (`kPicWays = 4`).
+3. Add `PreparedFastCall` with `asFUNC_VIRTUAL` resolution, `IsLeafPureBytecode`, loop-free `FrameGuard`-free fast path, and 1-entry MRU caching in `ScriptContextPool::ExecuteVoidNoArgFast`.
+4. Add `pureNoEntityDestroyFuncs` (`UTIL_TraceLine`, `UTIL_TraceHull`) LICM preservation using full `asCTypeInfo::GetSize()` spans, pure `asOBJ_POD` `$beh0` default ctors, and selective `floatRegs`/`vecRegs` sync/reload in `TryEmitDirectNativeVStack`.
+5. Add `tests/scripting/Stage17StressBench.cpp` (`stage17_stress_bench`) covering 4 unit tests and Stress A-D benchmarks with `HL_S17_NOINLINE` C++ baselines and checksum parity.
+6. Complete Design Review, independent 6-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
+
+## Stage 18 and Stage 19 Roadmap (Planned)
+
+- **Stage 18:** Full category port of all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind general macro `HL_SCRIPTED_WEAPONS` (replacing the `CRpg` cast in `dlls/client.cpp:1802-1803` with a virtual method), zero C++ weapon symbols, and A/B HLDS 1:1 parity.
+- **Stage 19:** Full category port of all HL1 items and chargers behind general macro `HL_SCRIPTED_ITEMS`.

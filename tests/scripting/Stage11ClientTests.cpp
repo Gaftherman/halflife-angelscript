@@ -472,6 +472,25 @@ int OnOuterMsg(const string &in name, int size) {
     std::filesystem::remove_all(gameDir, ec);
 }
 
+#if defined(_MSC_VER)
+#define HL_S11_NOINLINE __declspec(noinline)
+#else
+#define HL_S11_NOINLINE __attribute__((noinline))
+#endif
+
+HL_S11_NOINLINE float BenchTickCpp() {
+    float px = 1.0f, py = 2.0f, pz = 3.0f;
+    const float vx = 0.5f, vy = -0.25f, vz = 0.75f;
+    float acc = 0.0f;
+    for (int i = 0; i < 64; ++i) {
+        px += vx * 0.125f;
+        py += vy * 0.125f;
+        pz += vz * 0.125f;
+        acc += px * vx + py * vy + pz * vz;
+    }
+    return acc;
+}
+
 void RunClientBench() {
     const std::string benchSrc = R"(
 float g_sink = 0.0f;
@@ -491,6 +510,20 @@ void BenchTick() {
     WriteFile(scriptPath, benchSrc);
     WriteFile(gameDir / "scripts" / "client" / "plugins.json", R"({"plugins":["bench_client.as"]})");
 
+    const int iters = 2000;
+    volatile float cppVol = 0.0f;
+    for (int w = 0; w < 50; ++w) {
+        cppVol = BenchTickCpp();
+    }
+    const auto ct0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < iters; ++i) {
+        cppVol = BenchTickCpp();
+    }
+    const auto cppNsTotal =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ct0).count();
+    const double cppNs = static_cast<double>(cppNsTotal) / static_cast<double>(iters);
+    const float cppSink = cppVol;
+
     auto measure = [&](int mode, float& outSink) -> double {
         Stage11MockHost host;
         host.gameDir = gameDir.string();
@@ -509,13 +542,12 @@ void BenchTick() {
         Require(mod != nullptr, "bench mod missing");
         asIScriptFunction* fn = mod->GetFunctionByName("BenchTick");
         Require(fn != nullptr, "BenchTick missing");
-        const int iters = 2000;
         for (int w = 0; w < 50; ++w) {
-            rt.GetContextPool().ExecuteFunction(*fn, 1, false);
+            rt.GetContextPool().ExecuteVoidNoArgFast(*fn, nullptr, 1);
         }
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; ++i) {
-            rt.GetContextPool().ExecuteFunction(*fn, 1, false);
+            rt.GetContextPool().ExecuteVoidNoArgFast(*fn, nullptr, 1);
         }
         const auto ns =
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -533,12 +565,13 @@ void BenchTick() {
     const double vmNs = measure(0, sink0);
     const double m1Ns = measure(1, sink1);
     const double m2Ns = measure(2, sink2);
-    Require(std::fabs(sink0 - sink1) < 1e-3f && std::fabs(sink0 - sink2) < 1e-3f,
-            "g_sink parity mismatch across modes 0/1/2");
-    std::cout << "[stage11][bench] backend=" << ScriptJitManager::BackendName() << " as_vm=" << vmNs
-              << "ns as_jit_safefast=" << m1Ns << "ns as_jit_maxperf=" << m2Ns
+    Require(std::fabs(sink0 - sink1) < 1e-3f && std::fabs(sink0 - sink2) < 1e-3f && std::fabs(sink0 - cppSink) < 1e-2f,
+            "g_sink parity mismatch across cpp and modes 0/1/2");
+    std::cout << "[stage11][bench] backend=" << ScriptJitManager::BackendName() << " cpp_native=" << cppNs
+              << "ns as_vm=" << vmNs << "ns as_jit_safefast=" << m1Ns << "ns as_jit_maxperf=" << m2Ns
               << "ns m1_vs_vm=" << (vmNs / (m1Ns > 0.0 ? m1Ns : 1.0)) << "x"
-              << " m2_vs_vm=" << (vmNs / (m2Ns > 0.0 ? m2Ns : 1.0)) << "x\n";
+              << " m2_vs_vm=" << (vmNs / (m2Ns > 0.0 ? m2Ns : 1.0)) << "x"
+              << " m2_vs_cpp=" << (m2Ns / (cppNs > 0.0 ? cppNs : 1.0)) << "x\n";
 
     std::error_code ec;
     std::filesystem::remove_all(gameDir, ec);

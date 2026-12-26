@@ -17,6 +17,8 @@ struct JitIntrinsicDescriptors {
     jit::Vec3IntrinsicConfig vec3;
     std::vector<jit::MathIntrinsicEntry> mathIntrinsics;
     std::vector<jit::PodCtorEntry> podCtors;
+    std::vector<asPWORD> pureNoEntityDestroyFuncs;
+    std::vector<std::string> pureNoEntityDestroyDecls;
     jit::EntVarsIntrinsicConfig entVars;
     bool directNativeNoThrow = false;
 };

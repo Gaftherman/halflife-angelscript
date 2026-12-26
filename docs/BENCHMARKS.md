@@ -321,3 +321,42 @@ All benchmark numbers below were measured serially on an idle host after the `Fa
 - Live Win32 `hlds.exe` `c1a3a` (6 plugins, `as_plugin_reload weapon_glock` PASS, `remaining_refs=0`, exit `0`):
   - Mode 1 (`SafeFast`): `compiled_funcs=21 tier1_funcs=18 tier2_funcs=3 osr_upgrades=3 fallback_funcs=0 intrinsics=141 direct_native=30`, `frame_avg_us=0`, `inv_avg_us=31`, `inv_p50_us=3`, `inv_max_us=255`.
   - Mode 2 (`MaxPerf`): `compiled_funcs=733 tier1_funcs=2 tier2_funcs=731 (99.73%) fallback_funcs=0 intrinsics=213 direct_native=1041 direct_jit_calls=22 pic_sites=658 fast_entries=4`, `frame_avg_us=0`, `inv_avg_us=6`, `inv_p50_us=1`, `inv_p95_us=14`, `inv_max_us=65`.
+
+## Stage 17 Update: Deep Tier 2 Optimization and Anti-Cheat Stress Suite
+
+All Release benchmark numbers below come from Stage 17 pre-commit runs (Win32 Release `/MT`, Win64 Release `/MT`, Linux x86-32 Release GCC 13 `-m32`), with Win32 and Win64 `stage17_stress_bench --bench` re-measured after the final UBSan/ASan test fix. Every stress case verifies checksum parity against a `HL_S17_NOINLINE` C++ baseline. Linux x64 sanitizer runs instrument C++ baselines with ASan/UBSan while emitted JIT machine code is uninstrumented, so x64 ratios vs C++ are not directly comparable to Release x86/x64 builds.
+
+### Anti-Cheat Stress Suite (`stage17_stress_bench --bench`)
+
+| Case | Platform | C++ Baseline (ns) | Mode 0 VM (ns) | Mode 1 `SafeFast` (ns) | Mode 2 `MaxPerf` (ns) | M2 / C++ |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `stressA_het_ent` | Win32 `asmjit-x86` | `2.32` | `167.33` | `72.91` | `63.25` | `27.32x` |
+| `stressA_het_ent` | Win64 `asmjit-x64` | `1.63` | `179.26` | `54.93` | `53.63` | `32.94x` |
+| `stressA_het_ent` | Linux x86 `asmjit-x86` | `3.19` | `193.22` | `82.41` | `72.68` | `22.78x` |
+| `stressB_ray_aabb` | Win32 `asmjit-x86` | `41.28` | `219.98` | `52.85` | `50.37` | `1.22x` |
+| `stressB_ray_aabb` | Win64 `asmjit-x64` | `33.52` | `193.11` | `43.22` | `42.10` | `1.26x` |
+| `stressB_ray_aabb` | Linux x86 `asmjit-x86` | `66.83` | `308.94` | `83.62` | `83.16` | `1.24x` |
+| `stressC_client_frame` | Win32 `asmjit-x86` | `1.65` | `170.40` | `62.75` | `35.50` | `21.52x` |
+| `stressC_client_frame` | Win64 `asmjit-x64` | `1.65` | `160.35` | `47.25` | `24.85` | `15.06x` |
+| `stressC_client_frame` | Linux x86 `asmjit-x86` | `2.22` | `232.49` | `65.74` | `34.25` | `15.43x` |
+| `stressD_think_500` | Win32 `asmjit-x86` | `1.03` | `124.55` | `50.70` | `45.76` | `44.60x` |
+| `stressD_think_500` | Win64 `asmjit-x64` | `1.02` | `126.48` | `32.11` | `32.76` | `31.99x` |
+| `stressD_think_500` | Linux x86 `asmjit-x86` | `1.07` | `150.40` | `28.58` | `28.02` | `26.19x` |
+
+Linux x64 strict ASan/LSan/UBSan (`stage17_stress_bench --bench`, `0` findings): `stressA` `cpp=8.69ns vm=5084.5ns m1=1234.71ns m2=280.06ns`; `stressB` `cpp=539.35ns vm=4912.13ns m1=557.27ns m2=556.74ns`; `stressC` `cpp=1.66ns vm=3100.4ns m1=669.04ns m2=165.43ns`; `stressD` `cpp=3.72ns vm=2772.39ns m1=275.60ns m2=276.77ns`.
+
+### Existing Suites After Stage 17 (`stage16`, `stage7`, `stage8`, `stage9`, `stage11`)
+
+- **`stage16_entity_jit_tests --bench` (`tier2=8 inlined=3 pic_sites=2`):**
+  - Win32: `cpp_virtual=2.508ns vm=475.687ns m1=23.547ns (20.20x) m2=23.096ns (20.60x)` (down from Stage 16 `94.19 / 54.68 ns`).
+  - Win64: `cpp_virtual=1.737ns vm=304.116ns m1=28.369ns (10.72x) m2=25.905ns (11.74x)` (down from Stage 16 `74.27 / 52.78 ns`).
+  - Linux x86: `cpp_virtual=0.938ns vm=572.893ns m1=46.806ns (12.24x) m2=46.654ns (12.28x)` (down from Stage 16 `96.07 / 54.10 ns`).
+- **`stage7_weapon_perf_tests --bench` (`hits=50000`):** Win32 `cpp=6.496ns vm=557.934ns m1=40.686ns m2=41.144ns`; Linux x86 `cpp=0.617ns vm=653.67ns m1=45.81ns m2=43.13ns`.
+- **`stage8_universal_api_bench`:** Win32 `m1=5.99ns (107.53x) m2=3.54ns (181.96x, 1.13x vs cpp_virt)`; Linux x86 `m1=5.79ns (122.61x) m2=3.54ns (200.68x, 1.25x vs cpp_virt)`.
+- **`stage9_jit009_bench`:** Win32 `m1=5.87ns (103.84x) m2=3.79ns (160.83x, 0.91x vs cpp_virt) as_think_fast=12.604ns`; Linux x86 `m1=6.736ns (102.93x) m2=3.727ns (186.06x, 1.27x vs cpp_virt) as_think_fast=13.574ns`.
+- **`stage11_client_tests` (`fast_entries=2051 M1 / 4101 M2`):** Win32 `m1=239.95ns (42.99x) m2=203.6ns (50.67x)`; Win64 `m1=156.05ns (42.04x) m2=127.8ns (51.33x)`; Linux x86 `m1=268.39ns (47.35x) m2=214.16ns (59.34x)`.
+
+### Live Win32 `hlds.exe` `c1a3a` (6 Plugins + `as_plugin_reload weapon_glock`)
+
+- **Mode 1 (`SafeFast`):** `plugins=6 modules=7 hooks=3 remaining_refs=0 exceptions=0 timeouts=0 gc_cur=0`, `compiled_funcs=21 tier1_funcs=18 tier2_funcs=3 osr_upgrades=3 fallback_funcs=0 intrinsics=141 direct_native=31`, `frame_avg_us=1 frame_p50_us=1 frame_p95_us=2 frame_p99_us=2 frame_max_us=134 inv_avg_us=32 inv_p50_us=3 inv_max_us=296`, exit `0`.
+- **Mode 2 (`MaxPerf`):** `plugins=6 modules=7 hooks=3 remaining_refs=0 exceptions=0 timeouts=0 gc_cur=0`, pre-reload `compiled_funcs=733 tier1_funcs=2 tier2_funcs=731 (99.73%) fallback_funcs=0 intrinsics=214 direct_native=1044 direct_jit_calls=22 pic_sites=852 inlined_callees=4 fast_entries=4`, post-reload `compiled_funcs=762 tier1_funcs=2 tier2_funcs=760 (99.74%) fallback_funcs=0 intrinsics=222 direct_native=1115 direct_jit_calls=24 pic_sites=925 inlined_callees=4 fast_entries=4`, `frame_avg_us=0 frame_p50_us=1 frame_p95_us=2 frame_p99_us=2 frame_max_us=5 inv_avg_us=6 inv_p50_us=1 inv_p95_us=14 inv_p99_us=48 inv_max_us=62`, exit `0`.

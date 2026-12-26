@@ -290,6 +290,14 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
         if (cfg.podCtorIntrinsic) {
             cfg.podCtors = descriptors->podCtors;
         }
+        cfg.pureNoEntityDestroyFuncs = descriptors->pureNoEntityDestroyFuncs;
+        for (const std::string& decl : descriptors->pureNoEntityDestroyDecls) {
+            asIScriptFunction* fn = engine.GetGlobalFunctionByDecl(decl.c_str());
+            asPWORD fp = 0;
+            if (jit::ResolveSystemFunctionAddress(fn, fp)) {
+                cfg.pureNoEntityDestroyFuncs.push_back(fp);
+            }
+        }
         if (descriptors->entVars.IsValid()) {
             cfg.entVars = descriptors->entVars;
             cfg.entVars.unchecked = options.entVarsUnchecked;

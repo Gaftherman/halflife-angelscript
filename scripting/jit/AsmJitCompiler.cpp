@@ -153,7 +153,7 @@ void AsmJitCompiler::ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunc
             if (slot == nullptr) {
                 continue;
             }
-            for (int i = 0; i < 2; ++i) {
+            for (std::size_t i = 0; i < JitInlineCacheSlot::kPicWays; ++i) {
                 if ((targetFunc != nullptr && slot->cachedFunc[i] == targetFunc) ||
                     (targetJit != nullptr && slot->cachedJit[i] == targetJit)) {
                     slot->cachedType[i] = nullptr;
