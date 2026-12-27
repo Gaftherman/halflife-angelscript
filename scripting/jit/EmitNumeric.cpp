@@ -101,7 +101,6 @@ bool JitEmitter::EmitNumeric(std::size_t index, const DecodedInst& inst, bool& c
         asmjit::x86::Gp dividend = m_cc.new_gp32("div_lhs");
         asmjit::x86::Gp rem = m_cc.new_gp32("div_rem");
         asmjit::Label ok = m_cc.new_label();
-        asmjit::Label done = m_cc.new_label();
         m_cc.mov(divisor, FpSlot(ReadBcSWordArg2(ip), 4));
         m_cc.test(divisor, divisor);
         m_cc.jnz(ok);
@@ -114,23 +113,22 @@ bool JitEmitter::EmitNumeric(std::size_t index, const DecodedInst& inst, bool& c
         m_cc.jmp(m_exitLabel);
         m_cc.bind(ok);
         m_cc.mov(dividend, FpSlot(ReadBcSWordArg1(ip), 4));
-        // Guard INT_MIN / -1 against hardware SIGFPE.
         asmjit::Label normal = m_cc.new_label();
         m_cc.cmp(divisor, asmjit::imm(-1));
         m_cc.jne(normal);
         m_cc.cmp(dividend, asmjit::imm(INT_MIN));
         m_cc.jne(normal);
-        if (inst.opcode == asBC_DIVi) {
-            m_cc.mov(FpSlot(ReadBcSWordArg0(ip), 4), asmjit::imm(INT_MIN));
-        } else {
-            m_cc.mov(FpSlot(ReadBcSWordArg0(ip), 4), asmjit::imm(0));
-        }
-        m_cc.jmp(done);
+        EmitFlushSp();
+        asmjit::InvokeNode* ovfCall = nullptr;
+        m_cc.invoke(asmjit::Out(ovfCall), asmjit::imm(&JitDivOverflow),
+                    asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+        ovfCall->set_arg(0, m_regsPtr);
+        ovfCall->set_arg(1, asmjit::imm(ip));
+        m_cc.jmp(m_exitLabel);
         m_cc.bind(normal);
         m_cc.cdq(rem, dividend);
         m_cc.idiv(rem, dividend, divisor);
         m_cc.mov(FpSlot(ReadBcSWordArg0(ip), 4), inst.opcode == asBC_DIVi ? dividend : rem);
-        m_cc.bind(done);
         return true;
     }
     case asBC_DIVu:

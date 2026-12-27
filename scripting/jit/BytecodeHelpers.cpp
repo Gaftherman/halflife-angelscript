@@ -492,6 +492,13 @@ asDWORD JitDivZero(asSVMRegisters* regs, asDWORD* curIp) {
     return 1u;
 }
 
+asDWORD JitDivOverflow(asSVMRegisters* regs, asDWORD* curIp) {
+    asCContext* ctx = jit_helpers_detail::AsCtx(regs);
+    regs->programPointer = curIp;
+    ctx->SetInternalException(TXT_DIVIDE_OVERFLOW);
+    return 1u;
+}
+
 asDWORD JitArrayOutOfBounds(asSVMRegisters* regs, asDWORD* curIp) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
     regs->programPointer = curIp;

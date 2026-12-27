@@ -38,10 +38,13 @@ struct DirectNativeLoadedArg {
 
 bool AnalyzeDirectNativeCall(asCScriptFunction* callee, const JitConfig& config, DirectNativePlan& outPlan);
 
+bool CanOmitDirectNativeVmSync(const DirectNativePlan& plan, const JitConfig& config) noexcept;
+
 bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativePlan& plan,
                                   const asmjit::x86::Gp& regsPtr, const asmjit::x86::Gp& objReg,
                                   const std::vector<DirectNativeLoadedArg>& loaded, const asDWORD* ip,
                                   const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel,
-                                  bool* outUsedExitLabel = nullptr);
+                                  bool* outUsedExitLabel = nullptr, const asmjit::x86::Gp* spPtrOpt = nullptr,
+                                  const asmjit::x86::Gp* fpPtrOpt = nullptr);
 
 } // namespace hl::scripting::jit

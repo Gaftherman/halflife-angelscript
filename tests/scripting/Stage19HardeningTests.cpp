@@ -1,7 +1,9 @@
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -707,6 +709,241 @@ void Clear() { g_accs.resize(0); }
     std::cout << "[stage19_hardening] TestInlineCompoundAssignValueReg PASS (val=" << ref << ")\n";
 }
 
+void TestConstDivModStrengthReduction() {
+    const char* src = R"as(
+int TestSignedAll(int x) {
+    uint acc = 0;
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 1) ^ ((uint(x % 1) << 1) | (uint(x % 1) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 2) ^ ((uint(x % 2) << 1) | (uint(x % 2) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / -2) ^ ((uint(x % -2) << 1) | (uint(x % -2) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 3) ^ ((uint(x % 3) << 1) | (uint(x % 3) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / -3) ^ ((uint(x % -3) << 1) | (uint(x % -3) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 4) ^ ((uint(x % 4) << 1) | (uint(x % 4) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / -4) ^ ((uint(x % -4) << 1) | (uint(x % -4) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 5) ^ ((uint(x % 5) << 1) | (uint(x % 5) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 7) ^ ((uint(x % 7) << 1) | (uint(x % 7) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / -7) ^ ((uint(x % -7) << 1) | (uint(x % -7) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 10) ^ ((uint(x % 10) << 1) | (uint(x % 10) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 13) ^ ((uint(x % 13) << 1) | (uint(x % 13) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / -13) ^ ((uint(x % -13) << 1) | (uint(x % -13) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 16) ^ ((uint(x % 16) << 1) | (uint(x % 16) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 100) ^ ((uint(x % 100) << 1) | (uint(x % 100) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / -100) ^ ((uint(x % -100) << 1) | (uint(x % -100) >> 31));
+    acc = ((acc << 3) | (acc >> 29)) ^ uint(x / 2147483647) ^
+          ((uint(x % 2147483647) << 1) | (uint(x % 2147483647) >> 31));
+    return int(acc);
+}
+int TestSignedNegOne(int x) {
+    return int(((uint(x / -1) << 3) | (uint(x / -1) >> 29)) ^ uint(x % -1));
+}
+int TestSignedVarDiv(int x, int d) {
+    return x / d;
+}
+int TestSignedVarMod(int x, int d) {
+    return x % d;
+}
+int TestSignedConstNegOneMod(int x) {
+    return x % -1;
+}
+uint TestUnsignedAll(uint x) {
+    uint acc = 0;
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(1)) ^ ((x % uint(1)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(2)) ^ ((x % uint(2)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(3)) ^ ((x % uint(3)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(4)) ^ ((x % uint(4)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(5)) ^ ((x % uint(5)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(7)) ^ ((x % uint(7)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(10)) ^ ((x % uint(10)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(13)) ^ ((x % uint(13)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(16)) ^ ((x % uint(16)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(100)) ^ ((x % uint(100)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(641)) ^ ((x % uint(641)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(2147483647)) ^ ((x % uint(2147483647)) << 1);
+    acc = ((acc << 3) | (acc >> 29)) ^ (x / uint(2147483649)) ^ ((x % uint(2147483649)) << 1);
+    return acc;
+}
+int TestSignedLoop(int iters, int base) {
+    uint acc = 0;
+    for (int i = 0; i < iters; ++i) {
+        int v = base + i;
+        acc ^= uint(v / 7) ^ ((uint(v % 13) << 1) | (uint(v % 13) >> 31)) ^
+               ((uint(v / -5) << 2) | (uint(v / -5) >> 30)) ^ ((uint(v % -11) << 3) | (uint(v % -11) >> 29));
+    }
+    return int(acc);
+}
+uint TestUnsignedLoop(int iters, uint base) {
+    uint acc = 0;
+    for (int i = 0; i < iters; ++i) {
+        uint v = base + (uint(i) << 5) + uint(i);
+        acc ^= (v / uint(3)) ^ ((v % uint(13)) << 1) ^ ((v / uint(7)) << 2) ^ ((v % uint(100)) << 3);
+    }
+    return acc;
+}
+)as";
+    const std::int32_t sVals[] = {INT_MIN, INT_MIN + 1, -1000, -13, -7, -1, 0, 1, 7, 13, 1000, INT_MAX - 1, INT_MAX};
+    const std::uint32_t uVals[] = {0u, 1u, 7u, 13u, 1000u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFEu, 0xFFFFFFFFu};
+
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("cdiv", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("cdiv.as", src) >= 0 && mod->Build() >= 0, "build cdiv");
+        asIScriptFunction* fs = mod->GetFunctionByDecl("int TestSignedAll(int)");
+        asIScriptFunction* fneg = mod->GetFunctionByDecl("int TestSignedNegOne(int)");
+        asIScriptFunction* fnegm = mod->GetFunctionByDecl("int TestSignedConstNegOneMod(int)");
+        asIScriptFunction* fvd = mod->GetFunctionByDecl("int TestSignedVarDiv(int, int)");
+        asIScriptFunction* fvm = mod->GetFunctionByDecl("int TestSignedVarMod(int, int)");
+        asIScriptFunction* fu = mod->GetFunctionByDecl("uint TestUnsignedAll(uint)");
+        asIScriptFunction* fsl = mod->GetFunctionByDecl("int TestSignedLoop(int, int)");
+        asIScriptFunction* ful = mod->GetFunctionByDecl("uint TestUnsignedLoop(int, uint)");
+        std::vector<std::uint32_t> out;
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            for (std::int32_t x : sVals) {
+                std::uint32_t r = 0;
+                auto res = env.pool.ExecuteFunction(
+                    *fs, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(x)); },
+                    [&](asIScriptContext& c) { r = c.GetReturnDWord(); });
+                Require(res.status == ExecutionStatus::Ok, "TestSignedAll: " + res.diagnostic);
+                if (w == 7) {
+                    out.push_back(r);
+                }
+                if (x != INT_MIN) {
+                    std::uint32_t rn = 0;
+                    auto resn = env.pool.ExecuteFunction(
+                        *fneg, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(x)); },
+                        [&](asIScriptContext& c) { rn = c.GetReturnDWord(); });
+                    Require(resn.status == ExecutionStatus::Ok, "TestSignedNegOne: " + resn.diagnostic);
+                    if (w == 7) {
+                        out.push_back(rn);
+                    }
+                }
+            }
+            for (std::uint32_t x : uVals) {
+                std::uint32_t r = 0;
+                auto res = env.pool.ExecuteFunction(
+                    *fu, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(x)); },
+                    [&](asIScriptContext& c) { r = c.GetReturnDWord(); });
+                Require(res.status == ExecutionStatus::Ok, "TestUnsignedAll: " + res.diagnostic);
+                if (w == 7) {
+                    out.push_back(r);
+                }
+            }
+        }
+        std::uint32_t rl = 0;
+        Require(env.pool.ExecuteFunction(
+                            *fsl, 1, false,
+                            [](asIScriptContext& c) {
+                                c.SetArgDWord(0, 200);
+                                c.SetArgDWord(1, static_cast<asDWORD>(-100));
+                            },
+                            [&](asIScriptContext& c) { rl = c.GetReturnDWord(); })
+                        .status == ExecutionStatus::Ok,
+                "TestSignedLoop");
+        out.push_back(rl);
+        Require(env.pool.ExecuteFunction(
+                            *ful, 1, false,
+                            [](asIScriptContext& c) {
+                                c.SetArgDWord(0, 200);
+                                c.SetArgDWord(1, 0x80000000u);
+                            },
+                            [&](asIScriptContext& c) { rl = c.GetReturnDWord(); })
+                        .status == ExecutionStatus::Ok,
+                "TestUnsignedLoop");
+        out.push_back(rl);
+        auto checkOverflow = [&](asIScriptFunction* fn, bool twoArg, const char* label) {
+            for (int w = 0; w < 8; ++w) {
+                env.jit.NotifyFrameBoundary();
+                auto r = env.pool.ExecuteFunction(*fn, 1, false, [&](asIScriptContext& c) {
+                    c.SetArgDWord(0, static_cast<asDWORD>(INT_MIN));
+                    if (twoArg) {
+                        c.SetArgDWord(1, static_cast<asDWORD>(-1));
+                    }
+                });
+                Require(r.status == ExecutionStatus::Exception &&
+                            r.diagnostic.find("Overflow in integer division") != std::string::npos,
+                        std::string(label) + " expected overflow exc, got status=" +
+                            std::to_string(static_cast<int>(r.status)) + " diag=" + r.diagnostic);
+            }
+        };
+        checkOverflow(fneg, false, "const div -1");
+        checkOverflow(fnegm, false, "const mod -1");
+        checkOverflow(fvd, true, "var div -1");
+        checkOverflow(fvm, true, "var mod -1");
+        env.Shutdown();
+        return out;
+    };
+
+    const auto ref = runMode(JitMode::Off);
+    const auto m2 = runMode(JitMode::MaxPerf);
+    const auto m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref.size() == m2.size() && ref.size() == m3.size(), "cdiv size mismatch");
+    for (std::size_t i = 0; i < ref.size(); ++i) {
+        Require(ref[i] == m2[i] && ref[i] == m3[i],
+                "cdiv mismatch at i=" + std::to_string(i) + " ref=" + std::to_string(ref[i]) +
+                    " m2=" + std::to_string(m2[i]) + " m3=" + std::to_string(m3[i]));
+    }
+    std::cout << "[stage19_hardening] TestConstDivModStrengthReduction PASS (" << ref.size() << " cases)\n";
+}
+
+void TestFusedFloatCmpJumpNanParity() {
+    const char* src = R"as(
+int EvalOps(float a, float b) {
+    int mask = 0;
+    if (a == b) mask |= 1;
+    if (a != b) mask |= 2;
+    if (a < b) mask |= 4;
+    if (a <= b) mask |= 8;
+    if (a > b) mask |= 16;
+    if (a >= b) mask |= 32;
+    if (a == 0.0f) mask |= 64;
+    if (a != 0.0f) mask |= 128;
+    if (a < 0.0f) mask |= 256;
+    if (a <= 0.0f) mask |= 512;
+    if (a > 0.0f) mask |= 1024;
+    if (a >= 0.0f) mask |= 2048;
+    return mask;
+}
+)as";
+    const float vals[] = {
+        -std::numeric_limits<float>::infinity(), -1.5f, -0.0f, 0.0f, 1.5f, std::numeric_limits<float>::infinity(),
+        std::numeric_limits<float>::quiet_NaN()};
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("fcmp", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("fcmp.as", src) >= 0 && mod->Build() >= 0, "build fcmp");
+        asIScriptFunction* fn = mod->GetFunctionByDecl("int EvalOps(float, float)");
+        std::vector<int> out;
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            for (float a : vals) {
+                for (float b : vals) {
+                    int m = 0;
+                    auto res = env.pool.ExecuteFunction(
+                        *fn, 1, false,
+                        [&](asIScriptContext& c) {
+                            c.SetArgFloat(0, a);
+                            c.SetArgFloat(1, b);
+                        },
+                        [&](asIScriptContext& c) { m = static_cast<int>(c.GetReturnDWord()); });
+                    Require(res.status == ExecutionStatus::Ok, "EvalOps: " + res.diagnostic);
+                    if (w == 7) {
+                        out.push_back(m);
+                    }
+                }
+            }
+        }
+        env.Shutdown();
+        return out;
+    };
+    const auto ref = runMode(JitMode::Off);
+    const auto m2 = runMode(JitMode::MaxPerf);
+    const auto m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m2 && ref == m3, "fcmp NaN/zero parity mismatch");
+    std::cout << "[stage19_hardening] TestFusedFloatCmpJumpNanParity PASS (" << ref.size() << " pairs)\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main() {
@@ -720,6 +957,8 @@ int main() {
     TestBug9_RefCpySmoke();
     TestBug10_ScalarSlotReuseCmpuFloat();
     TestInlineCompoundAssignValueReg();
+    TestConstDivModStrengthReduction();
+    TestFusedFloatCmpJumpNanParity();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

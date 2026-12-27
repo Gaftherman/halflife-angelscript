@@ -108,6 +108,7 @@ asDWORD JitChkRef(asSVMRegisters* regs, asDWORD* curIp);
 asDWORD JitChkNullV(asSVMRegisters* regs, asDWORD* curIp);
 asDWORD JitChkNullS(asSVMRegisters* regs, asDWORD* curIp);
 asDWORD JitDivZero(asSVMRegisters* regs, asDWORD* curIp);
+asDWORD JitDivOverflow(asSVMRegisters* regs, asDWORD* curIp);
 asDWORD JitArrayOutOfBounds(asSVMRegisters* regs, asDWORD* curIp);
 
 asDWORD JitModF(float a, float b, float* out);

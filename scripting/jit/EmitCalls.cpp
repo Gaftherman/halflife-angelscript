@@ -265,11 +265,27 @@ bool AnalyzeDirectNativeCall(asCScriptFunction* callee, const JitConfig& config,
     return true;
 }
 
+bool CanOmitDirectNativeVmSync(const DirectNativePlan& plan, const JitConfig& config) noexcept {
+    if (!config.enableZeroBookkeepingNative || plan.calleeFunc == nullptr) {
+        return false;
+    }
+    const auto* cf = static_cast<const asCScriptFunction*>(plan.calleeFunc);
+    const auto effIt = config.nativeEffectFlags.find(cf->id);
+    if (effIt == config.nativeEffectFlags.end()) {
+        return false;
+    }
+    const std::uint32_t effFlags = effIt->second;
+    constexpr std::uint32_t kPureNoThrow =
+        NativeEffectFlags::kNoContextObserve | NativeEffectFlags::kNoReentry | NativeEffectFlags::kNoThrow;
+    return (effFlags & kPureNoThrow) == kPureNoThrow;
+}
+
 bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativePlan& plan,
                                   const asmjit::x86::Gp& regsPtr, const asmjit::x86::Gp& objReg,
                                   const std::vector<DirectNativeLoadedArg>& loaded, const asDWORD* ip,
                                   const asDWORD* nextIp, const JitConfig& config, const asmjit::Label& exitLabel,
-                                  bool* outUsedExitLabel) {
+                                  bool* outUsedExitLabel, const asmjit::x86::Gp* spPtrOpt,
+                                  const asmjit::x86::Gp* fpPtrOpt) {
     auto regMem = [&](std::size_t off, std::uint32_t sz) noexcept {
         return asmjit::x86::ptr(regsPtr, static_cast<std::int32_t>(off), sz);
     };
@@ -455,6 +471,10 @@ bool EmitDirectNativeInvokeAndRet(asmjit::x86::Compiler& cc, const DirectNativeP
         cc.je(noSusp);
         cc.mov(asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStatus)), asmjit::imm(asEXECUTION_SUSPENDED));
         if (omitThrowCheck) {
+            if (spPtrOpt != nullptr && fpPtrOpt != nullptr) {
+                cc.mov(regMem(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), *spPtrOpt);
+                cc.mov(regMem(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), *fpPtrOpt);
+            }
             asmjit::x86::Gp suspIp = cc.new_gp_ptr("dc_susp_ip");
             cc.mov(suspIp, asmjit::imm(nextIp));
             cc.mov(regMem(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), suspIp);
