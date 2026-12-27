@@ -176,7 +176,8 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     if (osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
         osrIt->second->tier2Fn = nullptr;
         if (!osrIt->second->hardCompileFailed) {
-            osrIt->second->hotCounter = osrIt->second->resetThreshold;
+            std::atomic_ref<std::int32_t> hotRef(osrIt->second->hotCounter);
+            hotRef.store(osrIt->second->resetThreshold, std::memory_order_relaxed);
             std::atomic_ref<std::int32_t> failedRef(osrIt->second->failed);
             failedRef.store(0, std::memory_order_release);
         }
@@ -717,9 +718,7 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 if (m_suppressPromotion || m_frameIndex < st.cooldownUntilFrame ||
                     m_promotionsThisFrame >= m_maxPromotionsPerFrame) {
                     std::atomic_ref<std::int32_t> hotRef(slot->hotCounter);
-                    hotRef.store(static_cast<std::int32_t>(
-                                     m_config.tier2BackedgeThreshold > 0 ? m_config.tier2BackedgeThreshold : 64),
-                                 std::memory_order_relaxed);
+                    hotRef.store(slot->resetThreshold, std::memory_order_relaxed);
                     return 0u;
                 }
                 promoCfg.enablePolyInline = true;

@@ -242,7 +242,7 @@ std::vector<std::string> LexSource(const std::string& src) {
             toks.push_back(src.substr(start, i - start));
             continue;
         }
-        if (std::strchr("{}()[];,.:=+-*/%^&|<>?@~", c) != nullptr) {
+        if (std::strchr("{}()[];,.:=+-*/%^&|<>?@~!", c) != nullptr) {
             toks.emplace_back(1, c);
         }
         ++i;
@@ -356,21 +356,81 @@ std::string CanonicalizeSource(const std::string& src) {
     };
     const auto toks = StripDeadTopLevelDecls(LexSource(src));
     std::vector<std::unordered_map<std::string, std::string>> scopes(1);
+    std::unordered_map<std::string, std::string> memberMap;
+    std::unordered_set<std::string> classNames;
     int nextId = 0;
+    int nextMemberId = 0;
+    int braceDepth = 0;
+    int parenDepth = 0;
+    int classBraceDepth = -1;
+    bool pendingClass = false;
+    bool pendingFuncParams = false;
+    bool pendingFuncBodyScope = false;
     std::string out;
     for (std::size_t i = 0; i < toks.size(); ++i) {
         if (i > 0) {
             out.push_back(' ');
         }
         const std::string& t = toks[i];
+        const std::string prev = (i > 0) ? toks[i - 1] : "";
+        if (t == "class") {
+            pendingClass = true;
+            out += t;
+            continue;
+        }
+        if (t == "(") {
+            ++parenDepth;
+            if (parenDepth == 1 && !pendingFuncBodyScope && i > 0 && IsIdentStart(prev[0]) &&
+                kKeywords.count(prev) == 0 && kHost.count(prev) == 0 &&
+                (braceDepth == 0 || (classBraceDepth >= 0 && braceDepth == classBraceDepth + 1))) {
+                scopes.emplace_back();
+                pendingFuncParams = true;
+            }
+            out.push_back('(');
+            continue;
+        }
+        if (t == ")") {
+            if (parenDepth > 0) {
+                --parenDepth;
+            }
+            if (parenDepth == 0 && pendingFuncParams) {
+                pendingFuncParams = false;
+                pendingFuncBodyScope = true;
+            }
+            out.push_back(')');
+            continue;
+        }
         if (t == "{") {
-            scopes.emplace_back();
+            if (pendingClass) {
+                classBraceDepth = braceDepth;
+                pendingClass = false;
+            }
+            if (pendingFuncBodyScope) {
+                pendingFuncBodyScope = false;
+            } else {
+                scopes.emplace_back();
+            }
+            ++braceDepth;
             out.push_back('{');
         } else if (t == "}") {
+            if (braceDepth > 0) {
+                --braceDepth;
+            }
+            if (classBraceDepth == braceDepth) {
+                classBraceDepth = -1;
+            }
             if (scopes.size() > 1) {
                 scopes.pop_back();
             }
             out.push_back('}');
+        } else if (t == ";") {
+            if (pendingFuncBodyScope) {
+                pendingFuncBodyScope = false;
+                if (scopes.size() > 1) {
+                    scopes.pop_back();
+                }
+            }
+            out.push_back(';');
         } else if (IsDigitChar(t[0])) {
             out += "<NUM>";
         } else if (IsIdentStart(t[0])) {
@@ -378,6 +438,39 @@ std::string CanonicalizeSource(const std::string& src) {
                 out += "<ENTRY>";
             } else if (kKeywords.count(t) != 0 || kHost.count(t) != 0) {
                 out += t;
+            } else if (prev == ".") {
+                auto mit = memberMap.find(t);
+                if (mit == memberMap.end()) {
+                    const std::string id = "$m" + std::to_string(nextMemberId++);
+                    memberMap[t] = id;
+                    out += id;
+                } else {
+                    out += mit->second;
+                }
+            } else if (prev == "class") {
+                classNames.insert(t);
+                auto it = scopes[0].find(t);
+                if (it == scopes[0].end()) {
+                    const std::string id = "$v" + std::to_string(nextId++);
+                    scopes[0][t] = id;
+                    out += id;
+                } else {
+                    out += it->second;
+                }
+            } else if (classBraceDepth >= 0 && braceDepth == classBraceDepth + 1 && parenDepth == 0 &&
+                       i + 1 < toks.size() && (toks[i + 1] == "(" || toks[i + 1] == ";" || toks[i + 1] == "=")) {
+                if (classNames.count(t) != 0) {
+                    out += scopes[0][t];
+                } else {
+                    auto mit = memberMap.find(t);
+                    if (mit == memberMap.end()) {
+                        const std::string id = "$m" + std::to_string(nextMemberId++);
+                        memberMap[t] = id;
+                        out += id;
+                    } else {
+                        out += mit->second;
+                    }
+                }
             } else {
                 std::string mapped;
                 for (std::size_t s = scopes.size(); s > 0; --s) {
@@ -762,6 +855,7 @@ struct FuzzCase {
     int transform = 0;
     int lineOffset = 0;
     int variantGene = 0;
+    int admitAttempt = 0;
     std::string name;
     std::string source;
     std::string canonicalId;
@@ -818,8 +912,8 @@ bool CheckPathContract(PathContractKind contract, const ObservedPath& p, std::st
         }
         return true;
     case PathContractKind::Tier1Required:
-        if (p.tier1Entries == 0) {
-            outErr = "Expected Tier1Entry on pre-promotion case, got 0";
+        if (p.tier1Entries == 0 || p.tier2Entries > 0) {
+            outErr = "Expected Tier1Entry only on pre-promotion case";
             return false;
         }
         return true;
@@ -841,14 +935,14 @@ bool CheckPathContract(PathContractKind contract, const ObservedPath& p, std::st
         }
         return true;
     case PathContractKind::Tier2SpecHit:
-        if (p.tier2LiveGenEntries == 0 || p.specHits == 0) {
-            outErr = "Expected Tier2 live-gen entry and SpeculativeHit";
+        if (p.tier2StaleGenEntries > 0 || p.tier2LiveGenEntries == 0 || p.specHits == 0) {
+            outErr = "Expected live-gen Tier2 entry and SpeculativeHit without stale gen";
             return false;
         }
         return true;
     case PathContractKind::Tier2SpecMiss:
-        if (p.tier2LiveGenEntries == 0 || p.specMisses == 0) {
-            outErr = "Expected Tier2 live-gen entry and SpeculativeMiss";
+        if (p.tier2StaleGenEntries > 0 || p.tier2LiveGenEntries == 0 || p.specMisses == 0) {
+            outErr = "Expected live-gen Tier2 entry and SpeculativeMiss without stale gen";
             return false;
         }
         return true;
@@ -940,6 +1034,7 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform, int attem
     const int subPass = familyPass / kSubcasesPerFamily;
     fc.transform = transform;
     fc.variantGene = subPass + attempt * 131;
+    fc.admitAttempt = attempt;
 
     const bool renameIds = (transform == 1 || transform == 2 || transform == 3 || transform == 4);
     const bool addDeadDecls = (transform == 2);
@@ -974,7 +1069,7 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform, int attem
     fc.warmupCalls = 18;
     fc.exerciseReload = ((subPass % 4) == 2);
     fc.exerciseFailedReload = ((subPass % 4) == 3);
-    if (fc.family == 6 && fc.subcase == 0 && (subPass % 8) == 0 && transform == 0) {
+    if (fc.family == 6 && fc.subcase == 0 && (subPass % 8) == 0) {
         fc.prePromotionOnly = true;
         fc.requireM3Promotion = false;
         fc.warmupCalls = 6;
@@ -1590,6 +1685,12 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
             (void)runOnce(mod, false);
             ++warmupUsed;
             jit.NotifyFrameBoundary();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+            if (mode == JitMode::AdaptiveAuto && fc.requireM3Promotion &&
+                jit.QueryFunctionJitState(entryFn).activeTier == 2) {
+                break;
+            }
+#endif
         }
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
         if (mode == JitMode::AdaptiveAuto && fc.requireM3Promotion &&
@@ -1633,11 +1734,14 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
                 }
             } else if (ev.kind == jit::JitExecEventKind::ThinEntry && ev.func == entryFn) {
                 ++out.path.thinEntries;
-            } else if (ev.kind == jit::JitExecEventKind::SpeculativeHit) {
+            } else if (ev.kind == jit::JitExecEventKind::SpeculativeHit && ev.func == entryFn &&
+                       ev.generation == statePre.codeGeneration) {
                 ++out.path.specHits;
-            } else if (ev.kind == jit::JitExecEventKind::SpeculativeMiss) {
+            } else if (ev.kind == jit::JitExecEventKind::SpeculativeMiss && ev.func == entryFn &&
+                       ev.generation == statePre.codeGeneration) {
                 ++out.path.specMisses;
-            } else if (ev.kind == jit::JitExecEventKind::FallbackBail) {
+            } else if (ev.kind == jit::JitExecEventKind::FallbackBail && ev.func == entryFn &&
+                       ev.generation == statePre.codeGeneration) {
                 ++out.path.fallbackBails;
             }
         }
@@ -2106,6 +2210,20 @@ void RunSelfTest() {
         Require(Sha256Hex(CanonicalizeSource(aliasXY)) != Sha256Hex(CanonicalizeSource(aliasXX)),
                 "F1 variable identity x+y vs x+x must stay distinct");
         Require(hBase != Sha256Hex(CanonicalizeSource(typeDiff)), "F1 type difference must stay distinct");
+        const std::string bangA = "int Entry(int n, float f) { bool b = n > 0; return (!b) ? 1 : 2; }";
+        const std::string bangB = "int Entry(int n, float f) { bool b = n > 0; return (b) ? 1 : 2; }";
+        Require(Sha256Hex(CanonicalizeSource(bangA)) != Sha256Hex(CanonicalizeSource(bangB)),
+                "F1 unary ! must stay distinct");
+        const std::string hScopeA = "int H0(int x) { return x + 1; } int Entry(int n, float f) { return H0(n); }";
+        const std::string hScopeB = "int H0(int n) { return n + 1; } int Entry(int n, float f) { return H0(n); }";
+        Require(Sha256Hex(CanonicalizeSource(hScopeA)) == Sha256Hex(CanonicalizeSource(hScopeB)),
+                "F1 helper parameter rename must deduplicate");
+        const std::string memA = "class Obj { int A() { return 1; } int B() { return 2; } }\n"
+                                 "int Entry(int n, float f) { Obj c; return c.A(); }";
+        const std::string memB = "class Obj { int A() { return 1; } int B() { return 2; } }\n"
+                                 "int Entry(int n, float f) { Obj c; return c.B(); }";
+        Require(Sha256Hex(CanonicalizeSource(memA)) != Sha256Hex(CanonicalizeSource(memB)),
+                "F1 distinct member calls c.A() vs c.B() must stay distinct");
     }
     // F2 execution observer negative controls (bypassed target, stale gen, warmup-only)
     {
@@ -2323,11 +2441,14 @@ int main(int argc, char** argv) {
             seed = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 0));
         } else if (arg == "--dump-failure" && i + 1 < argc) {
             dumpDir = argv[++i];
-        } else if (arg == "--export-traces" && i + 1 < argc) {
+        } else if (arg == "--export-traces") {
+            Require(i + 1 < argc && argv[i + 1][0] != '\0', "Missing value for --export-traces");
             exportTracesPath = argv[++i];
-        } else if (arg == "--compare-traces" && i + 1 < argc) {
+        } else if (arg == "--compare-traces") {
+            Require(i + 1 < argc && argv[i + 1][0] != '\0', "Missing value for --compare-traces");
             compareTracesPath = argv[++i];
-        } else if (arg == "--export-manifest" && i + 1 < argc) {
+        } else if (arg == "--export-manifest") {
+            Require(i + 1 < argc && argv[i + 1][0] != '\0', "Missing value for --export-manifest");
             exportManifestPath = argv[++i];
         } else if (arg == "--coverage-report" && i + 1 < argc) {
             coverageReportPath = argv[++i];
@@ -2456,16 +2577,7 @@ int main(int argc, char** argv) {
 
             if (runAll && (fc.caseIndex / kNumFamilies) < 4) {
                 const int xform = 1 + ((fc.caseIndex + (fc.caseIndex / kNumFamilies)) % 4);
-                FuzzCase alignedMeta = MakeGeneratedCase(seed, fc.caseIndex, xform, 0);
-                if (alignedMeta.canonicalId != fc.canonicalId) {
-                    for (int a = 0; a <= kMaxRefillAttempts; ++a) {
-                        FuzzCase cand = MakeGeneratedCase(seed, fc.caseIndex, xform, a);
-                        if (cand.canonicalId == fc.canonicalId) {
-                            alignedMeta = std::move(cand);
-                            break;
-                        }
-                    }
-                }
+                FuzzCase alignedMeta = MakeGeneratedCase(seed, fc.caseIndex, xform, fc.admitAttempt);
                 const RunOutcome mRef = RunMeasuredCase(ledger, alignedMeta, JitMode::Off, ExecKind::MetaM0);
                 VerifyParity(ledger, alignedMeta, JitMode::Off, ref, mRef, dumpDir, false);
                 if (alignedMeta.expectException && alignedMeta.expectedExcLine > 0) {

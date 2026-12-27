@@ -21,9 +21,9 @@ ENTRY_NAMES = {"Entry", "rm_Entry"}
 TOKEN_RE = re.compile(
     r"//[^\n]*|/\*[\s\S]*?\*/|"
     r"0[xX][0-9A-Fa-f]+|\d+\.\d+f?|\d+|"
-    r"!is|==|!=|<=|>=|&&|\|\||<<|>>|\+\+|--|\+=|-=|\*=|/=|%=|\^=|&=|\|=|"
+    r"!is(?![A-Za-z0-9_])|==|!=|<=|>=|&&|\|\||<<|>>|\+\+|--|\+=|-=|\*=|/=|%=|\^=|&=|\|=|"
     r"[A-Za-z_][A-Za-z0-9_]*|"
-    r"[{}()\[\];,.:=+\-*/%^&|<>?@~]"
+    r"[{}()\[\];,.:=+\-*/%^&|<>?@~!]"
 )
 
 
@@ -120,15 +120,69 @@ def strip_dead_top_level_decls(toks):
 def canonicalize_source(src: str) -> str:
     toks = strip_dead_top_level_decls(lex_source(src))
     scopes = [{}]
+    member_map = {}
+    class_names = set()
     next_id = 0
+    next_member_id = 0
+    brace_depth = 0
+    paren_depth = 0
+    class_brace_depth = -1
+    pending_class = False
+    pending_func_params = False
+    pending_func_body_scope = False
     out = []
-    for t in toks:
+    for i, t in enumerate(toks):
+        prev = toks[i - 1] if i > 0 else ""
+        if t == "class":
+            pending_class = True
+            out.append(t)
+            continue
+        if t == "(":
+            paren_depth += 1
+            if (
+                paren_depth == 1
+                and not pending_func_body_scope
+                and i > 0
+                and is_ident(prev)
+                and prev not in KEYWORDS
+                and prev not in HOST_SYMBOLS
+                and (brace_depth == 0 or (class_brace_depth >= 0 and brace_depth == class_brace_depth + 1))
+            ):
+                scopes.append({})
+                pending_func_params = True
+            out.append(t)
+            continue
+        if t == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+            if paren_depth == 0 and pending_func_params:
+                pending_func_params = False
+                pending_func_body_scope = True
+            out.append(t)
+            continue
         if t == "{":
-            scopes.append({})
+            if pending_class:
+                class_brace_depth = brace_depth
+                pending_class = False
+            if pending_func_body_scope:
+                pending_func_body_scope = False
+            else:
+                scopes.append({})
+            brace_depth += 1
             out.append(t)
         elif t == "}":
+            if brace_depth > 0:
+                brace_depth -= 1
+            if class_brace_depth == brace_depth:
+                class_brace_depth = -1
             if len(scopes) > 1:
                 scopes.pop()
+            out.append(t)
+        elif t == ";":
+            if pending_func_body_scope:
+                pending_func_body_scope = False
+                if len(scopes) > 1:
+                    scopes.pop()
             out.append(t)
         elif is_num(t):
             out.append("<NUM>")
@@ -137,6 +191,31 @@ def canonicalize_source(src: str) -> str:
                 out.append("<ENTRY>")
             elif t in KEYWORDS or t in HOST_SYMBOLS:
                 out.append(t)
+            elif prev == ".":
+                if t not in member_map:
+                    member_map[t] = f"$m{next_member_id}"
+                    next_member_id += 1
+                out.append(member_map[t])
+            elif prev == "class":
+                class_names.add(t)
+                if t not in scopes[0]:
+                    scopes[0][t] = f"$v{next_id}"
+                    next_id += 1
+                out.append(scopes[0][t])
+            elif (
+                class_brace_depth >= 0
+                and brace_depth == class_brace_depth + 1
+                and paren_depth == 0
+                and i + 1 < len(toks)
+                and toks[i + 1] in ("(", ";", "=")
+            ):
+                if t in class_names:
+                    out.append(scopes[0][t])
+                else:
+                    if t not in member_map:
+                        member_map[t] = f"$m{next_member_id}"
+                        next_member_id += 1
+                    out.append(member_map[t])
             else:
                 mapped = None
                 for sc in reversed(scopes):
@@ -176,6 +255,15 @@ def run_self_test() -> int:
     assert cid(base) != cid(op_chg), "Operator change must produce distinct canonical ID"
     assert cid(alias_a) != cid(alias_b), "Variable identity x+y vs x+x must stay distinct"
     assert cid(base) != cid(type_chg), "Type change must produce distinct canonical ID"
+    bang_a = "int Entry(int n, float f) { bool b = n > 0; return (!b) ? 1 : 2; }"
+    bang_b = "int Entry(int n, float f) { bool b = n > 0; return (b) ? 1 : 2; }"
+    assert cid(bang_a) != cid(bang_b), "Unary ! must stay distinct"
+    h_scope_a = "int H0(int x) { return x + 1; } int Entry(int n, float f) { return H0(n); }"
+    h_scope_b = "int H0(int n) { return n + 1; } int Entry(int n, float f) { return H0(n); }"
+    assert cid(h_scope_a) == cid(h_scope_b), "Helper parameter rename must deduplicate"
+    mem_a = "class Obj { int A() { return 1; } int B() { return 2; } }\nint Entry(int n, float f) { Obj c; return c.A(); }"
+    mem_b = "class Obj { int A() { return 1; } int B() { return 2; } }\nint Entry(int n, float f) { Obj c; return c.B(); }"
+    assert cid(mem_a) != cid(mem_b), "Distinct member calls c.A() vs c.B() must stay distinct"
     print("[verify_fuzz_manifest] SELF_TEST PASS")
     return 0
 
