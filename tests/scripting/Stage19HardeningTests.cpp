@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstdlib>
@@ -17,6 +19,7 @@
 #include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/jit/FastCallBridge.h"
+#include "scripting/jit/ir/SsaIr.h"
 
 namespace hl::scripting::tests::stage19_hardening {
 
@@ -2084,9 +2087,595 @@ int CallLargeLeaf(int n) {
     std::cout << "[stage19_hardening] TestDirectThinJitToJitCallAndInvalidation PASS (val=" << ref << ")\n";
 }
 
+void TestSsaIrVerifierAndParity() {
+    // 1. Verifier unit tests: valid IR passes, malformed IR is rejected.
+    {
+        jit::ir::IrFunction okFn;
+        okFn.blocks.resize(1);
+        okFn.blocks[0].id = 0;
+        jit::ir::IrInst c1;
+        c1.id = okFn.AllocValue();
+        c1.op = jit::ir::IrOp::ConstI32;
+        c1.type = jit::ir::IrType::I32;
+        c1.imm = 42;
+        jit::ir::IrInst ret;
+        ret.op = jit::ir::IrOp::Return;
+        ret.type = jit::ir::IrType::Void;
+        ret.args = {c1.id};
+        okFn.blocks[0].insts.push_back(std::move(c1));
+        okFn.blocks[0].insts.push_back(std::move(ret));
+        std::string err;
+        Require(jit::ir::VerifySsaFunction(okFn, err), "valid SSA IR rejected: " + err);
+
+        // Missing terminator must fail.
+        jit::ir::IrFunction noTerm = okFn;
+        noTerm.blocks[0].insts.pop_back();
+        Require(!jit::ir::VerifySsaFunction(noTerm, err), "missing terminator must fail verifier");
+
+        // Type mismatch (F32 operand into AddI32) must fail.
+        jit::ir::IrFunction badType;
+        badType.blocks.resize(1);
+        badType.blocks[0].id = 0;
+        jit::ir::IrInst f1;
+        f1.id = badType.AllocValue();
+        f1.op = jit::ir::IrOp::ConstF32;
+        f1.type = jit::ir::IrType::F32;
+        jit::ir::IrInst add;
+        add.id = badType.AllocValue();
+        add.op = jit::ir::IrOp::AddI32;
+        add.type = jit::ir::IrType::I32;
+        add.args = {f1.id, f1.id};
+        jit::ir::IrInst r2;
+        r2.op = jit::ir::IrOp::Return;
+        r2.args = {add.id};
+        badType.blocks[0].insts.push_back(f1);
+        badType.blocks[0].insts.push_back(add);
+        badType.blocks[0].insts.push_back(r2);
+        Require(!jit::ir::VerifySsaFunction(badType, err), "type mismatch must fail verifier");
+
+        // Non-dominating operand must fail.
+        jit::ir::IrFunction badDom;
+        badDom.blocks.resize(3);
+        badDom.blocks[0].id = 0;
+        badDom.blocks[1].id = 1;
+        badDom.blocks[2].id = 2;
+        badDom.blocks[0].succs = {1, 2};
+        badDom.blocks[1].preds = {0};
+        badDom.blocks[2].preds = {0};
+        jit::ir::IrInst cond;
+        cond.id = badDom.AllocValue();
+        cond.op = jit::ir::IrOp::ConstI32;
+        cond.type = jit::ir::IrType::I32;
+        cond.imm = 1;
+        jit::ir::IrInst br;
+        br.op = jit::ir::IrOp::BranchCond;
+        br.args = {cond.id};
+        badDom.blocks[0].insts = {cond, br};
+        jit::ir::IrInst def1;
+        def1.id = badDom.AllocValue();
+        def1.op = jit::ir::IrOp::ConstI32;
+        def1.type = jit::ir::IrType::I32;
+        def1.imm = 7;
+        jit::ir::IrInst r1;
+        r1.op = jit::ir::IrOp::Return;
+        r1.args = {def1.id};
+        badDom.blocks[1].insts = {def1, r1};
+        jit::ir::IrInst rBad;
+        rBad.op = jit::ir::IrOp::Return;
+        rBad.args = {def1.id};
+        badDom.blocks[2].insts = {rBad};
+        Require(!jit::ir::VerifySsaFunction(badDom, err), "non-dominating operand must fail verifier");
+    }
+
+    // 2. Compile & verify BCE stats + exact runtime parity across modes.
+    struct SsaArrayProbe : CScriptArray {
+        static auto BufferMember() {
+            return &SsaArrayProbe::buffer;
+        }
+    };
+    auto computeArrayLayout = [](asIScriptEngine* eng) -> jit::ArrayAccessLayout {
+        jit::ArrayAccessLayout out;
+        asITypeInfo* ti = eng->GetTypeInfoByDecl("array<int>");
+        Require(ti != nullptr, "array<int> typeinfo");
+        CScriptArray* sample = CScriptArray::Create(ti, asUINT{3});
+        Require(sample != nullptr, "sample array");
+        struct BufHdr {
+            asDWORD capacity;
+            asDWORD count;
+        };
+        auto& buf = (*sample).*SsaArrayProbe::BufferMember();
+        sample->Reserve(8);
+        out.templateName = "array";
+        out.templateNamespace = "";
+        out.indexMethod = "opIndex";
+        out.bufferOffset = reinterpret_cast<asPWORD>(&buf) - reinterpret_cast<asPWORD>(sample);
+        out.countOffset = offsetof(BufHdr, count);
+        out.dataOffset = reinterpret_cast<asPWORD>(sample->At(0)) - reinterpret_cast<asPWORD>(buf);
+        sample->Release();
+        return out;
+    };
+
+    const char* src = R"as(
+int SumIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+int SumIntArraySigned(array<int>@ arr) {
+    int s = 0;
+    for (int i = 0; i < int(arr.length()); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+float SumFloatArray(array<float>@ arr) {
+    float s = 0.0f;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+int XorIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s ^= arr[i];
+    }
+    return s;
+}
+int BadLoopOob(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i <= arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+int NegStartOob(array<int>@ arr) {
+    int s = 0;
+    for (int i = -1; i < int(arr.length()); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+int MagicDivMod(int x) {
+    return (x / 7) + (x % 13);
+}
+int DivI32(int a, int b) {
+    return a / b;
+}
+int ScalarLoop(int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += (i * 3) ^ (i + 5);
+    }
+    return s;
+}
+)as";
+    {
+        asIScriptEngine* eng = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        eng->SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1);
+        RegisterScriptArray(eng, true);
+        asIScriptModule* mod = eng->GetModule("ssa_opt_chk", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("ssa_opt_chk.as", src) >= 0 && mod->Build() >= 0, "build ssa_opt_chk");
+        jit::JitConfig jcfg;
+        jcfg.arrayAccessFastPath = true;
+        jcfg.arrayAccess = computeArrayLayout(eng);
+        jcfg.enableTieredOsr = true;
+        jcfg.backedgeSuspendPoll = true;
+        jcfg.ignoreSuspend = false;
+        for (const char* decl : {"int SumIntArray(array<int>@)", "float SumFloatArray(array<float>@)",
+                                 "int XorIntArray(array<int>@)", "int SumIntArraySigned(array<int>@)"}) {
+            auto* fn = mod->GetFunctionByDecl(decl);
+            Require(fn != nullptr, std::string("missing ") + decl);
+            asUINT bcLen = 0;
+            asDWORD* bc = fn->GetByteCode(&bcLen);
+            Require(bc != nullptr && bcLen > 0, std::string("no bc ") + decl);
+            jit::FunctionAnalysis fa;
+            Require(jit::AnalyzeBytecode(fn, jcfg, fa), std::string("analyze ") + decl);
+            jit::ir::IrFunction irFn;
+            Require(jit::ir::BuildSsaFromBytecode(fn, bc, fa, jcfg, irFn), std::string("BuildSsa failed ") + decl);
+            jit::ir::SsaOptStats st;
+            jit::ir::RunSsaOptPasses(irFn, jcfg, &st);
+            std::string verr;
+            Require(jit::ir::VerifySsaFunction(irFn, verr), std::string("VerifySsa failed ") + decl + ": " + verr);
+            Require(st.boundsChecksEliminated >= 1,
+                    std::string("BCE did not fire for ") + decl + " bce=" + std::to_string(st.boundsChecksEliminated) +
+                        " licm=" + std::to_string(st.licmHoisted) + " unroll=" + std::to_string(st.unrolledLoops));
+            Require(st.licmHoisted >= 2, std::string("LICM did not hoist >=2 for ") + decl +
+                                             " bce=" + std::to_string(st.boundsChecksEliminated) +
+                                             " licm=" + std::to_string(st.licmHoisted) +
+                                             " unroll=" + std::to_string(st.unrolledLoops));
+            Require(st.unrolledLoops >= 1, std::string("Reduction loop not planned for ") + decl +
+                                               " bce=" + std::to_string(st.boundsChecksEliminated) +
+                                               " licm=" + std::to_string(st.licmHoisted) +
+                                               " unroll=" + std::to_string(st.unrolledLoops));
+        }
+        eng->ShutDownAndRelease();
+    }
+
+    const int testLens[] = {0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 63, 64, 65, 257};
+    auto runMode = [&](JitMode mode, bool useSsa) {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterStdString(engine);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        Require(RegisterVectorAndMath(*engine, err) >= 0, "RegisterVectorAndMath");
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "pool attach");
+        JitIntrinsicDescriptors desc;
+        FillVec3JitDescriptors(desc.vec3, desc.podCtors);
+        FillMathJitDescriptors(desc.mathIntrinsics);
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        opts.useSsaTier2 = useSsa;
+        Require(jit.Attach(*engine, opts, err, &desc), "jit attach");
+
+        asIScriptModule* mod = engine->GetModule("ssat", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("ssat.as", src) >= 0 && mod->Build() >= 0, "build ssat");
+        auto* fnSumI = mod->GetFunctionByDecl("int SumIntArray(array<int>@)");
+        auto* fnSumIS = mod->GetFunctionByDecl("int SumIntArraySigned(array<int>@)");
+        auto* fnSumF = mod->GetFunctionByDecl("float SumFloatArray(array<float>@)");
+        auto* fnXorI = mod->GetFunctionByDecl("int XorIntArray(array<int>@)");
+        auto* fnBad = mod->GetFunctionByDecl("int BadLoopOob(array<int>@)");
+        auto* fnNeg = mod->GetFunctionByDecl("int NegStartOob(array<int>@)");
+        auto* fnDiv = mod->GetFunctionByDecl("int MagicDivMod(int)");
+        auto* fnDiv2 = mod->GetFunctionByDecl("int DivI32(int, int)");
+        auto* fnSc = mod->GetFunctionByDecl("int ScalarLoop(int)");
+
+        asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
+        asITypeInfo* afTi = mod->GetTypeInfoByDecl("array<float>");
+        std::vector<CScriptArray*> iArrs;
+        std::vector<CScriptArray*> fArrs;
+        for (int len : testLens) {
+            CScriptArray* ai = CScriptArray::Create(aiTi);
+            CScriptArray* af = CScriptArray::Create(afTi);
+            for (int i = 0; i < len; ++i) {
+                int iv = (i * 73) - 500 + ((i & 3) * 19);
+                float fv = static_cast<float>(i - 37) * 0.125f + 0.03125f * static_cast<float>(i & 7);
+                ai->InsertLast(&iv);
+                af->InsertLast(&fv);
+            }
+            iArrs.push_back(ai);
+            fArrs.push_back(af);
+        }
+
+        std::vector<std::uint32_t> out;
+        for (int w = 0; w < 8; ++w) {
+            jit.NotifyFrameBoundary();
+            int md = 0, sc = 0;
+            auto r4 = pool.ExecuteFunction(
+                *fnDiv, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(-12345)); },
+                [&](asIScriptContext& c) { md = static_cast<int>(c.GetReturnDWord()); });
+            auto r5 = pool.ExecuteFunction(
+                *fnSc, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 128); },
+                [&](asIScriptContext& c) { sc = static_cast<int>(c.GetReturnDWord()); });
+            Require(r4.status == ExecutionStatus::Ok && r5.status == ExecutionStatus::Ok, "SSA parity scalar failed");
+            for (std::size_t li = 0; li < iArrs.size(); ++li) {
+                int si = 0, sis = 0, xi = 0;
+                float sf = 0.0f;
+                auto r1 = pool.ExecuteFunction(
+                    *fnSumI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, iArrs[li]); },
+                    [&](asIScriptContext& c) { si = static_cast<int>(c.GetReturnDWord()); });
+                auto r1s = pool.ExecuteFunction(
+                    *fnSumIS, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, iArrs[li]); },
+                    [&](asIScriptContext& c) { sis = static_cast<int>(c.GetReturnDWord()); });
+                auto r2 = pool.ExecuteFunction(
+                    *fnSumF, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, fArrs[li]); },
+                    [&](asIScriptContext& c) { sf = c.GetReturnFloat(); });
+                auto r3 = pool.ExecuteFunction(
+                    *fnXorI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, iArrs[li]); },
+                    [&](asIScriptContext& c) { xi = static_cast<int>(c.GetReturnDWord()); });
+                Require(r1.status == ExecutionStatus::Ok && r1s.status == ExecutionStatus::Ok &&
+                            r2.status == ExecutionStatus::Ok && r3.status == ExecutionStatus::Ok,
+                        "SSA parity array exec failed");
+                if (w == 7) {
+                    std::uint32_t fb = 0;
+                    std::memcpy(&fb, &sf, sizeof(fb));
+                    out.push_back(static_cast<std::uint32_t>(si));
+                    out.push_back(static_cast<std::uint32_t>(sis));
+                    out.push_back(fb);
+                    out.push_back(static_cast<std::uint32_t>(xi));
+                }
+            }
+            if (w == 7) {
+                out.push_back(static_cast<std::uint32_t>(md));
+                out.push_back(static_cast<std::uint32_t>(sc));
+                Require(pool.ExecuteFunction(*fnSumI, 1, false, [](asIScriptContext& c) { c.SetArgObject(0, nullptr); })
+                                .status == ExecutionStatus::Exception,
+                        "SumIntArray(null) must throw");
+                Require(
+                    pool.ExecuteFunction(*fnBad, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, iArrs[6]); })
+                            .status == ExecutionStatus::Exception,
+                    "BadLoopOob must throw");
+                Require(
+                    pool.ExecuteFunction(*fnNeg, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, iArrs[6]); })
+                            .status == ExecutionStatus::Exception,
+                    "NegStartOob must throw");
+                Require(pool.ExecuteFunction(*fnDiv2, 1, false,
+                                             [&](asIScriptContext& c) {
+                                                 c.SetArgDWord(0, static_cast<asDWORD>(INT_MIN));
+                                                 c.SetArgDWord(1, static_cast<asDWORD>(-1));
+                                             })
+                                .status == ExecutionStatus::Exception,
+                        "DivI32 INT_MIN/-1 must throw");
+            }
+        }
+        for (auto* a : iArrs) {
+            a->Release();
+        }
+        for (auto* a : fArrs) {
+            a->Release();
+        }
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+        return out;
+    };
+    const auto ref = runMode(JitMode::Off, false);
+    const auto leg2 = runMode(JitMode::MaxPerf, false);
+    const auto ssa1 = runMode(JitMode::SafeFast, true);
+    const auto ssa2 = runMode(JitMode::MaxPerf, true);
+    const auto ssa3 = runMode(JitMode::AdaptiveAuto, true);
+    Require(ref == leg2 && ref == ssa1 && ref == ssa2 && ref == ssa3, "SSA IR parity mismatch");
+
+    // 3. Verify SafeFast SSA deterministic step-budget timeout on a 100k-element array reduction.
+    {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 5000;
+        bcfg.budgetSteps = 5000;
+        Require(pool.Attach(*engine, host, bcfg, err), "ssa to pool attach");
+        JitOptions opts = ScriptJitManager::MakePreset(JitMode::SafeFast);
+        opts.useSsaTier2 = true;
+        Require(jit.Attach(*engine, opts, err, nullptr), "ssa to jit attach");
+        asIScriptModule* mod = engine->GetModule("ssato", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("ssato.as", src) >= 0 && mod->Build() >= 0, "build ssato");
+        auto* fnSumI = mod->GetFunctionByDecl("int SumIntArray(array<int>@)");
+        asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
+        CScriptArray* smallArr = CScriptArray::Create(aiTi, asUINT{16});
+        CScriptArray* bigArr = CScriptArray::Create(aiTi, asUINT{100000});
+        for (int w = 0; w < 8; ++w) {
+            jit.NotifyFrameBoundary();
+            Require(pool.ExecuteFunction(*fnSumI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, smallArr); })
+                            .status == ExecutionStatus::Ok,
+                    "ssa to warmup ok");
+        }
+        const ExecutionResult tr =
+            pool.ExecuteFunction(*fnSumI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, bigArr); });
+        Require(tr.status == ExecutionStatus::Timeout, "SafeFast SSA reduction loop must honor step budget timeout");
+        smallArr->Release();
+        bigArr->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+    std::cout << "[stage19_hardening] TestSsaIrVerifierAndParity PASS\n";
+}
+
+void RunSsaMicrobench() {
+    const char* src = R"as(
+int SumIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+float SumFloatArray(array<float>@ arr) {
+    float s = 0.0f;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+int XorIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s ^= arr[i];
+    }
+    return s;
+}
+int ScalarLoop(int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += (i * 3) ^ (i + 5);
+    }
+    return s;
+}
+int MagicDivMod(int x) {
+    return (x / 7) + (x % 13);
+}
+)as";
+    constexpr int kArrLen = 1024;
+    constexpr int kScN = 4096;
+    constexpr int kDivIters = 1024;
+    constexpr int kSamples = 15;
+    std::vector<int> cppInts(kArrLen);
+    std::vector<float> cppFloats(kArrLen);
+    for (int i = 0; i < kArrLen; ++i) {
+        cppInts[i] = (i * 73) - 500 + ((i & 3) * 19);
+        cppFloats[i] = static_cast<float>(i - 37) * 0.125f;
+    }
+    auto medianOf = [](std::vector<double>& v) {
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+    };
+    volatile std::int32_t sinkI = 0;
+    volatile float sinkF = 0.0f;
+    auto benchCpp = [&](const char* name, auto&& fn, int iters) {
+        std::vector<double> samples;
+        for (int s = 0; s < kSamples; ++s) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int r = 0; r < iters; ++r) {
+                fn();
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
+        }
+        std::cout << "  {\"case\":\"" << name << "\",\"mode\":\"cpp\",\"median_ns\":" << medianOf(samples) << "},\n";
+    };
+    std::cout << "{\"cases\":[\n";
+    benchCpp(
+        "SumIntArray_1024",
+        [&]() {
+            int acc = 0;
+            for (int x : cppInts) {
+                acc += x;
+            }
+            sinkI = acc;
+        },
+        4000);
+    benchCpp(
+        "SumFloatArray_1024",
+        [&]() {
+            float acc = 0.0f;
+            for (float x : cppFloats) {
+                acc += x;
+            }
+            sinkF = acc;
+        },
+        4000);
+    benchCpp(
+        "XorIntArray_1024",
+        [&]() {
+            int acc = 0;
+            for (int x : cppInts) {
+                acc ^= x;
+            }
+            sinkI = acc;
+        },
+        4000);
+    benchCpp(
+        "ScalarLoop_4096",
+        [&]() {
+            int acc = 0;
+            for (int i = 0; i < kScN; ++i) {
+                acc += (i * 3) ^ (i + 5);
+            }
+            sinkI = acc;
+        },
+        1000);
+    benchCpp(
+        "MagicDivMod_1024",
+        [&]() {
+            int acc = 0;
+            for (int i = 0; i < kDivIters; ++i) {
+                acc += (i / 7) + (i % 13);
+            }
+            sinkI = acc;
+        },
+        2000);
+
+    struct ModeSpec {
+        const char* label;
+        JitMode mode;
+        bool useSsa;
+        int scale;
+    };
+    const ModeSpec modes[] = {
+        {"m0", JitMode::Off, false, 1},
+        {"legacy_m2", JitMode::MaxPerf, false, 16},
+        {"ssa_m2", JitMode::MaxPerf, true, 16},
+    };
+    bool firstDone = true;
+    for (const auto& ms : modes) {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 5000;
+        bcfg.budgetSteps = 50000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "mb pool");
+        JitOptions opts = ScriptJitManager::MakePreset(ms.mode);
+        opts.useSsaTier2 = ms.useSsa;
+        Require(jit.Attach(*engine, opts, err, nullptr), "mb jit");
+        asIScriptModule* mod = engine->GetModule("ssamb", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("ssamb.as", src) >= 0 && mod->Build() >= 0, "mb build");
+        auto* fnSumI = mod->GetFunctionByDecl("int SumIntArray(array<int>@)");
+        auto* fnSumF = mod->GetFunctionByDecl("float SumFloatArray(array<float>@)");
+        auto* fnXorI = mod->GetFunctionByDecl("int XorIntArray(array<int>@)");
+        auto* fnSc = mod->GetFunctionByDecl("int ScalarLoop(int)");
+        auto* fnDiv = mod->GetFunctionByDecl("int MagicDivMod(int)");
+        asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
+        asITypeInfo* afTi = mod->GetTypeInfoByDecl("array<float>");
+        CScriptArray* ai = CScriptArray::Create(aiTi);
+        CScriptArray* af = CScriptArray::Create(afTi);
+        for (int i = 0; i < kArrLen; ++i) {
+            ai->InsertLast(&cppInts[i]);
+            af->InsertLast(&cppFloats[i]);
+        }
+        auto runCase = [&](const char* cname, asIScriptFunction* fn, auto&& prep, int baseIters, bool last) {
+            for (int w = 0; w < 10; ++w) {
+                jit.NotifyFrameBoundary();
+                (void)pool.ExecuteFunction(*fn, 1, false, prep);
+            }
+            const int iters = baseIters * ms.scale;
+            std::vector<double> samples;
+            for (int s = 0; s < kSamples; ++s) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int r = 0; r < iters; ++r) {
+                    (void)pool.ExecuteFunction(*fn, 1, false, prep);
+                }
+                const auto t1 = std::chrono::steady_clock::now();
+                samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
+            }
+            std::cout << "  {\"case\":\"" << cname << "\",\"mode\":\"" << ms.label
+                      << "\",\"median_ns\":" << medianOf(samples) << "}" << (last ? "\n" : ",\n");
+        };
+        (void)firstDone;
+        runCase("SumIntArray_1024", fnSumI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
+        runCase("SumFloatArray_1024", fnSumF, [&](asIScriptContext& c) { c.SetArgObject(0, af); }, 200, false);
+        runCase("XorIntArray_1024", fnXorI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
+        runCase("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, 80, false);
+        runCase(
+            "MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, 12345); }, 800,
+            ms.label == std::string("ssa_m2"));
+        ai->Release();
+        af->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+    (void)sinkI;
+    (void)sinkF;
+    std::cout << "]}\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
-int main() {
+int main(int argc, char** argv) {
+    using namespace hl::scripting::tests::stage19_hardening;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--ssa-microbench") == 0) {
+            RunSsaMicrobench();
+            return 0;
+        }
+    }
     using namespace hl::scripting::tests::stage19_hardening;
     TestBug1_Tier1ByFuncUafSafeFast();
     TestBug2_TtQuestionDirectNative();
@@ -2107,6 +2696,7 @@ int main() {
     TestAdaptiveExponentialBackoffAndMegamorphicDeescalation();
     TestFastCacheSetAssociativeNoCollision();
     TestDirectThinJitToJitCallAndInvalidation();
+    TestSsaIrVerifierAndParity();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

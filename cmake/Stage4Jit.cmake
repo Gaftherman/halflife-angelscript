@@ -77,6 +77,10 @@ set(HL_AS_JIT_SOURCES
   "${CMAKE_SOURCE_DIR}/scripting/jit/EmitTier2.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/jit/Emitter.cpp"
   "${CMAKE_SOURCE_DIR}/scripting/jit/FastCallBridge.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/ir/SsaFrontend.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/ir/SsaLowerAsmJit.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/ir/SsaOptPasses.cpp"
+  "${CMAKE_SOURCE_DIR}/scripting/jit/ir/SsaVerify.cpp"
 )
 
 add_library(hl_as_jit STATIC ${HL_AS_JIT_SOURCES})

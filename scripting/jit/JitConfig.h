@@ -130,6 +130,7 @@ struct JitConfig {
     bool enableArrayLicm = false;
     bool enableRefcountElision = false;
     bool adaptiveAuto = false;
+    bool useSsaTier2 = false;
     std::uint32_t adaptiveGuardMissThreshold = 16;
     std::uint32_t adaptiveGuardWindowFrames = 16;
     std::uint32_t adaptiveCooldownFrames = 60;

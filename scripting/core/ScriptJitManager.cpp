@@ -343,6 +343,7 @@ bool ScriptJitManager::Attach(asIScriptEngine& engine, const JitOptions& options
     cfg.enableArrayLicm = options.enableArrayLicm && fastPathsAllowed;
     cfg.enableRefcountElision = options.enableRefcountElision && fastPathsAllowed;
     cfg.adaptiveAuto = options.adaptiveAuto;
+    cfg.useSsaTier2 = options.useSsaTier2;
     cfg.adaptiveGuardMissThreshold = options.adaptiveGuardMissThreshold;
     cfg.adaptiveGuardWindowFrames = options.adaptiveGuardWindowFrames;
     cfg.adaptiveCooldownFrames = options.adaptiveCooldownFrames;

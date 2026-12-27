@@ -14,6 +14,7 @@
 #include "scripting/jit/ContextLayout.h"
 #include "scripting/jit/EmitTier2.h"
 #include "scripting/jit/Emitter.h"
+#include "scripting/jit/ir/SsaIr.h"
 
 namespace hl::scripting::jit {
 
@@ -56,6 +57,14 @@ const asmjit::JitAllocator::CreateParams* GetRuntimeParams() noexcept {
         return params;
     }();
     return &kParams;
+}
+
+bool EnvUseSsaTier2() noexcept {
+    static const bool kEnabled = []() {
+        const char* val = std::getenv("HL_JIT_USE_SSA_TIER2");
+        return val != nullptr && val[0] == '1';
+    }();
+    return kEnabled;
 }
 } // namespace runtime_detail
 
@@ -860,6 +869,40 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
     hooks.allocPicSlot = &AsmJitCompiler::AllocPicSlotThunk;
     hooks.notifyAdaptiveGuardMiss = effectiveCfg.adaptiveAuto ? &AsmJitCompiler::NotifyAdaptiveGuardMissThunk : nullptr;
     hooks.lookupThinCall = effectiveCfg.enableThinEntry ? &AsmJitCompiler::LookupThinCallThunk : nullptr;
+
+    const bool trySsa = effectiveCfg.useSsaTier2 || runtime_detail::EnvUseSsaTier2();
+    if (trySsa) {
+        asmjit::CodeHolder ssaCode;
+        if (ssaCode.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) == asmjit::Error::kOk) {
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+            asmjit::StringLogger ssaLogger;
+            ssaLogger.add_flags(asmjit::FormatFlags::kMachineCode | asmjit::FormatFlags::kExplainImms);
+            ssaCode.set_logger(&ssaLogger);
+#endif
+            asmjit::x86::Compiler ssaCc(&ssaCode);
+            if (ir::EmitTier2SsaFunction(ssaCc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats) &&
+                ssaCc.finalize() == asmjit::Error::kOk) {
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+                diag_dump_detail::DumpCodeHolder("tier2_ssa", scriptFunc, ssaCode, ssaLogger);
+#endif
+                asJITFunction ssaFn = nullptr;
+                const asmjit::Error ssaErr = m_hotRuntime.add(&ssaFn, &ssaCode);
+                if (ssaErr == asmjit::Error::kOk && ssaFn != nullptr) {
+                    for (const auto& entry : analysis.jitEntries) {
+                        WriteBcPtrArg(bc + entry.wordOffset, entry.jitArg, 1);
+                    }
+                    if (outPicSlots != nullptr) {
+                        outPicSlots->clear();
+                    }
+                    outCodeSize = ssaCode.code_size();
+                    const auto tEnd = std::chrono::steady_clock::now();
+                    m_stats.compileUs += static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(tEnd - tStart).count());
+                    return ssaFn;
+                }
+            }
+        }
+    }
 
     asmjit::x86::Compiler cc(&code);
 #if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
