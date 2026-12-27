@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <math.h>
 #include <string_view>
 #include <unordered_map>
@@ -410,6 +411,120 @@ bool IsInlineSafeOpcode(asEBCInstr op) noexcept {
     }
 }
 
+bool IsValueRegDeadAfter(const FunctionAnalysis& ca, const asCScriptFunction* callee, std::size_t startIdx) noexcept {
+    for (std::size_t j = startIdx; j < ca.insts.size(); ++j) {
+        switch (ca.insts[j].opcode) {
+        case asBC_LoadThisR:
+        case asBC_LoadRObjR:
+        case asBC_LoadVObjR:
+        case asBC_LDV:
+        case asBC_LDG:
+        case asBC_LdGRdR4:
+        case asBC_CpyVtoR4:
+        case asBC_CpyVtoR8:
+        case asBC_CMPi:
+        case asBC_CMPu:
+        case asBC_CMPf:
+        case asBC_CMPd:
+        case asBC_CMPIi:
+        case asBC_CMPIu:
+        case asBC_CMPIf:
+        case asBC_CmpPtr:
+        case asBC_CMPi64:
+        case asBC_CMPu64:
+            return true;
+        case asBC_RET:
+            return callee != nullptr && callee->returnType.GetTokenType() == ttVoid &&
+                   !callee->returnType.IsReference();
+        case asBC_JitEntry:
+        case asBC_SUSPEND:
+        case asBC_LABEL:
+        case asBC_Block:
+        case asBC_ObjInfo:
+        case asBC_VarDecl:
+        case asBC_LINE:
+        case asBC_SetV1:
+        case asBC_SetV2:
+        case asBC_SetV4:
+        case asBC_SetV8:
+        case asBC_CpyVtoV4:
+        case asBC_CpyVtoV8:
+        case asBC_ClrVPtr:
+        case asBC_ADDi:
+        case asBC_SUBi:
+        case asBC_MULi:
+        case asBC_DIVi:
+        case asBC_MODi:
+        case asBC_DIVu:
+        case asBC_MODu:
+        case asBC_ADDf:
+        case asBC_SUBf:
+        case asBC_MULf:
+        case asBC_DIVf:
+        case asBC_MODf:
+        case asBC_ADDd:
+        case asBC_SUBd:
+        case asBC_MULd:
+        case asBC_DIVd:
+        case asBC_MODd:
+        case asBC_ADDIi:
+        case asBC_SUBIi:
+        case asBC_MULIi:
+        case asBC_ADDIf:
+        case asBC_SUBIf:
+        case asBC_MULIf:
+        case asBC_NEGi:
+        case asBC_NEGf:
+        case asBC_NEGd:
+        case asBC_IncVi:
+        case asBC_DecVi:
+        case asBC_iTOf:
+        case asBC_fTOi:
+        case asBC_uTOf:
+        case asBC_fTOu:
+        case asBC_dTOi:
+        case asBC_dTOu:
+        case asBC_dTOf:
+        case asBC_iTOd:
+        case asBC_uTOd:
+        case asBC_fTOd:
+        case asBC_iTOb:
+        case asBC_iTOw:
+        case asBC_sbTOi:
+        case asBC_swTOi:
+        case asBC_ubTOi:
+        case asBC_uwTOi:
+        case asBC_BAND:
+        case asBC_BOR:
+        case asBC_BXOR:
+        case asBC_BSLL:
+        case asBC_BSRL:
+        case asBC_BSRA:
+        case asBC_NOT:
+        case asBC_PshC4:
+        case asBC_PshC8:
+        case asBC_PshV4:
+        case asBC_PshV8:
+        case asBC_PshVPtr:
+        case asBC_PshNull:
+        case asBC_PshG4:
+        case asBC_PshGPtr:
+        case asBC_PSF:
+        case asBC_PGA:
+        case asBC_PopPtr:
+        case asBC_ChkNullV:
+        case asBC_ChkRefS:
+        case asBC_CpyVtoG4:
+        case asBC_CpyGtoV4:
+        case asBC_SetG4:
+            continue;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
 bool IsDirectJitScriptEligible(asCScriptFunction* fn) noexcept {
     if (fn == nullptr || fn->funcType != asFUNC_SCRIPT || fn->scriptData == nullptr) {
         return false;
@@ -500,6 +615,27 @@ struct Tier2Context {
     };
 
     std::vector<HoistedLoopInfo> hoistedLoops;
+    struct ColdStub {
+        asmjit::Label label;
+        std::function<void()> emit;
+    };
+    std::vector<ColdStub> coldStubs;
+    asmjit::x86::Mem sharedInlFrame[2]{};
+    std::uint32_t sharedInlFrameBytes[2] = {0, 0};
+
+    asmjit::Label AddColdStub(std::function<void()> fn) {
+        asmjit::Label lbl = cc.new_label();
+        coldStubs.push_back(ColdStub{lbl, std::move(fn)});
+        return lbl;
+    }
+
+    void EmitColdStubs() {
+        for (const auto& stub : coldStubs) {
+            cc.bind(stub.label);
+            stub.emit();
+        }
+        coldStubs.clear();
+    }
 
     asmjit::x86::Gp regsPtr;
     asmjit::x86::Gp jitArg;
@@ -3277,17 +3413,56 @@ struct Tier2Context {
     }
 
     void EmitInlinedBody(const InlineCalleePlan& plan, asCScriptFunction* callee, const asDWORD* callerIp, int depth,
-                         asmjit::x86::Gp outerSavedFp = {}, asmjit::x86::Gp outerSavedSp = {}) {
+                         asmjit::x86::Gp outerSavedFp = {}, asmjit::x86::Gp outerSavedSp = {},
+                         asmjit::x86::Gp knownThisReg = {}) {
         const auto& ca = plan.ca;
         const asDWORD* cbc = plan.cbc;
-        const int argWords = callee->GetSpaceNeededForArguments() + (callee->objectType != nullptr ? kPtrWords : 0) +
+        const bool hasObj = (callee->objectType != nullptr);
+        const int argWords = callee->GetSpaceNeededForArguments() + (hasObj ? kPtrWords : 0) +
                              (callee->DoesReturnOnStack() ? kPtrWords : 0);
         const int varWords = static_cast<int>(callee->scriptData->variableSpace);
         const int totalWords = std::max(1, argWords + varWords);
         const std::uint32_t frameBytes = static_cast<std::uint32_t>((totalWords * 4 + 15) & ~15);
         const std::int32_t fpOffBytes = varWords * 4;
 
-        asmjit::x86::Mem buf = cc.new_stack(frameBytes, 16, depth == 0 ? "inl_frame" : "inl_frame2");
+        const bool useKnownThis = hasObj && knownThisReg.is_valid();
+        bool needSlot0Mem = !useKnownThis || ca.hasCallsOrAllocs;
+        if (!needSlot0Mem) {
+            for (const auto& ci : ca.insts) {
+                if (ci.opcode == asBC_LoadThisR || ci.opcode == asBC_ChkNullV || ci.opcode == asBC_JitEntry ||
+                    ci.opcode == asBC_SUSPEND || ci.opcode == asBC_RET || ci.opcode == asBC_LABEL ||
+                    ci.opcode == asBC_Block || ci.opcode == asBC_ObjInfo || ci.opcode == asBC_VarDecl ||
+                    ci.opcode == asBC_LINE) {
+                    continue;
+                }
+                const asDWORD* cip = cbc + ci.wordOffset;
+                if (ci.opcode == asBC_PshVPtr || ci.opcode == asBC_LoadRObjR || ci.opcode == asBC_LoadVObjR ||
+                    ci.opcode == asBC_LDV || ci.opcode == asBC_PSF || ci.opcode == asBC_VAR || ci.opcode == asBC_FREE ||
+                    ci.opcode == asBC_RefCpyV || ci.opcode == asBC_CmpPtr) {
+                    if (ReadBcSWordArg0(cip) == 0 || (ci.opcode == asBC_CmpPtr && ReadBcSWordArg1(cip) == 0)) {
+                        needSlot0Mem = true;
+                        break;
+                    }
+                    if constexpr (kPtrBytes == 8) {
+                        if (ReadBcSWordArg0(cip) == -1 || (ci.opcode == asBC_CmpPtr && ReadBcSWordArg1(cip) == -1)) {
+                            needSlot0Mem = true;
+                            break;
+                        }
+                    }
+                } else if (ci.opcode == asBC_GETOBJREF || ci.opcode == asBC_GETREF || ci.opcode == asBC_ClrVPtr ||
+                           ci.opcode == asBC_LOADOBJ || ci.opcode == asBC_STOREOBJ) {
+                    needSlot0Mem = true;
+                    break;
+                }
+            }
+        }
+
+        const int frameIdx = (depth == 0) ? 0 : 1;
+        if (frameBytes > sharedInlFrameBytes[frameIdx]) {
+            sharedInlFrame[frameIdx] = cc.new_stack(frameBytes, 16, depth == 0 ? "inl_frame" : "inl_frame2");
+            sharedInlFrameBytes[frameIdx] = frameBytes;
+        }
+        asmjit::x86::Mem buf = sharedInlFrame[frameIdx];
         asmjit::x86::Gp savedFp = cc.new_gp_ptr(depth == 0 ? "inl_sfp" : "inl2_sfp");
         asmjit::x86::Gp savedSp = cc.new_gp_ptr(depth == 0 ? "inl_ssp" : "inl2_ssp");
         asmjit::x86::Gp inlBase = cc.new_gp_ptr(depth == 0 ? "inl_base" : "inl2_base");
@@ -3299,10 +3474,42 @@ struct Tier2Context {
         cc.lea(inlBase, buf);
         cc.lea(inlFp, asmjit::x86::ptr(inlBase, fpOffBytes));
 
-        for (int w = 0; w < argWords; ++w) {
+        asmjit::x86::Gp inlThisReg;
+        bool hasInlThisReg = false;
+        const bool inlThisNonNull = useKnownThis || plan.expectedThisNonNull;
+        int startWord = 0;
+        if (useKnownThis) {
+            inlThisReg = knownThisReg;
+            hasInlThisReg = true;
+            if (needSlot0Mem) {
+                cc.mov(asmjit::x86::ptr(inlFp, 0, static_cast<std::uint32_t>(kPtrBytes)), inlThisReg);
+            }
+            startWord = kPtrWords;
+        }
+        for (int w = startWord; w < argWords;) {
+            if constexpr (kPtrBytes == 8) {
+                if (w + 2 <= argWords) {
+                    asmjit::x86::Gp tmp = cc.new_gp_ptr("inl_argq");
+                    cc.mov(tmp, SpSlot(w * 4, 8));
+                    cc.mov(asmjit::x86::qword_ptr(inlFp, w * 4), tmp);
+                    if (w == 0 && hasObj) {
+                        inlThisReg = tmp;
+                        hasInlThisReg = true;
+                    }
+                    w += 2;
+                    continue;
+                }
+            }
             asmjit::x86::Gp tmp = cc.new_gp32("inl_arg");
             cc.mov(tmp, SpSlot(w * 4, 4));
             cc.mov(asmjit::x86::dword_ptr(inlFp, w * 4), tmp);
+            if constexpr (kPtrBytes == 4) {
+                if (w == 0 && hasObj) {
+                    inlThisReg = tmp;
+                    hasInlThisReg = true;
+                }
+            }
+            ++w;
         }
         if (argWords > 0) {
             cc.add(spPtr, asmjit::imm(argWords * 4));
@@ -3323,17 +3530,27 @@ struct Tier2Context {
             return (it != ca.wordOffsetToInst.end()) ? cLabels[it->second] : inlineDone;
         };
 
-        auto emitFailThrow = [&](auto helperFn) {
-            cc.mov(fpPtr, throwFp);
-            cc.mov(spPtr, throwSp);
-            cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), throwFp);
-            cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), throwSp);
-            asmjit::InvokeNode* call = nullptr;
-            cc.invoke(asmjit::Out(call), asmjit::imm(helperFn),
-                      asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
-            call->set_arg(0, regsPtr);
-            call->set_arg(1, asmjit::imm(callerIp));
-            cc.jmp(exitLabel);
+        using FailHelperFn = asDWORD (*)(asSVMRegisters*, asDWORD*);
+        std::unordered_map<std::uintptr_t, asmjit::Label> failStubLabels;
+        auto emitFailThrow = [&](FailHelperFn helperFn) {
+            const auto key = reinterpret_cast<std::uintptr_t>(helperFn);
+            auto it = failStubLabels.find(key);
+            if (it == failStubLabels.end()) {
+                asmjit::Label stubLbl = AddColdStub([this, helperFn, throwFp, throwSp, callerIp]() {
+                    cc.mov(fpPtr, throwFp);
+                    cc.mov(spPtr, throwSp);
+                    cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), throwFp);
+                    cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), throwSp);
+                    asmjit::InvokeNode* call = nullptr;
+                    cc.invoke(asmjit::Out(call), asmjit::imm(helperFn),
+                              asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                    call->set_arg(0, regsPtr);
+                    call->set_arg(1, asmjit::imm(callerIp));
+                    cc.jmp(exitLabel);
+                });
+                it = failStubLabels.emplace(key, stubLbl).first;
+            }
+            cc.jmp(it->second);
         };
 
         auto findPreValidatedEvRaw = [&](std::size_t instIdx, asmjit::x86::Gp& outRaw) -> bool {
@@ -4143,26 +4360,90 @@ struct Tier2Context {
                 break;
             }
             case asBC_LoadThisR: {
-                asmjit::x86::Gp p = cc.new_gp_ptr("inl_lthis");
-                asmjit::Label ok = cc.new_label();
-                cc.mov(p, inlFpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
-                cc.test(p, p);
-                cc.jnz(ok);
-                emitFailThrow(&JitChkRef);
-                cc.bind(ok);
-                cc.add(p, asmjit::imm(static_cast<std::int32_t>(ReadBcSWordArg0(cip))));
+                const std::int32_t fieldOff = static_cast<std::int32_t>(ReadBcSWordArg0(cip));
+                asmjit::x86::Gp base = inlThisReg;
+                if (!hasInlThisReg) {
+                    base = cc.new_gp_ptr("inl_lthis");
+                    cc.mov(base, inlFpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
+                }
+                if (!inlThisNonNull) {
+                    asmjit::Label ok = cc.new_label();
+                    cc.test(base, base);
+                    cc.jnz(ok);
+                    emitFailThrow(&JitChkRef);
+                    cc.bind(ok);
+                }
+                if (k + 1 < ca.insts.size() && !ca.insts[k + 1].isJumpTarget && !ca.insts[k + 1].hasJitEntry) {
+                    const auto& nextCi = ca.insts[k + 1];
+                    const asDWORD* nextIp = cbc + nextCi.wordOffset;
+                    if (nextCi.opcode == asBC_RDR4 || nextCi.opcode == asBC_WRTV4) {
+                        if (nextCi.opcode == asBC_RDR4) {
+                            asmjit::x86::Gp v = cc.new_gp32("inl_lt_r4");
+                            cc.mov(v, asmjit::x86::dword_ptr(base, fieldOff));
+                            cc.mov(inlFpSlot(ReadBcSWordArg0(nextIp), 4), v);
+                        } else {
+                            asmjit::x86::Gp v = cc.new_gp32("inl_lt_w4");
+                            cc.mov(v, inlFpSlot(ReadBcSWordArg0(nextIp), 4));
+                            cc.mov(asmjit::x86::dword_ptr(base, fieldOff), v);
+                        }
+                        if (!IsValueRegDeadAfter(ca, callee, k + 2)) {
+                            asmjit::x86::Gp p = cc.new_gp_ptr("inl_lthis_p");
+                            if (fieldOff != 0) {
+                                cc.lea(p, asmjit::x86::ptr(base, fieldOff));
+                            } else {
+                                cc.mov(p, base);
+                            }
+                            cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
+                        }
+                        ++k;
+                        break;
+                    }
+                }
+                asmjit::x86::Gp p = cc.new_gp_ptr("inl_lthis_p");
+                if (fieldOff != 0) {
+                    cc.lea(p, asmjit::x86::ptr(base, fieldOff));
+                } else {
+                    cc.mov(p, base);
+                }
                 cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
                 break;
             }
             case asBC_LoadRObjR: {
+                const short varOff = ReadBcSWordArg0(cip);
+                const std::int32_t fieldOff = static_cast<std::int32_t>(ReadBcSWordArg1(cip));
                 asmjit::x86::Gp p = cc.new_gp_ptr("inl_lrobj");
                 asmjit::Label ok = cc.new_label();
-                cc.mov(p, inlFpSlot(ReadBcSWordArg0(cip), static_cast<std::uint32_t>(kPtrBytes)));
+                cc.mov(p, inlFpSlot(varOff, static_cast<std::uint32_t>(kPtrBytes)));
                 cc.test(p, p);
                 cc.jnz(ok);
                 emitFailThrow(&JitChkRef);
                 cc.bind(ok);
-                cc.add(p, asmjit::imm(static_cast<std::int32_t>(ReadBcSWordArg1(cip))));
+                if (k + 1 < ca.insts.size() && !ca.insts[k + 1].isJumpTarget && !ca.insts[k + 1].hasJitEntry) {
+                    const auto& nextCi = ca.insts[k + 1];
+                    const asDWORD* nextIp = cbc + nextCi.wordOffset;
+                    if (nextCi.opcode == asBC_RDR4 || nextCi.opcode == asBC_WRTV4) {
+                        if (nextCi.opcode == asBC_RDR4) {
+                            asmjit::x86::Gp v = cc.new_gp32("inl_lr_r4");
+                            cc.mov(v, asmjit::x86::dword_ptr(p, fieldOff));
+                            cc.mov(inlFpSlot(ReadBcSWordArg0(nextIp), 4), v);
+                        } else {
+                            asmjit::x86::Gp v = cc.new_gp32("inl_lr_w4");
+                            cc.mov(v, inlFpSlot(ReadBcSWordArg0(nextIp), 4));
+                            cc.mov(asmjit::x86::dword_ptr(p, fieldOff), v);
+                        }
+                        if (!IsValueRegDeadAfter(ca, callee, k + 2)) {
+                            if (fieldOff != 0) {
+                                cc.add(p, asmjit::imm(fieldOff));
+                            }
+                            cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
+                        }
+                        ++k;
+                        break;
+                    }
+                }
+                if (fieldOff != 0) {
+                    cc.add(p, asmjit::imm(fieldOff));
+                }
                 cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
                 break;
             }
@@ -4413,7 +4694,7 @@ struct Tier2Context {
             }
             case asBC_ChkNullV: {
                 const short slot = ReadBcSWordArg0(cip);
-                const bool provenNonNull = (slot == 0 && plan.expectedThisNonNull) ||
+                const bool provenNonNull = (slot == 0 && inlThisNonNull) ||
                                            std::any_of(plan.evParams.begin(), plan.evParams.end(),
                                                        [slot](const InlineEvParam& ep) { return ep.slot == slot; });
                 if (provenNonNull) {
@@ -4766,7 +5047,18 @@ struct Tier2Context {
         }
         const HoistedArrayState* hs = config.enableArrayLicm ? FindHoistedArray(startIdx, arrKey) : nullptr;
 
-        asmjit::Label coldFallback = cc.new_label();
+        asmjit::Label coldFallback = AddColdStub([this, startIdx, refCpyIp]() {
+            EmitObsEvent(JitExecEventKind::FallbackBail, static_cast<std::uint32_t>(startIdx),
+                         static_cast<std::uint16_t>(analysis.insts[startIdx].opcode),
+                         JitFallbackReason::SpeculativeGuardColdBail);
+            SyncAllRegsToFrame();
+            cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
+            cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
+            asmjit::x86::Gp ipReg = cc.new_gp_ptr("ahi_ip");
+            cc.mov(ipReg, asmjit::imm(refCpyIp));
+            cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
+            cc.jmp(exitLabel);
+        });
         asmjit::Label done = cc.new_label();
 
         // Guard that reused temporary handle slots are empty before skipping RefCpyV/FREE.
@@ -4819,7 +5111,17 @@ struct Tier2Context {
         cc.mov(ot, asmjit::x86::ptr(elem, static_cast<std::int32_t>(kScriptObjObjType),
                                     static_cast<std::uint32_t>(kPtrBytes)));
         std::vector<asmjit::Label> armLabels(arms.size());
-        asmjit::Label typeMissFallback = cc.new_label();
+        asmjit::Label typeMissFallback = AddColdStub([this, coldFallback]() {
+            if (hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
+                asmjit::InvokeNode* gmCall = nullptr;
+                cc.invoke(asmjit::Out(gmCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
+                          asmjit::FuncSignature::build<void, void*, asIScriptFunction*, std::uint32_t>());
+                gmCall->set_arg(0, asmjit::imm(hooks->userData));
+                gmCall->set_arg(1, asmjit::imm(func));
+                gmCall->set_arg(2, asmjit::imm(hooks->codeGeneration));
+            }
+            cc.jmp(coldFallback);
+        });
         for (std::size_t w = 0; w < arms.size(); ++w) {
             armLabels[w] = cc.new_label();
             asmjit::x86::Gp gExp = cc.new_gp_ptr("ahi_exp");
@@ -4829,39 +5131,16 @@ struct Tier2Context {
         }
         cc.jmp(typeMissFallback);
 
-        cc.bind(typeMissFallback);
-        if (hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
-            asmjit::InvokeNode* gmCall = nullptr;
-            cc.invoke(asmjit::Out(gmCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
-                      asmjit::FuncSignature::build<void, void*, asIScriptFunction*, std::uint32_t>());
-            gmCall->set_arg(0, asmjit::imm(hooks->userData));
-            gmCall->set_arg(1, asmjit::imm(func));
-            gmCall->set_arg(2, asmjit::imm(hooks->codeGeneration));
-        }
-
-        // Bind cold fallback before any SP mutation so VM replays from RefCpyV with zero side effects.
-        cc.bind(coldFallback);
-        EmitObsEvent(JitExecEventKind::FallbackBail, static_cast<std::uint32_t>(startIdx),
-                     static_cast<std::uint16_t>(analysis.insts[startIdx].opcode),
-                     JitFallbackReason::SpeculativeGuardColdBail);
-        SyncAllRegsToFrame();
-        cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
-        cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
-        {
-            asmjit::x86::Gp ipReg = cc.new_gp_ptr("ahi_ip");
-            cc.mov(ipReg, asmjit::imm(refCpyIp));
-            cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
-        }
-        cc.jmp(exitLabel);
-
         for (std::size_t sk = startIdx + 1; sk <= idiom.endIdx; ++sk) {
             if (analysis.insts[sk].hasJitEntry) {
-                cc.bind(instLabels[sk]);
                 const asDWORD* nextSkipIp = bc + analysis.insts[sk].wordOffset + analysis.insts[sk].sizeWords;
-                asmjit::x86::Gp skIp = cc.new_gp_ptr("ahi_skip_ip");
-                cc.mov(skIp, asmjit::imm(nextSkipIp));
-                cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), skIp);
-                cc.jmp(exitLabel);
+                coldStubs.push_back(
+                    ColdStub{instLabels[sk], [this, nextSkipIp]() {
+                                 asmjit::x86::Gp skIp = cc.new_gp_ptr("ahi_skip_ip");
+                                 cc.mov(skIp, asmjit::imm(nextSkipIp));
+                                 cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), skIp);
+                                 cc.jmp(exitLabel);
+                             }});
             }
         }
 
@@ -4869,10 +5148,15 @@ struct Tier2Context {
             cc.bind(armLabels[w]);
             EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(idiom.callIntfIdx),
                          static_cast<std::uint16_t>(asBC_CALLINTF));
-            // Replace (arrPtr, idx) on stack with elem so SP matches the callee frame layout.
-            cc.mov(SpSlot(4, static_cast<std::uint32_t>(kPtrBytes)), elem);
-            cc.add(spPtr, asmjit::imm(4));
-            EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0);
+            if (arms[w].target->objectType != nullptr) {
+                // Pop (arrPtr, idx) without writing elem to [spPtr+4] to avoid Win64 STLF stalls.
+                cc.add(spPtr, asmjit::imm(4));
+                EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0, {}, {}, elem);
+            } else {
+                cc.mov(SpSlot(4, static_cast<std::uint32_t>(kPtrBytes)), elem);
+                cc.add(spPtr, asmjit::imm(4));
+                EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0);
+            }
             hooks->registerInlineDep(hooks->userData, arms[w].target, func);
             if (hooks->registerInlineModuleDep != nullptr && arms[w].subType->module != nullptr) {
                 hooks->registerInlineModuleDep(hooks->userData, arms[w].subType->module, func);
@@ -6210,12 +6494,12 @@ struct Tier2Context {
             for (const auto& entry : analysis.jitEntries) {
                 const HoistedLoopInfo* hl = FindHoistedLoopContaining(entry.instIndex);
                 if (hl != nullptr) {
-                    asmjit::Label miss = cc.new_label();
+                    asmjit::Label osrStub = AddColdStub([this, hl, eIdx = entry.instIndex]() {
+                        EmitHoistedLoopValidation(const_cast<HoistedLoopInfo&>(*hl));
+                        cc.jmp(instLabels[eIdx]);
+                    });
                     cc.cmp(jitArg, asmjit::imm(entry.jitArg));
-                    cc.jne(miss);
-                    EmitHoistedLoopValidation(const_cast<HoistedLoopInfo&>(*hl));
-                    cc.jmp(instLabels[entry.instIndex]);
-                    cc.bind(miss);
+                    cc.je(osrStub);
                 } else {
                     cc.cmp(jitArg, asmjit::imm(entry.jitArg));
                     cc.je(instLabels[entry.instIndex]);
@@ -8535,6 +8819,7 @@ struct Tier2Context {
             }
         }
 
+        EmitColdStubs();
         cc.bind(exitLabel);
         EmitObsEvent(JitExecEventKind::Tier2Exit, 0u);
         cc.end_func();

@@ -636,6 +636,77 @@ int RunRefCpy(int n) {
     std::cout << "[stage19_hardening] TestBug9_RefCpySmoke PASS\n";
 }
 
+void TestInlineCompoundAssignValueReg() {
+    const char* src = R"as(
+interface IAcc { float Tick(float d); }
+class Box { float y; Box(float v) { y = v; } }
+class AccA : IAcc {
+    float x;
+    Box@ sub;
+    AccA(float a, float b) { x = a; @sub = Box(b); }
+    float Tick(float d) {
+        x += d * 1.5f;
+        sub.y += d * 0.5f;
+        return x + sub.y;
+    }
+}
+class AccB : IAcc {
+    float x;
+    AccB(float a) { x = a; }
+    float Tick(float d) {
+        x += d * 2.0f;
+        return x;
+    }
+}
+array<IAcc@> g_accs;
+void Setup() {
+    g_accs.resize(0);
+    g_accs.insertLast(AccA(1.0f, 2.0f));
+    g_accs.insertLast(AccB(3.0f));
+    g_accs.insertLast(AccA(4.0f, 5.0f));
+    g_accs.insertLast(AccB(6.0f));
+}
+float Run(int iters) {
+    float sum = 0.0f;
+    for (int it = 0; it < iters; ++it) {
+        for (uint i = 0; i < g_accs.length(); ++i) {
+            sum += g_accs[i].Tick(0.25f);
+        }
+    }
+    return sum;
+}
+void Clear() { g_accs.resize(0); }
+)as";
+    auto runMode = [&](JitMode mode) -> float {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("vr", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("vr.as", src) >= 0 && mod->Build() >= 0, "build vr");
+        Require(env.pool.ResetGlobalVars(*mod, 1, false).status == ExecutionStatus::Ok, "reset globals vr");
+        asIScriptFunction* setupFn = mod->GetFunctionByDecl("void Setup()");
+        asIScriptFunction* runFn = mod->GetFunctionByDecl("float Run(int)");
+        asIScriptFunction* clearFn = mod->GetFunctionByDecl("void Clear()");
+        Require(env.pool.ExecuteFunction(*setupFn, 1, false).status == ExecutionStatus::Ok, "setup vr");
+        float out = 0.0f;
+        for (int r = 0; r < 6; ++r) {
+            env.jit.NotifyFrameBoundary();
+            auto res = env.pool.ExecuteFunction(
+                *runFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 64); },
+                [&](asIScriptContext& c) { out = c.GetReturnFloat(); });
+            Require(res.status == ExecutionStatus::Ok, "run vr: " + res.diagnostic);
+        }
+        Require(env.pool.ExecuteFunction(*clearFn, 1, false).status == ExecutionStatus::Ok, "clear vr");
+        env.Shutdown();
+        return out;
+    };
+    const float ref = runMode(JitMode::Off);
+    const float m2 = runMode(JitMode::MaxPerf);
+    const float m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m2 && ref == m3, "inline compound assign mismatch ref=" + std::to_string(ref) +
+                                        " m2=" + std::to_string(m2) + " m3=" + std::to_string(m3));
+    std::cout << "[stage19_hardening] TestInlineCompoundAssignValueReg PASS (val=" << ref << ")\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main() {
@@ -648,6 +719,7 @@ int main() {
     TestBug8_ArrayHandleIdiomGuardMiss();
     TestBug9_RefCpySmoke();
     TestBug10_ScalarSlotReuseCmpuFloat();
+    TestInlineCompoundAssignValueReg();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }
