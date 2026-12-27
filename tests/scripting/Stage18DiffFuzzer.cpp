@@ -1501,11 +1501,18 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform, int attem
                << "v = (v & 65535) + ((x & 7) " << BinOp((g + k) & 3) << " " << (k + 1) << "); return (v & 16383) "
                << ArithOp((g >> k) + k) << " " << (k + 2) << "; } }\n";
         }
-        os << "int " << pfx << "Entry(int n, float f) {\n"
-           << "  array<" << pfx << "Base@> arr;\n"
-           << "  arr.resize(" << numClasses << ");\n";
+        const bool useGlobalArrIdiom = (fc.subcase == 0 && (g & 1) == 1);
+        const std::string arrName = useGlobalArrIdiom ? (pfx + "Arr") : "arr";
+        if (useGlobalArrIdiom) {
+            os << "array<" << pfx << "Base@> " << arrName << ";\n";
+        }
+        os << "int " << pfx << "Entry(int n, float f) {\n";
+        if (!useGlobalArrIdiom) {
+            os << "  array<" << pfx << "Base@> " << arrName << ";\n";
+        }
+        os << "  " << arrName << ".resize(" << numClasses << ");\n";
         for (int k = 0; k < numClasses; ++k) {
-            os << "  @arr[" << k << "] = " << pfx << "Sub" << k << "();\n";
+            os << "  @" << arrName << "[" << k << "] = " << pfx << "Sub" << k << "();\n";
         }
         os << "  int s = 0;\n"
            << "  int limit = (n > 64) ? 64 : n;\n"
@@ -1513,14 +1520,21 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform, int attem
            << "    int slot = "
            << ((fc.subcase == 0) ? "(i % " + std::to_string(numClasses) + ")"
                                  : "((i * 3) % " + std::to_string(numClasses) + ")")
-           << ";\n"
-           << "    " << pfx << "Base@ b = arr[slot];\n"
-           << "    int r = b." << pfx << "Step(i);\n"
-           << "    s += r;\n";
+           << ";\n";
+        if (useGlobalArrIdiom) {
+            os << "    int r = " << arrName << "[slot]." << pfx << "Step(i);\n";
+        } else {
+            os << "    " << pfx << "Base@ b = " << arrName << "[slot];\n"
+               << "    int r = b." << pfx << "Step(i);\n";
+        }
+        os << "    s += r;\n";
         EmitGeneStep(os, dg0, "s", "r", 0);
         os << "    if (i < 4) FuzzTraceWrite(slot + 1, 20, r, f);\n"
-           << "  }\n"
-           << "  s = " << pfx << "H2(s);\n";
+           << "  }\n";
+        if (useGlobalArrIdiom) {
+            os << "  " << arrName << ".resize(0);\n";
+        }
+        os << "  s = " << pfx << "H2(s);\n";
         EmitGeneStep(os, dg1, "s", "limit", 1);
         os << "  g_state = s;\n"
            << "  g_outArr.resize(1); g_outArr[0] = s;\n"
