@@ -31,6 +31,7 @@ struct Tier1OsrSlot {
 };
 
 using FastThinVoidFn = void (*)(void* obj);
+using FastThinCallFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1);
 
 class AsmJitCompiler final : public asIJITCompilerV2 {
 public:
@@ -53,6 +54,9 @@ public:
     std::uint64_t GetCodeEpoch() const noexcept {
         return m_codeEpoch.load(std::memory_order_acquire);
     }
+    const std::atomic<std::uint64_t>* GetCodeEpochPtr() const noexcept {
+        return &m_codeEpoch;
+    }
     void NotifyFrameBoundary() noexcept;
     void SetSuppressPromotion(bool suppress) noexcept;
     void NotifyAdaptiveFault(asIScriptFunction* func) noexcept;
@@ -64,6 +68,7 @@ public:
     void MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept;
 #endif
     FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
+    FastThinCallFn LookupThinCall(asIScriptFunction* func) const noexcept;
     void RecordThinEntry() noexcept {
         // Single-threaded engine execution invariant avoids locked RMW on hot thin calls.
         m_thinEntries.store(m_thinEntries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -82,6 +87,8 @@ private:
         bool isTier2 = false;
         FastThinVoidFn thinVoidFn = nullptr;
         std::size_t thinCodeSize = 0;
+        FastThinCallFn thinCallFn = nullptr;
+        std::size_t thinCallCodeSize = 0;
         std::vector<JitInlineCacheSlot*> ownedPicSlots;
     };
 
@@ -116,6 +123,8 @@ private:
                                      std::vector<JitInlineCacheSlot*>* outPicSlots = nullptr);
     FastThinVoidFn CompileThinVoidLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
                                          const JitConfig* overrideCfg = nullptr);
+    FastThinCallFn CompileThinCallLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
+                                         const JitConfig* overrideCfg = nullptr);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
     void RetireEntryLocked(asIScriptFunction* func, asJITFunction jitFunc) noexcept;
     void ReclaimRetiredLocked(std::uint64_t safeBeforeFrame) noexcept;
@@ -138,14 +147,15 @@ private:
     CpuCapabilities m_caps;
     asmjit::JitRuntime m_runtime;
     JitCompilerStats m_stats;
-    std::atomic<std::uint64_t> m_codeEpoch{1};
-    std::atomic<std::uint64_t> m_thinEntries{0};
+    alignas(64) std::atomic<std::uint64_t> m_codeEpoch{1};
+    alignas(64) std::atomic<std::uint64_t> m_thinEntries{0};
     std::atomic<std::uint64_t> m_thinMisses{0};
 
     mutable std::mutex m_mutex;
     std::unordered_map<asJITFunction, CompiledEntry> m_entries;
     std::unordered_map<asIScriptFunction*, asJITFunction> m_tier1ByFunc;
     std::unordered_map<asIScriptFunction*, FastThinVoidFn> m_thinVoidByFunc;
+    std::unordered_map<asIScriptFunction*, FastThinCallFn> m_thinCallByFunc;
     std::unordered_map<asIScriptFunction*, std::vector<RetiredEntry>> m_retiredByFunc;
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;

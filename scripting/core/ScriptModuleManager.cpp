@@ -521,6 +521,9 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
     rec.kind = kind;
     rec.state = ModuleState::Loading;
     m_modules.push_back(rec);
+    m_idToIndex[rec.id] = m_modules.size() - 1;
+    m_lastLookupId = rec.id;
+    m_lastLookupIdx = m_modules.size() - 1;
 
     ScriptContextPool::LoadingScope loadingScope(*m_pool);
     m_registry->BeginStaging(moduleId, replaceModuleId);
@@ -570,6 +573,7 @@ bool ScriptModuleManager::LoadModuleInternal(const std::string& logicalName, con
         m_modules.erase(std::remove_if(m_modules.begin(), m_modules.end(),
                                        [](const ModuleRecord& m) { return m.state == ModuleState::Unloaded; }),
                         m_modules.end());
+        RebuildModuleIndex();
         return false;
     };
 
@@ -726,22 +730,46 @@ void ScriptModuleManager::FinalizeUnload(std::uint64_t moduleId) {
     m_modules.erase(std::remove_if(m_modules.begin(), m_modules.end(),
                                    [](const ModuleRecord& m) { return m.state == ModuleState::Unloaded; }),
                     m_modules.end());
+    RebuildModuleIndex();
+}
+
+void ScriptModuleManager::RebuildModuleIndex() noexcept {
+    m_idToIndex.clear();
+    m_lastLookupId = 0;
+    m_lastLookupIdx = 0;
+    for (std::size_t i = 0; i < m_modules.size(); ++i) {
+        m_idToIndex[m_modules[i].id] = i;
+    }
 }
 
 ModuleRecord* ScriptModuleManager::FindById(std::uint64_t moduleId) noexcept {
-    for (ModuleRecord& rec : m_modules) {
-        if (rec.id == moduleId) {
-            return &rec;
-        }
+    if (moduleId == 0) {
+        return nullptr;
+    }
+    if (m_lastLookupId == moduleId && m_lastLookupIdx < m_modules.size() && m_modules[m_lastLookupIdx].id == moduleId) {
+        return &m_modules[m_lastLookupIdx];
+    }
+    auto it = m_idToIndex.find(moduleId);
+    if (it != m_idToIndex.end() && it->second < m_modules.size() && m_modules[it->second].id == moduleId) {
+        m_lastLookupId = moduleId;
+        m_lastLookupIdx = it->second;
+        return &m_modules[it->second];
     }
     return nullptr;
 }
 
 const ModuleRecord* ScriptModuleManager::FindById(std::uint64_t moduleId) const noexcept {
-    for (const ModuleRecord& rec : m_modules) {
-        if (rec.id == moduleId) {
-            return &rec;
-        }
+    if (moduleId == 0) {
+        return nullptr;
+    }
+    if (m_lastLookupId == moduleId && m_lastLookupIdx < m_modules.size() && m_modules[m_lastLookupIdx].id == moduleId) {
+        return &m_modules[m_lastLookupIdx];
+    }
+    auto it = m_idToIndex.find(moduleId);
+    if (it != m_idToIndex.end() && it->second < m_modules.size() && m_modules[it->second].id == moduleId) {
+        m_lastLookupId = moduleId;
+        m_lastLookupIdx = it->second;
+        return &m_modules[it->second];
     }
     return nullptr;
 }

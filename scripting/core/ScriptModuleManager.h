@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <angelscript.h>
@@ -62,6 +63,9 @@ public:
     void EnterModuleInvocation(std::uint64_t moduleId) noexcept;
     void ExitModuleInvocation(std::uint64_t moduleId) noexcept;
     void FlushPendingUnloads();
+    bool HasPendingUnloads() const noexcept {
+        return !m_pendingUnloads.empty();
+    }
 
     bool IsModuleCallable(std::uint64_t moduleId) const noexcept;
     bool IsAnyInvocationActive() const noexcept;
@@ -80,6 +84,7 @@ private:
                             std::uint64_t replaceModuleId, std::string& outError);
 
     void FinalizeUnload(std::uint64_t moduleId);
+    void RebuildModuleIndex() noexcept;
     ModuleRecord* FindById(std::uint64_t moduleId) noexcept;
     const ModuleRecord* FindById(std::uint64_t moduleId) const noexcept;
     ModuleRecord* FindActive(ModuleKind kind, const std::string& key) noexcept;
@@ -99,6 +104,9 @@ private:
     std::string m_currentMapName;
     bool m_baseModuleLoaded = false;
     std::vector<ModuleRecord> m_modules;
+    std::unordered_map<std::uint64_t, std::size_t> m_idToIndex;
+    mutable std::uint64_t m_lastLookupId = 0;
+    mutable std::size_t m_lastLookupIdx = 0;
     std::vector<std::uint64_t> m_pendingUnloads;
 };
 

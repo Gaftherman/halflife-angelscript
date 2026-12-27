@@ -21,6 +21,7 @@ struct Tier2CompileHooks {
 };
 
 using FastThinVoidFn = void (*)(void* obj);
+using FastThinCallFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1);
 
 bool EmitTier2Function(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
                        const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
@@ -28,5 +29,8 @@ bool EmitTier2Function(asmjit::x86::Compiler& cc, asIScriptFunction* func, const
 
 bool EmitThinVoidFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc, asUINT bcLen,
                           const JitConfig& config, JitCompilerStats& stats);
+
+bool EmitThinTypedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc, asUINT bcLen,
+                           const JitConfig& config, JitCompilerStats& stats);
 
 } // namespace hl::scripting::jit

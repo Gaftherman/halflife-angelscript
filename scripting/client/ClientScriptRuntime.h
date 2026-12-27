@@ -38,6 +38,9 @@ enum class HudElementId : int {
 struct ClientHookEntry {
     std::uint64_t moduleId = 0;
     asIScriptFunction* func = nullptr;
+#ifdef HL_ENABLE_JIT
+    jit::PreparedFastCall prep;
+#endif
 };
 
 struct ClientCommandEntry {
@@ -62,6 +65,10 @@ struct ReplacedHudEntry {
     asIScriptFunction* fnDraw = nullptr;
     asIScriptFunction* fnThink = nullptr;
     asIScriptFunction* fnReset = nullptr;
+#ifdef HL_ENABLE_JIT
+    jit::PreparedFastCall prepThink;
+    jit::PreparedFastCall prepDraw;
+#endif
 };
 
 struct ClientModuleRecord {
@@ -225,6 +232,9 @@ public:
 private:
     class HostAdapter;
     struct GuardScope;
+    struct DispatchDepthGuard;
+
+    void FlushDeferredRemovals() noexcept;
 
     static void EngineMessageSink(const ScriptMessage& msg, void* userData) noexcept;
     static int RegistrarCallback(asIScriptEngine& engine, void* userData, std::string& outError) noexcept;
@@ -260,6 +270,10 @@ private:
     std::vector<ClientNamedHookEntry> m_eventHooks;
     std::vector<ReplacedHudEntry> m_replacedHud;
     std::bitset<64> m_replacedHudMask;
+    std::size_t m_dispatchDepth = 0;
+    bool m_compactPending = false;
+    std::vector<asIScriptFunction*> m_deferredFuncReleases;
+    std::vector<asIScriptObject*> m_deferredObjReleases;
 
     ClientRefParamsProxy* m_refParamsProxy = nullptr;
     ClientUserCmdProxy* m_userCmdProxy = nullptr;

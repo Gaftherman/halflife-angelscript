@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -70,10 +71,12 @@ struct FastJitReturn {
 };
 
 using FastThinVoidFn = void (*)(void* obj);
+using FastThinCallFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1);
 
 struct PreparedFastCall {
     asIScriptEngine* engine = nullptr;
     void* compilerOwner = nullptr;
+    const std::atomic<std::uint64_t>* codeEpochPtr = nullptr;
     std::uint64_t codeEpoch = 0;
     asIScriptFunction* func = nullptr;
     asIScriptFunction* resolvedFunc = nullptr;
@@ -81,6 +84,7 @@ struct PreparedFastCall {
     void* expectedObjType = nullptr;
     asJITFunction jitFn = nullptr;
     FastThinVoidFn thinVoidFn = nullptr;
+    FastThinCallFn thinCallFn = nullptr;
     asDWORD* byteCode = nullptr;
     std::uint32_t variableSpace = 0;
     asUINT totalNeeded = 0;
@@ -109,6 +113,9 @@ int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall&
                                const FastJitArg* args, FastJitReturn* outRet, bool allowSuspendPoll) noexcept;
 
 bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepared, asIScriptObject* obj) noexcept;
+
+bool ExecuteThinTypedCall(asIScriptEngine* engine, const PreparedFastCall& prepared, asIScriptObject* obj,
+                          const FastJitArg* args, FastJitReturn* outRet) noexcept;
 
 bool IsPreparedCallEpochStale(const PreparedFastCall& prepared) noexcept;
 

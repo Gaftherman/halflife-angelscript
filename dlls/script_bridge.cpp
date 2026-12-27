@@ -2584,13 +2584,14 @@ struct ScriptedAdapterState {
         }
         g_runtime.GetModuleManager().ExitModuleInvocation(modId);
         obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
+        if (g_runtime.GetModuleManager().HasPendingUnloads()) {
+            g_runtime.GetModuleManager().FlushPendingUnloads();
+        }
         return res.status == hl::scripting::ExecutionStatus::Ok;
     }
 
-    bool InvokeVoidFast(hl::scripting::EntityVirtualSlot slot) {
-        asIScriptFunction* fn = nullptr;
-        const auto* entry = ResolveCallable(slot, fn);
+    bool InvokeVoidFastResolved(hl::scripting::EntityVirtualSlot slot,
+                                const hl::scripting::EntityReplacementEntry* entry, asIScriptFunction* fn) {
         if (entry == nullptr || fn == nullptr) {
             return false;
         }
@@ -2608,8 +2609,16 @@ struct ScriptedAdapterState {
         }
         g_runtime.GetModuleManager().ExitModuleInvocation(modId);
         obj->Release();
-        g_runtime.GetModuleManager().FlushPendingUnloads();
+        if (g_runtime.GetModuleManager().HasPendingUnloads()) {
+            g_runtime.GetModuleManager().FlushPendingUnloads();
+        }
         return status == hl::scripting::ExecutionStatus::Ok;
+    }
+
+    bool InvokeVoidFast(hl::scripting::EntityVirtualSlot slot) {
+        asIScriptFunction* fn = nullptr;
+        const auto* entry = ResolveCallable(slot, fn);
+        return InvokeVoidFastResolved(slot, entry, fn);
     }
 
     static hl::scripting::ScriptEntVars* AcquireEntVars(entvars_t* raw) {

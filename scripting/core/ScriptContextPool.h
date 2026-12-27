@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -140,6 +141,11 @@ public:
     }
     void SetScriptMessageOpen(bool open) noexcept {
         m_scriptMsgOpen = open;
+        if (open) {
+            m_fastGateMask |= kGateMsgOpen;
+        } else {
+            m_fastGateMask &= ~kGateMsgOpen;
+        }
     }
 
     ExecutionResult ExecuteFunction(asIScriptFunction& function, std::uint64_t moduleId, bool isLoading,
@@ -171,6 +177,11 @@ public:
     void SetFastJitPolicy(bool enabled, bool allowSuspendPoll) noexcept {
         m_fastJitEnabled = enabled;
         m_fastSuspendPoll = allowSuspendPoll;
+        if (enabled) {
+            m_fastGateMask &= ~kGateFastDisabled;
+        } else {
+            m_fastGateMask |= kGateFastDisabled;
+        }
     }
     using AdaptiveFaultFn = void (*)(void* userData, asIScriptFunction* func) noexcept;
     void SetAdaptiveFaultCallback(void* userData, AdaptiveFaultFn fn) noexcept {
@@ -194,14 +205,45 @@ private:
     void OnLineCallback(asIScriptContext* ctx) noexcept;
     void OnJitPollSteps(asIScriptContext* ctx, asDWORD steps) noexcept;
 
+    static constexpr std::uint32_t kGateFastDisabled = 1u << 0;
+    static constexpr std::uint32_t kGateMsgOpen = 1u << 1;
+    static constexpr std::uint32_t kGateReject = 1u << 2;
+    static constexpr std::uint32_t kGateBudgetActive = 1u << 3;
+    static constexpr std::uint32_t kGateDepthNonZero = 1u << 4;
+    static constexpr std::uint32_t kGateDetached = 1u << 5;
+    static constexpr std::uint32_t kThinBlockedMask =
+        kGateFastDisabled | kGateMsgOpen | kGateReject | kGateBudgetActive | kGateDepthNonZero | kGateDetached;
+
     asIScriptEngine* m_engine = nullptr;
     IGoldSrcHost* m_host = nullptr;
     asIScriptContext* m_fastCtx = nullptr;
+    std::uint32_t m_fastGateMask = kGateFastDisabled | kGateDetached;
     bool m_fastJitEnabled = false;
     bool m_fastSuspendPoll = true;
 #ifdef HL_ENABLE_JIT
-    asIScriptFunction* m_lastVoidFastFn = nullptr;
-    jit::PreparedFastCall m_lastVoidFastPrepared;
+    static constexpr std::size_t kFastCacheSize = 32;
+    static constexpr std::size_t kFastCacheMask = kFastCacheSize - 1;
+    struct FastCacheSlot {
+        asIScriptFunction* func = nullptr;
+        jit::PreparedFastCall prepared;
+    };
+    void* m_cachedCompilerOwner = nullptr;
+    const std::atomic<std::uint64_t>* m_cachedCodeEpochPtr = nullptr;
+    std::array<FastCacheSlot, kFastCacheSize> m_fastCallCache{};
+    std::array<FastCacheSlot, kFastCacheSize> m_voidFastCache{};
+    void ClearFastCaches() noexcept {
+        m_cachedCompilerOwner = nullptr;
+        m_cachedCodeEpochPtr = nullptr;
+        for (auto& s : m_fastCallCache) {
+            s.func = nullptr;
+            s.prepared.Clear();
+        }
+        for (auto& s : m_voidFastCache) {
+            s.func = nullptr;
+            s.prepared.Clear();
+        }
+    }
+    void RefreshCompilerCache() noexcept;
 #endif
     BudgetConfig m_config;
     PoolStats m_stats;

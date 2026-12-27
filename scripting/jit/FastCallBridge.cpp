@@ -18,9 +18,41 @@ namespace hl::scripting::jit {
 
 namespace fast_bridge_detail {
 
-thread_local std::uint64_t g_fastEntryCount = 0;
+std::uint64_t g_fastEntryCount = 0;
 
-bool IsLeafPureBytecode(const asDWORD* bc, asUINT bcLen, bool& outLoopFree) noexcept {
+bool IsSafeLeafSysCall(const asCScriptEngine* engine, const JitConfig* cfg, asDWORD funcId) noexcept {
+    if (engine == nullptr || cfg == nullptr || funcId >= engine->scriptFunctions.GetLength()) {
+        return false;
+    }
+    const asCScriptFunction* cf = engine->scriptFunctions[funcId];
+    if (cf == nullptr || cf->funcType != asFUNC_SYSTEM || cf->sysFuncIntf == nullptr) {
+        return false;
+    }
+    if (const auto eit = cfg->nativeEffectFlags.find(cf->id); eit != cfg->nativeEffectFlags.end()) {
+        constexpr std::uint32_t kLeafSafe =
+            NativeEffectFlags::kNoThrow | NativeEffectFlags::kNoContextObserve | NativeEffectFlags::kNoReentry;
+        if ((eit->second & kLeafSafe) == kLeafSafe) {
+            return true;
+        }
+    }
+    if (cfg->entVars.IsValid() && cf->objectType != nullptr && cf->objectType->name == cfg->entVars.typeName.c_str()) {
+        const char* nm = cf->name.AddressOf();
+        if (nm != nullptr) {
+            for (const auto& f : cfg->entVars.fields) {
+                if (f.methodName == nm) {
+                    return true;
+                }
+            }
+        }
+    }
+    if (cfg->vec3.IsValid() && cf->objectType != nullptr && cf->objectType->name == cfg->vec3.typeName.c_str()) {
+        return true;
+    }
+    return false;
+}
+
+bool IsLeafPureBytecode(const asDWORD* bc, asUINT bcLen, const asCScriptEngine* engine, const JitConfig* cfg,
+                        bool& outLoopFree) noexcept {
     outLoopFree = true;
     if (bc == nullptr || bcLen == 0) {
         outLoopFree = false;
@@ -168,7 +200,36 @@ bool IsLeafPureBytecode(const asDWORD* bc, asUINT bcLen, bool& outLoopFree) noex
         case asBC_ADDi64:
         case asBC_SUBi64:
         case asBC_MULi64:
+        case asBC_LoadRObjR:
+        case asBC_LoadVObjR:
+        case asBC_RDR1:
+        case asBC_RDR2:
+        case asBC_RDR4:
+        case asBC_WRTV1:
+        case asBC_WRTV2:
+        case asBC_WRTV4:
+        case asBC_ChkNullV:
+        case asBC_ChkNullS:
+        case asBC_CHKREF:
+        case asBC_ChkRefS:
             break;
+        case asBC_COPY: {
+            if (sz >= 1 && (bc[pos] >> 16) == 3u) {
+                break;
+            }
+            isPure = false;
+            break;
+        }
+        case asBC_CALLSYS: {
+            if (sz >= 2) {
+                const asDWORD fid = bc[pos + 1];
+                if (IsSafeLeafSysCall(engine, cfg, fid)) {
+                    break;
+                }
+            }
+            isPure = false;
+            break;
+        }
         default:
             isPure = false;
             break;
@@ -335,18 +396,31 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
                             static_cast<asUINT>(argWords) + 16u;
     auto* engine = static_cast<asCScriptEngine*>(fn->GetEngine());
     auto* compiler = (engine != nullptr) ? static_cast<AsmJitCompiler*>(engine->GetJITCompiler()) : nullptr;
+    const bool hasPtrArg = [&]() {
+        for (std::size_t i = 0; i < argCount; ++i) {
+            if (argKinds[i] == FastJitArgKind::Ptr) {
+                return true;
+            }
+        }
+        return false;
+    }();
     FastThinVoidFn thinFn = (compiler != nullptr && argCount == 0 && retKind == FastJitRetKind::Void)
                                 ? compiler->LookupThinVoid(fn)
                                 : nullptr;
+    FastThinCallFn thinCallFn = (compiler != nullptr && thinFn == nullptr && argCount <= 2 && !hasPtrArg)
+                                    ? compiler->LookupThinCall(fn)
+                                    : nullptr;
     out.engine = engine;
     out.compilerOwner = compiler;
-    out.codeEpoch = (compiler != nullptr) ? compiler->GetCodeEpoch() : 0;
+    out.codeEpochPtr = (compiler != nullptr) ? compiler->GetCodeEpochPtr() : nullptr;
+    out.codeEpoch = (out.codeEpochPtr != nullptr) ? out.codeEpochPtr->load(std::memory_order_acquire) : 0;
     out.func = rawFn;
     out.resolvedFunc = fn;
     out.resolvedFuncId = fn->id;
     out.expectedObjType = expectedObjType;
     out.jitFn = jitFn;
     out.thinVoidFn = thinFn;
+    out.thinCallFn = thinCallFn;
     out.byteCode = fn->scriptData->byteCode.AddressOf();
     out.variableSpace = fn->scriptData->variableSpace;
     out.totalNeeded = needSize + RESERVE_STACK;
@@ -359,7 +433,8 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     out.retKind = retKind;
     out.hasObj = (fn->objectType != nullptr);
     out.isLeafPure =
-        fast_bridge_detail::IsLeafPureBytecode(out.byteCode, fn->scriptData->byteCode.GetLength(), out.isLoopFree);
+        fast_bridge_detail::IsLeafPureBytecode(out.byteCode, fn->scriptData->byteCode.GetLength(), engine,
+                                               compiler != nullptr ? &compiler->GetConfig() : nullptr, out.isLoopFree);
     out.valid = true;
     return true;
 }
@@ -370,10 +445,17 @@ bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepar
         return false;
     }
     auto* compiler = static_cast<AsmJitCompiler*>(engine->GetJITCompiler());
-    if (compiler != prepared.compilerOwner || compiler->GetCodeEpoch() != prepared.codeEpoch) {
+    if (compiler != prepared.compilerOwner) {
         if (compiler != nullptr) {
             compiler->RecordThinMiss();
         }
+        return false;
+    }
+    const std::uint64_t curEpoch = (prepared.codeEpochPtr != nullptr)
+                                       ? prepared.codeEpochPtr->load(std::memory_order_acquire)
+                                       : compiler->GetCodeEpoch();
+    if (curEpoch != prepared.codeEpoch) {
+        compiler->RecordThinMiss();
         return false;
     }
     if (prepared.hasObj) {
@@ -396,6 +478,69 @@ bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepar
 #endif
     ++fast_bridge_detail::g_fastEntryCount;
     prepared.thinVoidFn(obj);
+    return true;
+}
+
+bool ExecuteThinTypedCall(asIScriptEngine* engine, const PreparedFastCall& prepared, asIScriptObject* obj,
+                          const FastJitArg* args, FastJitReturn* outRet) noexcept {
+    if (!prepared.valid || prepared.thinCallFn == nullptr || engine == nullptr || prepared.engine != engine ||
+        prepared.compilerOwner == nullptr) {
+        return false;
+    }
+    if (prepared.argCount > 2 || (prepared.argCount > 0 && args == nullptr)) {
+        return false;
+    }
+    auto* compiler = static_cast<AsmJitCompiler*>(engine->GetJITCompiler());
+    if (compiler != prepared.compilerOwner) {
+        if (compiler != nullptr) {
+            compiler->RecordThinMiss();
+        }
+        return false;
+    }
+    const std::uint64_t curEpoch = (prepared.codeEpochPtr != nullptr)
+                                       ? prepared.codeEpochPtr->load(std::memory_order_acquire)
+                                       : compiler->GetCodeEpoch();
+    if (curEpoch != prepared.codeEpoch) {
+        compiler->RecordThinMiss();
+        return false;
+    }
+    if (prepared.hasObj) {
+        if (obj == nullptr) {
+            compiler->RecordThinMiss();
+            return false;
+        }
+        if (prepared.expectedObjType != nullptr &&
+            static_cast<asCScriptObject*>(obj)->objType != prepared.expectedObjType) {
+            compiler->RecordThinMiss();
+            return false;
+        }
+    }
+    std::uint32_t a0 = 0;
+    std::uint32_t a1 = 0;
+    if (prepared.argCount >= 1) {
+        a0 = static_cast<std::uint32_t>(args[0].raw & 0xFFFFFFFFu);
+        if (prepared.argIsBool[0]) {
+            a0 &= 1u;
+        }
+    }
+    if (prepared.argCount >= 2) {
+        a1 = static_cast<std::uint32_t>(args[1].raw & 0xFFFFFFFFu);
+        if (prepared.argIsBool[1]) {
+            a1 &= 1u;
+        }
+    }
+    compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    {
+        const FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
+        RecordExecEvent(JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+    }
+#endif
+    ++fast_bridge_detail::g_fastEntryCount;
+    const std::uint32_t retBits = prepared.thinCallFn(obj, a0, a1);
+    if (outRet != nullptr) {
+        outRet->raw = (prepared.retKind == FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
+    }
     return true;
 }
 
@@ -613,6 +758,9 @@ int ExecuteFastVoidNoArgJit(asIScriptContext* rawCtx, asIScriptFunction* rawFn, 
 bool IsPreparedCallEpochStale(const PreparedFastCall& prepared) noexcept {
     if (!prepared.valid || prepared.compilerOwner == nullptr) {
         return true;
+    }
+    if (prepared.codeEpochPtr != nullptr) {
+        return prepared.codeEpochPtr->load(std::memory_order_acquire) != prepared.codeEpoch;
     }
     return static_cast<const AsmJitCompiler*>(prepared.compilerOwner)->GetCodeEpoch() != prepared.codeEpoch;
 }

@@ -2146,25 +2146,27 @@ void ClientScriptRuntime::OnCalcRefdef(ClientRefParams& params) {
         }
     } unbind{proxy};
 
-    std::vector<ClientHookEntry> snapshot = m_hooks[idx];
-    for (auto& e : snapshot)
-        if (e.func)
-            e.func->AddRef();
-    struct ReleaseGuard {
-        std::vector<ClientHookEntry>& items;
-        ~ReleaseGuard() noexcept {
-            for (auto& e : items)
-                if (e.func)
-                    e.func->Release();
+    std::vector<ClientHookEntry>& hooks = m_hooks[idx];
+    struct DispatchGuard {
+        ClientScriptRuntime& rt;
+        explicit DispatchGuard(ClientScriptRuntime& r) noexcept : rt(r) {
+            ++rt.m_dispatchDepth;
         }
-    } rel{snapshot};
+        ~DispatchGuard() noexcept {
+            if (--rt.m_dispatchDepth == 0 && rt.m_compactPending) {
+                rt.FlushDeferredRemovals();
+            }
+        }
+    } dg(*this);
 
-    for (const auto& entry : snapshot) {
-        if (!entry.func)
+    for (std::size_t i = 0; i < hooks.size(); ++i) {
+        asIScriptFunction* fn = hooks[i].func;
+        const std::uint64_t modId = hooks[i].moduleId;
+        if (!fn)
             continue;
         GuardScope gs(*this);
-        ExecutionResult res = m_pool.ExecuteFunction(*entry.func, entry.moduleId, false,
-                                                     [proxy](asIScriptContext& ctx) { ctx.SetArgObject(0, proxy); });
+        ExecutionResult res =
+            m_pool.ExecuteFunction(*fn, modId, false, [proxy](asIScriptContext& ctx) { ctx.SetArgObject(0, proxy); });
         if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[cl_as][calcrefdef] " + res.diagnostic);
         }
@@ -2198,29 +2200,31 @@ void ClientScriptRuntime::OnCreateMove(float frametime, ClientUserCmd& cmd, int 
         }
     } unbind{proxy};
 
-    std::vector<ClientHookEntry> snapshot = m_hooks[idx];
-    for (auto& e : snapshot)
-        if (e.func)
-            e.func->AddRef();
-    struct ReleaseGuard {
-        std::vector<ClientHookEntry>& items;
-        ~ReleaseGuard() noexcept {
-            for (auto& e : items)
-                if (e.func)
-                    e.func->Release();
+    std::vector<ClientHookEntry>& hooks = m_hooks[idx];
+    struct DispatchGuard {
+        ClientScriptRuntime& rt;
+        explicit DispatchGuard(ClientScriptRuntime& r) noexcept : rt(r) {
+            ++rt.m_dispatchDepth;
         }
-    } rel{snapshot};
+        ~DispatchGuard() noexcept {
+            if (--rt.m_dispatchDepth == 0 && rt.m_compactPending) {
+                rt.FlushDeferredRemovals();
+            }
+        }
+    } dg(*this);
 
-    for (const auto& entry : snapshot) {
-        if (!entry.func)
+    for (std::size_t i = 0; i < hooks.size(); ++i) {
+        asIScriptFunction* fn = hooks[i].func;
+        const std::uint64_t modId = hooks[i].moduleId;
+        if (!fn)
             continue;
         GuardScope gs(*this);
-        ExecutionResult res = m_pool.ExecuteFunction(*entry.func, entry.moduleId, false,
-                                                     [frametime, proxy, active](asIScriptContext& ctx) {
-                                                         ctx.SetArgFloat(0, frametime);
-                                                         ctx.SetArgObject(1, proxy);
-                                                         ctx.SetArgDWord(2, static_cast<asDWORD>(active));
-                                                     });
+        ExecutionResult res =
+            m_pool.ExecuteFunction(*fn, modId, false, [frametime, proxy, active](asIScriptContext& ctx) {
+                ctx.SetArgFloat(0, frametime);
+                ctx.SetArgObject(1, proxy);
+                ctx.SetArgDWord(2, static_cast<asDWORD>(active));
+            });
         if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[cl_as][createmove] " + res.diagnostic);
         }
@@ -2254,27 +2258,29 @@ int ClientScriptRuntime::OnAddEntity(int type, ClientEntityView& ent, const std:
         }
     } unbind{proxy};
 
-    std::vector<ClientHookEntry> snapshot = m_hooks[idx];
-    for (auto& e : snapshot)
-        if (e.func)
-            e.func->AddRef();
-    struct ReleaseGuard {
-        std::vector<ClientHookEntry>& items;
-        ~ReleaseGuard() noexcept {
-            for (auto& e : items)
-                if (e.func)
-                    e.func->Release();
+    std::vector<ClientHookEntry>& hooks = m_hooks[idx];
+    struct DispatchGuard {
+        ClientScriptRuntime& rt;
+        explicit DispatchGuard(ClientScriptRuntime& r) noexcept : rt(r) {
+            ++rt.m_dispatchDepth;
         }
-    } rel{snapshot};
+        ~DispatchGuard() noexcept {
+            if (--rt.m_dispatchDepth == 0 && rt.m_compactPending) {
+                rt.FlushDeferredRemovals();
+            }
+        }
+    } dg(*this);
 
     int result = 1;
-    for (const auto& entry : snapshot) {
-        if (!entry.func)
+    for (std::size_t i = 0; i < hooks.size(); ++i) {
+        asIScriptFunction* fn = hooks[i].func;
+        const std::uint64_t modId = hooks[i].moduleId;
+        if (!fn)
             continue;
         GuardScope gs(*this);
         int ret = 1;
         ExecutionResult res = m_pool.ExecuteFunction(
-            *entry.func, entry.moduleId, false,
+            *fn, modId, false,
             [type, proxy, &modelName](asIScriptContext& ctx) {
                 ctx.SetArgDWord(0, static_cast<asDWORD>(type));
                 ctx.SetArgObject(1, proxy);
@@ -3061,18 +3067,105 @@ bool ClientScriptRuntime::LoadScriptFile(const std::string& logicalName, const s
     return true;
 }
 
-void ClientScriptRuntime::RemoveHooksAndCommandsForModule(std::uint64_t moduleId) noexcept {
+void ClientScriptRuntime::FlushDeferredRemovals() noexcept {
+    m_compactPending = false;
     for (auto& vec : m_hooks) {
         vec.erase(std::remove_if(vec.begin(), vec.end(),
-                                 [&](const ClientHookEntry& e) {
-                                     if (e.moduleId == moduleId) {
-                                         if (e.func != nullptr)
-                                             e.func->Release();
-                                         return true;
-                                     }
-                                     return false;
-                                 }),
+                                 [](const ClientHookEntry& e) { return e.func == nullptr && e.moduleId == 0; }),
                   vec.end());
+    }
+    m_replacedHud.erase(
+        std::remove_if(m_replacedHud.begin(), m_replacedHud.end(),
+                       [](const ReplacedHudEntry& e) { return e.instance == nullptr && e.moduleId == 0; }),
+        m_replacedHud.end());
+    for (asIScriptFunction* f : m_deferredFuncReleases) {
+        if (f != nullptr) {
+            f->Release();
+        }
+    }
+    m_deferredFuncReleases.clear();
+    for (asIScriptObject* o : m_deferredObjReleases) {
+        if (o != nullptr) {
+            o->Release();
+        }
+    }
+    m_deferredObjReleases.clear();
+}
+
+void ClientScriptRuntime::RemoveHooksAndCommandsForModule(std::uint64_t moduleId) noexcept {
+    if (m_dispatchDepth > 0) {
+        m_compactPending = true;
+        for (auto& vec : m_hooks) {
+            for (auto& e : vec) {
+                if (e.moduleId == moduleId) {
+                    if (e.func != nullptr) {
+                        m_deferredFuncReleases.push_back(e.func);
+                        e.func = nullptr;
+                    }
+                    e.moduleId = 0;
+#ifdef HL_ENABLE_JIT
+                    e.prep.Clear();
+#endif
+                }
+            }
+        }
+        for (auto& e : m_replacedHud) {
+            if (e.moduleId == moduleId) {
+                m_replacedHudMask.reset(static_cast<std::size_t>(e.id));
+                if (e.fnInit) {
+                    m_deferredFuncReleases.push_back(e.fnInit);
+                    e.fnInit = nullptr;
+                }
+                if (e.fnVidInit) {
+                    m_deferredFuncReleases.push_back(e.fnVidInit);
+                    e.fnVidInit = nullptr;
+                }
+                if (e.fnDraw) {
+                    m_deferredFuncReleases.push_back(e.fnDraw);
+                    e.fnDraw = nullptr;
+                }
+                if (e.fnThink) {
+                    m_deferredFuncReleases.push_back(e.fnThink);
+                    e.fnThink = nullptr;
+                }
+                if (e.fnReset) {
+                    m_deferredFuncReleases.push_back(e.fnReset);
+                    e.fnReset = nullptr;
+                }
+                if (e.instance) {
+                    m_deferredObjReleases.push_back(e.instance);
+                    e.instance = nullptr;
+                }
+                e.moduleId = 0;
+#ifdef HL_ENABLE_JIT
+                e.prepThink.Clear();
+                e.prepDraw.Clear();
+#endif
+            }
+        }
+    } else {
+        for (auto& vec : m_hooks) {
+            vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                     [&](const ClientHookEntry& e) {
+                                         if (e.moduleId == moduleId) {
+                                             if (e.func != nullptr)
+                                                 e.func->Release();
+                                             return true;
+                                         }
+                                         return false;
+                                     }),
+                      vec.end());
+        }
+        m_replacedHud.erase(std::remove_if(m_replacedHud.begin(), m_replacedHud.end(),
+                                           [&](ReplacedHudEntry& e) {
+                                               if (e.moduleId == moduleId) {
+                                                   m_replacedHudMask.reset(static_cast<std::size_t>(e.id));
+                                                   ReleaseHudEntry(e);
+                                                   return true;
+                                               }
+                                               return false;
+                                           }),
+                            m_replacedHud.end());
     }
     m_commands.erase(std::remove_if(m_commands.begin(), m_commands.end(),
                                     [&](const ClientCommandEntry& e) {
@@ -3104,16 +3197,6 @@ void ClientScriptRuntime::RemoveHooksAndCommandsForModule(std::uint64_t moduleId
                                           return false;
                                       }),
                        m_eventHooks.end());
-    m_replacedHud.erase(std::remove_if(m_replacedHud.begin(), m_replacedHud.end(),
-                                       [&](ReplacedHudEntry& e) {
-                                           if (e.moduleId == moduleId) {
-                                               m_replacedHudMask.reset(static_cast<std::size_t>(e.id));
-                                               ReleaseHudEntry(e);
-                                               return true;
-                                           }
-                                           return false;
-                                       }),
-                        m_replacedHud.end());
 }
 
 void ClientScriptRuntime::DispatchSimpleHook(ClientHookType type) {
@@ -3143,44 +3226,55 @@ void ClientScriptRuntime::DispatchSimpleHook(ClientHookType type) {
 }
 
 void ClientScriptRuntime::DispatchRedrawHook(float time, int intermission) {
-    std::vector<ClientHookEntry> snapshot = m_hooks[static_cast<std::size_t>(ClientHookType::Redraw)];
-    for (auto& entry : snapshot) {
-        if (entry.func != nullptr)
-            entry.func->AddRef();
-    }
-    struct ReleaseGuard {
-        std::vector<ClientHookEntry>& items;
-        ~ReleaseGuard() noexcept {
-            for (auto& e : items) {
-                if (e.func != nullptr)
-                    e.func->Release();
+    auto& hooks = m_hooks[static_cast<std::size_t>(ClientHookType::Redraw)];
+    struct DispatchGuard {
+        ClientScriptRuntime& rt;
+        explicit DispatchGuard(ClientScriptRuntime& r) noexcept : rt(r) {
+            ++rt.m_dispatchDepth;
+        }
+        ~DispatchGuard() noexcept {
+            if (--rt.m_dispatchDepth == 0 && rt.m_compactPending) {
+                rt.FlushDeferredRemovals();
             }
         }
-    } guard{snapshot};
-    for (const auto& entry : snapshot) {
-        if (entry.func != nullptr) {
-            GuardScope gs(*this);
+    } dg(*this);
+    for (std::size_t i = 0; i < hooks.size(); ++i) {
+        auto& entry = hooks[i];
+        asIScriptFunction* fn = entry.func;
+        const std::uint64_t modId = entry.moduleId;
+        if (fn == nullptr) {
+            continue;
+        }
+        GuardScope gs(*this);
 #ifdef HL_ENABLE_JIT
-            const jit::FastJitArg fargs[2] = {jit::FastJitArg::MakeF32(time), jit::FastJitArg::MakeI32(intermission)};
-            const ExecutionStatus st = m_pool.ExecuteFastCall(
-                *entry.func, nullptr, entry.moduleId, fargs, 2, nullptr, [time, intermission](asIScriptContext& ctx) {
-                    ctx.SetArgFloat(0, time);
-                    ctx.SetArgDWord(1, static_cast<asDWORD>(intermission));
-                });
-            if (st != ExecutionStatus::Ok && m_host != nullptr) {
-                m_host->LogError("[cl_as][redraw] status=" + std::to_string(static_cast<int>(st)));
-            }
-#else
-            ExecutionResult res =
-                m_pool.ExecuteFunction(*entry.func, entry.moduleId, false, [time, intermission](asIScriptContext& ctx) {
-                    ctx.SetArgFloat(0, time);
-                    ctx.SetArgDWord(1, static_cast<asDWORD>(intermission));
-                });
-            if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
-                m_host->LogError("[cl_as][redraw] " + res.diagnostic);
-            }
-#endif
+        const jit::FastJitArg fargs[2] = {jit::FastJitArg::MakeF32(time), jit::FastJitArg::MakeI32(intermission)};
+        static const jit::FastJitArgKind kKinds[2] = {jit::FastJitArgKind::F32, jit::FastJitArgKind::I32};
+        if (!entry.prep.valid || jit::IsPreparedCallEpochStale(entry.prep)) {
+            jit::PrepareFastJitCall(fn, kKinds, 2, jit::FastJitRetKind::Void, entry.prep);
         }
+        ExecutionStatus st = ExecutionStatus::EngineError;
+        if (entry.prep.valid) {
+            st = m_pool.ExecutePreparedFastCall(entry.prep, nullptr, modId, fargs, nullptr);
+        }
+        if (st == ExecutionStatus::EngineError) {
+            st = m_pool.ExecuteFastCall(*fn, nullptr, modId, fargs, 2, nullptr,
+                                        [time, intermission](asIScriptContext& ctx) {
+                                            ctx.SetArgFloat(0, time);
+                                            ctx.SetArgDWord(1, static_cast<asDWORD>(intermission));
+                                        });
+        }
+        if (st != ExecutionStatus::Ok && m_host != nullptr) {
+            m_host->LogError("[cl_as][redraw] status=" + std::to_string(static_cast<int>(st)));
+        }
+#else
+        ExecutionResult res = m_pool.ExecuteFunction(*fn, modId, false, [time, intermission](asIScriptContext& ctx) {
+            ctx.SetArgFloat(0, time);
+            ctx.SetArgDWord(1, static_cast<asDWORD>(intermission));
+        });
+        if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
+            m_host->LogError("[cl_as][redraw] " + res.diagnostic);
+        }
+#endif
     }
 }
 
@@ -3244,30 +3338,39 @@ void ClientScriptRuntime::DispatchHudElementsVidInit() {
 }
 
 void ClientScriptRuntime::DispatchHudElementsThink() {
-    std::vector<ReplacedHudEntry> snap = m_replacedHud;
-    for (auto& e : snap) {
-        if (e.instance)
-            e.instance->AddRef();
-        if (e.fnThink)
-            e.fnThink->AddRef();
-    }
-    struct Guard {
-        std::vector<ReplacedHudEntry>& items;
-        ~Guard() noexcept {
-            for (auto& e : items) {
-                if (e.fnThink)
-                    e.fnThink->Release();
-                if (e.instance)
-                    e.instance->Release();
+    struct DispatchGuard {
+        ClientScriptRuntime& rt;
+        explicit DispatchGuard(ClientScriptRuntime& r) noexcept : rt(r) {
+            ++rt.m_dispatchDepth;
+        }
+        ~DispatchGuard() noexcept {
+            if (--rt.m_dispatchDepth == 0 && rt.m_compactPending) {
+                rt.FlushDeferredRemovals();
             }
         }
-    } g{snap};
-    for (const auto& e : snap) {
-        if (!e.instance || !e.fnThink)
+    } dg(*this);
+    for (std::size_t i = 0; i < m_replacedHud.size(); ++i) {
+        auto& e = m_replacedHud[i];
+        asIScriptObject* objPtr = e.instance;
+        asIScriptFunction* fn = e.fnThink;
+        const std::uint64_t modId = e.moduleId;
+        if (!objPtr || !fn)
             continue;
         GuardScope gs(*this);
-        asIScriptObject* objPtr = e.instance;
-        const ExecutionStatus st = m_pool.ExecuteVoidNoArgFast(*e.fnThink, objPtr, e.moduleId);
+#ifdef HL_ENABLE_JIT
+        if (!e.prepThink.valid || jit::IsPreparedCallEpochStale(e.prepThink)) {
+            jit::PrepareFastJitCall(fn, nullptr, 0, jit::FastJitRetKind::Void, e.prepThink, objPtr);
+        }
+        ExecutionStatus st = ExecutionStatus::EngineError;
+        if (e.prepThink.valid) {
+            st = m_pool.ExecutePreparedFastCall(e.prepThink, objPtr, modId, nullptr, nullptr);
+        }
+        if (st == ExecutionStatus::EngineError) {
+            st = m_pool.ExecuteVoidNoArgFast(*fn, objPtr, modId);
+        }
+#else
+        const ExecutionStatus st = m_pool.ExecuteVoidNoArgFast(*fn, objPtr, modId);
+#endif
         if (st != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[cl_as][hud:" + e.name + ":Think] status=" + std::to_string(static_cast<int>(st)));
         }
@@ -3307,42 +3410,47 @@ void ClientScriptRuntime::DispatchHudElementsReset() {
 }
 
 void ClientScriptRuntime::DispatchHudElementsDraw(float time) {
-    std::vector<ReplacedHudEntry> snap = m_replacedHud;
-    for (auto& e : snap) {
-        if (e.instance)
-            e.instance->AddRef();
-        if (e.fnDraw)
-            e.fnDraw->AddRef();
-    }
-    struct Guard {
-        std::vector<ReplacedHudEntry>& items;
-        ~Guard() noexcept {
-            for (auto& e : items) {
-                if (e.fnDraw)
-                    e.fnDraw->Release();
-                if (e.instance)
-                    e.instance->Release();
+    struct DispatchGuard {
+        ClientScriptRuntime& rt;
+        explicit DispatchGuard(ClientScriptRuntime& r) noexcept : rt(r) {
+            ++rt.m_dispatchDepth;
+        }
+        ~DispatchGuard() noexcept {
+            if (--rt.m_dispatchDepth == 0 && rt.m_compactPending) {
+                rt.FlushDeferredRemovals();
             }
         }
-    } g{snap};
-    for (const auto& e : snap) {
-        if (!e.instance || !e.fnDraw)
+    } dg(*this);
+    for (std::size_t i = 0; i < m_replacedHud.size(); ++i) {
+        auto& e = m_replacedHud[i];
+        asIScriptObject* objPtr = e.instance;
+        asIScriptFunction* fn = e.fnDraw;
+        const std::uint64_t modId = e.moduleId;
+        if (!objPtr || !fn)
             continue;
         GuardScope gs(*this);
-        asIScriptObject* objPtr = e.instance;
 #ifdef HL_ENABLE_JIT
         const jit::FastJitArg fargs[1] = {jit::FastJitArg::MakeF32(time)};
-        const ExecutionStatus st = m_pool.ExecuteFastCall(*e.fnDraw, objPtr, e.moduleId, fargs, 1, nullptr,
-                                                          [time](asIScriptContext& ctx) { ctx.SetArgFloat(0, time); });
+        static const jit::FastJitArgKind kKinds[1] = {jit::FastJitArgKind::F32};
+        if (!e.prepDraw.valid || jit::IsPreparedCallEpochStale(e.prepDraw)) {
+            jit::PrepareFastJitCall(fn, kKinds, 1, jit::FastJitRetKind::Void, e.prepDraw, objPtr);
+        }
+        ExecutionStatus st = ExecutionStatus::EngineError;
+        if (e.prepDraw.valid) {
+            st = m_pool.ExecutePreparedFastCall(e.prepDraw, objPtr, modId, fargs, nullptr);
+        }
+        if (st == ExecutionStatus::EngineError) {
+            st = m_pool.ExecuteFastCall(*fn, objPtr, modId, fargs, 1, nullptr,
+                                        [time](asIScriptContext& ctx) { ctx.SetArgFloat(0, time); });
+        }
         if (st != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[cl_as][hud:" + e.name + ":Draw] status=" + std::to_string(static_cast<int>(st)));
         }
 #else
-        ExecutionResult res =
-            m_pool.ExecuteFunction(*e.fnDraw, e.moduleId, false, [objPtr, time](asIScriptContext& ctx) {
-                ctx.SetObject(objPtr);
-                ctx.SetArgFloat(0, time);
-            });
+        ExecutionResult res = m_pool.ExecuteFunction(*fn, modId, false, [objPtr, time](asIScriptContext& ctx) {
+            ctx.SetObject(objPtr);
+            ctx.SetArgFloat(0, time);
+        });
         if (res.status != ExecutionStatus::Ok && m_host != nullptr) {
             m_host->LogError("[cl_as][hud:" + e.name + ":Draw] " + res.diagnostic);
         }

@@ -5,6 +5,7 @@
 #include <sstream>
 
 #ifdef HL_ENABLE_JIT
+#include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/FastCallBridge.h"
 #endif
 #include "scripting/hl1/IGoldSrcHost.h"
@@ -56,6 +57,7 @@ struct ScriptContextPool::FrameGuard {
             b.deadlineExceeded = false;
             b.stepLimitExceeded = false;
             pool->m_activeBudget = &b;
+            pool->m_fastGateMask |= ScriptContextPool::kGateBudgetActive;
         }
         if (pool->m_stackDepth < ScriptContextPool::kMaxInlineStack) {
             pool->m_moduleStack[pool->m_stackDepth] = moduleId;
@@ -65,16 +67,21 @@ struct ScriptContextPool::FrameGuard {
         }
         pool->RefreshLoadingByte();
         ++pool->m_depth;
+        pool->m_fastGateMask |= ScriptContextPool::kGateDepthNonZero;
     }
 
     ~FrameGuard() noexcept {
         --pool->m_depth;
+        if (pool->m_depth == 0) {
+            pool->m_fastGateMask &= ~ScriptContextPool::kGateDepthNonZero;
+        }
         if (pushed && pool->m_stackDepth > 0) {
             --pool->m_stackDepth;
         }
         pool->RefreshLoadingByte();
         if (ownsBudget) {
             pool->m_activeBudget = nullptr;
+            pool->m_fastGateMask &= ~ScriptContextPool::kGateBudgetActive;
         }
         g_tlsActivePool = prevPool;
         g_tlsActiveUserRuntime = prevUserRuntime;
@@ -123,18 +130,32 @@ bool ScriptContextPool::Attach(asIScriptEngine& engine, IGoldSrcHost& host, cons
         return false;
     }
     m_callbacksInstalled = true;
+    m_fastGateMask &= ~(kGateDetached | kGateReject);
 #ifdef HL_ENABLE_JIT
-    m_lastVoidFastFn = nullptr;
-    m_lastVoidFastPrepared.Clear();
+    ClearFastCaches();
+    RefreshCompilerCache();
 #endif
     return true;
 }
 
+#ifdef HL_ENABLE_JIT
+void ScriptContextPool::RefreshCompilerCache() noexcept {
+    if (m_engine == nullptr) {
+        m_cachedCompilerOwner = nullptr;
+        m_cachedCodeEpochPtr = nullptr;
+        return;
+    }
+    auto* compiler = static_cast<jit::AsmJitCompiler*>(m_engine->GetJITCompiler());
+    m_cachedCompilerOwner = compiler;
+    m_cachedCodeEpochPtr = (compiler != nullptr) ? compiler->GetCodeEpochPtr() : nullptr;
+}
+#endif
+
 void ScriptContextPool::EnterShutdownMode() noexcept {
     m_rejectContextRequests = true;
+    m_fastGateMask |= kGateReject;
 #ifdef HL_ENABLE_JIT
-    m_lastVoidFastFn = nullptr;
-    m_lastVoidFastPrepared.Clear();
+    ClearFastCaches();
 #endif
 }
 
@@ -150,16 +171,15 @@ void ScriptContextPool::ResetAfterEngineShutdown() noexcept {
     m_rejectContextRequests = false;
     m_activeBudget = nullptr;
     m_internalOwnsBudget = false;
+    m_fastGateMask = (m_fastGateMask & ~(kGateReject | kGateBudgetActive | kGateDepthNonZero)) | kGateDetached;
 #ifdef HL_ENABLE_JIT
-    m_lastVoidFastFn = nullptr;
-    m_lastVoidFastPrepared.Clear();
+    ClearFastCaches();
 #endif
 }
 
 void ScriptContextPool::DetachCallbacks() noexcept {
 #ifdef HL_ENABLE_JIT
-    m_lastVoidFastFn = nullptr;
-    m_lastVoidFastPrepared.Clear();
+    ClearFastCaches();
 #endif
     if (m_engine != nullptr && m_callbacksInstalled) {
         m_engine->SetContextCallbacks(nullptr, nullptr, nullptr);
@@ -169,8 +189,7 @@ void ScriptContextPool::DetachCallbacks() noexcept {
 
 void ScriptContextPool::DrainAndRelease() noexcept {
 #ifdef HL_ENABLE_JIT
-    m_lastVoidFastFn = nullptr;
-    m_lastVoidFastPrepared.Clear();
+    ClearFastCaches();
 #endif
     if (m_fastCtx != nullptr) {
         m_fastCtx->ClearLineCallback();
@@ -496,65 +515,111 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                                                    void* fastRet,
                                                    const std::function<void(asIScriptContext&)>& prepareFallback,
                                                    const std::function<void(asIScriptContext&)>& captureFallback) {
-    if (m_engine == nullptr || m_rejectContextRequests) {
+    if ((m_fastGateMask & (kGateDetached | kGateReject)) != 0) {
         return ExecutionStatus::EngineError;
     }
     if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
         return ExecutionStatus::DepthExceeded;
     }
-
-    FrameGuard guard(this, moduleId, false);
 #ifdef HL_ENABLE_JIT
-    if (m_fastJitEnabled && m_depth == 1 && !m_scriptMsgOpen) {
-        if (m_fastCtx == nullptr) {
-            m_fastCtx = m_engine->CreateContext();
-            if (m_fastCtx != nullptr) {
-                if (m_fastCtx->SetLineCallback(asFUNCTION(LineCallbackTrampoline), this, asCALL_CDECL) < 0) {
-                    m_fastCtx->Release();
-                    m_fastCtx = nullptr;
-                } else {
-                    ++m_stats.totalCreated;
+    if ((m_fastGateMask & kThinBlockedMask) == 0 && argCount <= 4) {
+        const auto* fArgs = static_cast<const jit::FastJitArg*>(fastArgs);
+        auto* fRet = static_cast<jit::FastJitReturn*>(fastRet);
+        const jit::FastJitRetKind retKind = (fRet != nullptr) ? fRet->kind : jit::FastJitRetKind::Void;
+        const std::size_t idx = (reinterpret_cast<std::uintptr_t>(&function) >> 4) & kFastCacheMask;
+        FastCacheSlot& slot = m_fastCallCache[idx];
+        auto matchesSig = [&](const jit::PreparedFastCall& p) noexcept {
+            if (!p.valid || p.argCount != argCount || p.retKind != retKind) {
+                return false;
+            }
+            for (std::size_t i = 0; i < argCount; ++i) {
+                if (fArgs == nullptr || p.argKinds[i] != fArgs[i].kind) {
+                    return false;
                 }
             }
-        }
-        if (m_fastCtx != nullptr) {
-            const int fastRc =
-                jit::ExecuteFastJitCall(m_fastCtx, &function, obj, static_cast<const jit::FastJitArg*>(fastArgs),
-                                        argCount, static_cast<jit::FastJitReturn*>(fastRet), m_fastSuspendPoll);
-            if (fastRc >= 0) {
-                if (m_scriptMsgOpen && m_host != nullptr) {
-                    if (fastRc == 0) {
-                        m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
+            return true;
+        };
+        if (slot.func == &function && matchesSig(slot.prepared) && m_cachedCompilerOwner != nullptr &&
+            slot.prepared.compilerOwner == m_cachedCompilerOwner && m_cachedCodeEpochPtr != nullptr &&
+            m_cachedCodeEpochPtr->load(std::memory_order_acquire) == slot.prepared.codeEpoch) {
+            const auto& p = slot.prepared;
+            if (p.thinVoidFn != nullptr && argCount == 0 && retKind == jit::FastJitRetKind::Void &&
+                (!p.hasObj ||
+                 (obj != nullptr && (p.expectedObjType == nullptr || obj->GetObjectType() == p.expectedObjType)))) {
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u);
+#endif
+                p.thinVoidFn(obj);
+                return ExecutionStatus::Ok;
+            }
+            if (p.thinCallFn != nullptr && argCount <= 2 &&
+                (!p.hasObj ||
+                 (obj != nullptr && (p.expectedObjType == nullptr || obj->GetObjectType() == p.expectedObjType)))) {
+                std::uint32_t a0 = 0;
+                std::uint32_t a1 = 0;
+                if (argCount >= 1) {
+                    a0 = static_cast<std::uint32_t>(fArgs[0].raw & 0xFFFFFFFFu);
+                    if (p.argIsBool[0]) {
+                        a0 &= 1u;
                     }
-                    m_scriptMsgOpen = false;
-                    m_host->MessageAbort();
                 }
-                if (fastRc == 0) {
-                    if (m_activeBudget != nullptr && m_activeBudget->timedOut) {
-                        ++m_stats.timeoutCount;
-                        if (m_adaptiveFaultFn != nullptr) {
-                            m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
-                        }
-                        return ExecutionStatus::Timeout;
+                if (argCount >= 2) {
+                    a1 = static_cast<std::uint32_t>(fArgs[1].raw & 0xFFFFFFFFu);
+                    if (p.argIsBool[1]) {
+                        a1 &= 1u;
                     }
-                    return ExecutionStatus::Ok;
                 }
-                if (fastRc == 1) {
-                    ++m_stats.exceptionCount;
-                    if (m_adaptiveFaultFn != nullptr) {
-                        m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
-                    }
-                    return ExecutionStatus::Exception;
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u);
+#endif
+                const std::uint32_t retBits = p.thinCallFn(obj, a0, a1);
+                if (fRet != nullptr) {
+                    fRet->raw = (p.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
                 }
-                ++m_stats.timeoutCount;
-                if (m_adaptiveFaultFn != nullptr) {
-                    m_adaptiveFaultFn(m_adaptiveFaultUserData, &function);
+                return ExecutionStatus::Ok;
+            }
+            const ExecutionStatus pst = ExecutePreparedFastCall(slot.prepared, obj, moduleId, fArgs, fRet);
+            if (pst != ExecutionStatus::EngineError) {
+                return pst;
+            }
+            slot.func = nullptr;
+            slot.prepared.Clear();
+        } else {
+            if (m_cachedCompilerOwner == nullptr) {
+                RefreshCompilerCache();
+            }
+            jit::FastJitArgKind kinds[4] = {jit::FastJitArgKind::I32, jit::FastJitArgKind::I32,
+                                            jit::FastJitArgKind::I32, jit::FastJitArgKind::I32};
+            bool okKinds = true;
+            for (std::size_t i = 0; i < argCount; ++i) {
+                if (fArgs == nullptr) {
+                    okKinds = false;
+                    break;
                 }
-                return ExecutionStatus::Timeout;
+                kinds[i] = fArgs[i].kind;
+            }
+            jit::PreparedFastCall np;
+            if (okKinds && jit::PrepareFastJitCall(&function, kinds, argCount, retKind, np, obj)) {
+                slot.func = &function;
+                slot.prepared = np;
+                const ExecutionStatus pst = ExecutePreparedFastCall(slot.prepared, obj, moduleId, fArgs, fRet);
+                if (pst != ExecutionStatus::EngineError) {
+                    return pst;
+                }
+                slot.func = nullptr;
+                slot.prepared.Clear();
             }
         }
     }
 #endif
+
+    FrameGuard guard(this, moduleId, false);
     (void)fastArgs;
     (void)argCount;
     (void)fastRet;
@@ -613,7 +678,7 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
         if (status == ExecutionStatus::Ok) {
             m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
         }
-        m_scriptMsgOpen = false;
+        SetScriptMessageOpen(false);
         m_host->MessageAbort();
     }
     ReturnRawContext(ctx, forceDestroy);
@@ -624,18 +689,70 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
 ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFastCall& prepared, asIScriptObject* obj,
                                                            std::uint64_t moduleId, const jit::FastJitArg* fastArgs,
                                                            jit::FastJitReturn* fastRet) {
-    if (m_engine == nullptr || m_rejectContextRequests) {
+    if ((m_fastGateMask & (kGateDetached | kGateReject)) != 0) {
         return ExecutionStatus::EngineError;
     }
     if (m_depth >= m_config.maxReentryDepth || m_stackDepth >= kMaxInlineStack) {
         return ExecutionStatus::DepthExceeded;
     }
-    if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
-        if (prepared.thinVoidFn != nullptr && m_activeBudget == nullptr) {
+    if ((m_fastGateMask & kThinBlockedMask) == 0) {
+        if (prepared.thinVoidFn != nullptr) {
+            if (m_cachedCompilerOwner != nullptr && prepared.compilerOwner == m_cachedCompilerOwner &&
+                m_cachedCodeEpochPtr != nullptr &&
+                m_cachedCodeEpochPtr->load(std::memory_order_acquire) == prepared.codeEpoch &&
+                (!prepared.hasObj || (obj != nullptr && (prepared.expectedObjType == nullptr ||
+                                                         obj->GetObjectType() == prepared.expectedObjType)))) {
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+#endif
+                prepared.thinVoidFn(obj);
+                return ExecutionStatus::Ok;
+            }
             if (jit::ExecuteThinVoidCall(m_engine, prepared, obj)) {
                 return ExecutionStatus::Ok;
             }
+        } else if (prepared.thinCallFn != nullptr) {
+            if (m_cachedCompilerOwner != nullptr && prepared.compilerOwner == m_cachedCompilerOwner &&
+                m_cachedCodeEpochPtr != nullptr &&
+                m_cachedCodeEpochPtr->load(std::memory_order_acquire) == prepared.codeEpoch &&
+                (prepared.argCount == 0 || fastArgs != nullptr) &&
+                (!prepared.hasObj || (obj != nullptr && (prepared.expectedObjType == nullptr ||
+                                                         obj->GetObjectType() == prepared.expectedObjType)))) {
+                std::uint32_t a0 = 0;
+                std::uint32_t a1 = 0;
+                if (prepared.argCount >= 1) {
+                    a0 = static_cast<std::uint32_t>(fastArgs[0].raw & 0xFFFFFFFFu);
+                    if (prepared.argIsBool[0]) {
+                        a0 &= 1u;
+                    }
+                }
+                if (prepared.argCount >= 2) {
+                    a1 = static_cast<std::uint32_t>(fastArgs[1].raw & 0xFFFFFFFFu);
+                    if (prepared.argIsBool[1]) {
+                        a1 &= 1u;
+                    }
+                }
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+#endif
+                const std::uint32_t retBits = prepared.thinCallFn(obj, a0, a1);
+                if (fastRet != nullptr) {
+                    fastRet->raw = (prepared.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
+                }
+                return ExecutionStatus::Ok;
+            }
+            if (jit::ExecuteThinTypedCall(m_engine, prepared, obj, fastArgs, fastRet)) {
+                return ExecutionStatus::Ok;
+            }
         }
+    }
+    if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
         if (m_fastCtx == nullptr) {
             m_fastCtx = m_engine->CreateContext();
             if (m_fastCtx != nullptr) {
@@ -680,7 +797,7 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                     if (fastRc == 0) {
                         m_host->LogWarning("[hl_as][net] Script returned without MESSAGE_END; auto-closing message");
                     }
-                    m_scriptMsgOpen = false;
+                    SetScriptMessageOpen(false);
                     m_host->MessageAbort();
                 }
                 if (fastRc == 0) {
@@ -718,25 +835,45 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
 ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& function, asIScriptObject* obj,
                                                         std::uint64_t moduleId) {
 #ifdef HL_ENABLE_JIT
-    if (m_fastJitEnabled && m_depth == 0 && !m_scriptMsgOpen) {
-        const bool stale = (m_lastVoidFastPrepared.valid && jit::IsPreparedCallEpochStale(m_lastVoidFastPrepared));
-        if (m_lastVoidFastFn != &function || !m_lastVoidFastPrepared.valid || stale) {
-            jit::PreparedFastCall p;
-            if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, p, obj)) {
-                m_lastVoidFastFn = &function;
-                m_lastVoidFastPrepared = p;
-            } else {
-                m_lastVoidFastFn = nullptr;
-                m_lastVoidFastPrepared.Clear();
+    if ((m_fastGateMask & kThinBlockedMask) == 0) {
+        const std::size_t idx = (reinterpret_cast<std::uintptr_t>(&function) >> 4) & kFastCacheMask;
+        FastCacheSlot& slot = m_voidFastCache[idx];
+        const auto& p = slot.prepared;
+        if (slot.func == &function && p.valid && m_cachedCompilerOwner != nullptr &&
+            p.compilerOwner == m_cachedCompilerOwner && m_cachedCodeEpochPtr != nullptr &&
+            m_cachedCodeEpochPtr->load(std::memory_order_acquire) == p.codeEpoch) {
+            if (p.thinVoidFn != nullptr &&
+                (!p.hasObj ||
+                 (obj != nullptr && (p.expectedObjType == nullptr || obj->GetObjectType() == p.expectedObjType)))) {
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u);
+#endif
+                p.thinVoidFn(obj);
+                return ExecutionStatus::Ok;
             }
-        }
-        if (m_lastVoidFastPrepared.valid) {
-            const ExecutionStatus st = ExecutePreparedFastCall(m_lastVoidFastPrepared, obj, moduleId, nullptr, nullptr);
+            const ExecutionStatus st = ExecutePreparedFastCall(slot.prepared, obj, moduleId, nullptr, nullptr);
             if (st != ExecutionStatus::EngineError) {
                 return st;
             }
-            m_lastVoidFastFn = nullptr;
-            m_lastVoidFastPrepared.Clear();
+            slot.func = nullptr;
+            slot.prepared.Clear();
+        }
+        if (m_cachedCompilerOwner == nullptr) {
+            RefreshCompilerCache();
+        }
+        jit::PreparedFastCall np;
+        if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, np, obj)) {
+            slot.func = &function;
+            slot.prepared = np;
+            const ExecutionStatus st = ExecutePreparedFastCall(slot.prepared, obj, moduleId, nullptr, nullptr);
+            if (st != ExecutionStatus::EngineError) {
+                return st;
+            }
+            slot.func = nullptr;
+            slot.prepared.Clear();
         }
     }
 #endif
@@ -812,6 +949,7 @@ std::uint32_t ScriptContextPool::RunBoundedGC(std::uint32_t maxPasses) {
         b.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_config.budgetMs);
         b.deadlineInitialized = true;
         m_activeBudget = &b;
+        m_fastGateMask |= kGateBudgetActive;
     }
 
     const auto gcStart = std::chrono::steady_clock::now();
@@ -837,6 +975,7 @@ std::uint32_t ScriptContextPool::RunBoundedGC(std::uint32_t maxPasses) {
             m_host->LogWarning("[hl_as][gc] TIMEOUT while running bounded garbage collection");
         }
         m_activeBudget = nullptr;
+        m_fastGateMask &= ~kGateBudgetActive;
     }
     return static_cast<std::uint32_t>(currentSize);
 }
@@ -846,8 +985,7 @@ void ScriptContextPool::DiscardModuleBounded(const std::string& moduleName) {
         return;
     }
 #ifdef HL_ENABLE_JIT
-    m_lastVoidFastFn = nullptr;
-    m_lastVoidFastPrepared.Clear();
+    ClearFastCaches();
 #endif
 
     TlsPoolGuard tlsGuard(this, m_userRuntime);
@@ -864,6 +1002,7 @@ void ScriptContextPool::DiscardModuleBounded(const std::string& moduleName) {
         b.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_config.budgetMs);
         b.deadlineInitialized = true;
         m_activeBudget = &b;
+        m_fastGateMask |= kGateBudgetActive;
     }
 
     m_engine->DiscardModule(moduleName.c_str());
@@ -874,6 +1013,7 @@ void ScriptContextPool::DiscardModuleBounded(const std::string& moduleName) {
             m_host->LogWarning("[hl_as][discard] TIMEOUT while discarding module " + moduleName);
         }
         m_activeBudget = nullptr;
+        m_fastGateMask &= ~kGateBudgetActive;
     }
 }
 
@@ -981,6 +1121,7 @@ void ScriptContextPool::ReturnRawContext(asIScriptContext* ctx, bool forceDestro
         m_internalPrevTlsRuntime = nullptr;
         m_activeBudget = nullptr;
         m_internalOwnsBudget = false;
+        m_fastGateMask &= ~kGateBudgetActive;
     }
 }
 
@@ -1001,6 +1142,7 @@ void ScriptContextPool::EnsureBudgetForActiveContext(asIScriptContext*, bool) no
         g_tlsActiveUserRuntime = m_userRuntime;
         m_activeBudget = &b;
         m_internalOwnsBudget = true;
+        m_fastGateMask |= kGateBudgetActive;
     }
 }
 

@@ -8618,15 +8618,17 @@ bool IsThinScalarSysCall(asCScriptFunction* cf, const JitConfig& config, asmjit:
     } else if (rt.IsFloatType()) {
         outHasRet = true;
         outRetFloat = true;
-    } else if ((rt.IsIntegerType() || rt.IsUnsignedType() || rt.IsEnumType()) && !rt.IsBooleanType() &&
-               rt.GetSizeInMemoryBytes() == 4) {
+    } else if (rt.IsBooleanType()) {
+        outHasRet = true;
+        outRetFloat = false;
+    } else if ((rt.IsIntegerType() || rt.IsUnsignedType() || rt.IsEnumType()) && rt.GetSizeInMemoryBytes() == 4) {
         outHasRet = true;
         outRetFloat = false;
     } else {
         return false;
     }
     const asUINT pc = cf->parameterTypes.GetLength();
-    if (pc > 4) {
+    if (pc > 6) {
         return false;
     }
     outArgFloat.clear();
@@ -8638,8 +8640,8 @@ bool IsThinScalarSysCall(asCScriptFunction* cf, const JitConfig& config, asmjit:
         }
         if (pt.IsFloatType()) {
             outArgFloat.push_back(true);
-        } else if ((pt.IsIntegerType() || pt.IsUnsignedType() || pt.IsEnumType()) && !pt.IsBooleanType() &&
-                   pt.GetSizeInMemoryBytes() == 4) {
+        } else if (pt.IsBooleanType() ||
+                   ((pt.IsIntegerType() || pt.IsUnsignedType() || pt.IsEnumType()) && pt.GetSizeInMemoryBytes() == 4)) {
             outArgFloat.push_back(false);
         } else {
             return false;
@@ -9091,6 +9093,647 @@ bool EmitThinVoidFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
         }
     }
     return false;
+}
+
+bool EmitThinTypedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc, asUINT bcLen,
+                           const JitConfig& config, JitCompilerStats& stats) {
+    (void)stats;
+    if (!config.enableThinEntry || func == nullptr || bc == nullptr || bcLen == 0) {
+        return false;
+    }
+    auto* impl = static_cast<asCScriptFunction*>(func);
+    if (impl->funcType != asFUNC_SCRIPT || impl->scriptData == nullptr || impl->DoesReturnOnStack() ||
+        impl->scriptData->tryCatchInfo.GetLength() != 0 || impl->scriptData->variableSpace > 32) {
+        return false;
+    }
+    const asUINT paramCount = impl->parameterTypes.GetLength();
+    if (paramCount > 2) {
+        return false;
+    }
+    const asCDataType& rt = impl->returnType;
+    if (rt.IsReference() || rt.IsObject() || rt.IsObjectHandle() || rt.IsFuncdef() || rt.IsDoubleType()) {
+        return false;
+    }
+    const bool retIsVoid = (rt.GetTokenType() == ttVoid);
+    const bool retIsBool = rt.IsBooleanType();
+    const bool retIsFloat = rt.IsFloatType();
+    const bool retIsI32 =
+        (rt.IsIntegerType() || rt.IsUnsignedType() || rt.IsEnumType()) && !retIsBool && rt.GetSizeInMemoryBytes() == 4;
+    if (!retIsVoid && !retIsBool && !retIsFloat && !retIsI32) {
+        return false;
+    }
+    bool paramIsBool[2] = {false, false};
+    for (asUINT i = 0; i < paramCount; ++i) {
+        const asCDataType& pt = impl->parameterTypes[i];
+        if (pt.IsReference() || pt.IsObject() || pt.IsObjectHandle() || pt.IsFuncdef() || pt.IsDoubleType()) {
+            return false;
+        }
+        const bool okP =
+            pt.IsBooleanType() || pt.IsFloatType() ||
+            ((pt.IsIntegerType() || pt.IsUnsignedType() || pt.IsEnumType()) && pt.GetSizeInMemoryBytes() == 4);
+        if (!okP) {
+            return false;
+        }
+        paramIsBool[i] = pt.IsBooleanType();
+    }
+    for (asUINT i = 0; i < impl->scriptData->objVariableInfo.GetLength(); ++i) {
+        const asEObjVarInfoOption opt = impl->scriptData->objVariableInfo[i].option;
+        if (opt == asOBJ_INIT || opt == asOBJ_UNINIT) {
+            return false;
+        }
+    }
+    for (asUINT i = 0; i < impl->scriptData->variables.GetLength(); ++i) {
+        const asSScriptVariable* v = impl->scriptData->variables[i];
+        if (v == nullptr) {
+            continue;
+        }
+        if (v->type.IsObject() || v->type.IsObjectHandle() || v->type.IsFuncdef()) {
+            return false;
+        }
+    }
+    const bool hasObj = (impl->objectType != nullptr);
+    const std::int32_t objSize = hasObj ? static_cast<std::int32_t>(impl->objectType->GetSize()) : 0;
+    auto* engine = static_cast<asCScriptEngine*>(impl->GetEngine());
+
+    std::vector<asUINT> instOffs;
+    std::vector<asEBCInstr> instOps;
+    std::unordered_map<asUINT, std::size_t> offToIdx;
+    asUINT pos = 0;
+    while (pos < bcLen) {
+        const asEBCInstr op = static_cast<asEBCInstr>(*reinterpret_cast<const asBYTE*>(bc + pos));
+        const int sz = asBCTypeSize[asBCInfo[op].type];
+        if (sz <= 0 || pos + static_cast<asUINT>(sz) > bcLen || op == asBC_JMPP) {
+            return false;
+        }
+        offToIdx[pos] = instOffs.size();
+        instOffs.push_back(pos);
+        instOps.push_back(op);
+        pos += static_cast<asUINT>(sz);
+    }
+    if (instOffs.empty()) {
+        return false;
+    }
+
+    auto isFwdBranchOp = [](asEBCInstr op) noexcept {
+        return op == asBC_JMP || op == asBC_JZ || op == asBC_JNZ || op == asBC_JS || op == asBC_JNS || op == asBC_JP ||
+               op == asBC_JNP || op == asBC_JLowZ || op == asBC_JLowNZ;
+    };
+
+    std::unordered_map<std::size_t, asmjit::Label> targetLabels;
+    std::vector<bool> isTarget(instOffs.size(), false);
+    for (std::size_t i = 0; i < instOffs.size(); ++i) {
+        const asEBCInstr op = instOps[i];
+        if (isFwdBranchOp(op)) {
+            const int sz = asBCTypeSize[asBCInfo[op].type];
+            const int rel = ReadBcIntArg(bc + instOffs[i], 1);
+            if (rel <= 0) {
+                return false;
+            }
+            const asUINT dstOff = instOffs[i] + static_cast<asUINT>(sz) + static_cast<asUINT>(rel);
+            const auto tit = offToIdx.find(dstOff);
+            if (tit == offToIdx.end() || tit->second <= i) {
+                return false;
+            }
+            isTarget[tit->second] = true;
+        }
+    }
+
+    asmjit::FuncNode* fnNode =
+        cc.add_func(asmjit::FuncSignature::build<std::uint32_t, void*, std::uint32_t, std::uint32_t>());
+    if (fnNode == nullptr) {
+        return false;
+    }
+    asmjit::x86::Gp objReg = cc.new_gp_ptr("thint_obj");
+    asmjit::x86::Gp arg0Reg = cc.new_gp32("thint_a0");
+    asmjit::x86::Gp arg1Reg = cc.new_gp32("thint_a1");
+    fnNode->set_arg(0, objReg);
+    fnNode->set_arg(1, arg0Reg);
+    fnNode->set_arg(2, arg1Reg);
+
+    std::unordered_map<short, asmjit::x86::Gp> slotRegs;
+    auto getSlot = [&](short slot) -> asmjit::x86::Gp {
+        auto it = slotRegs.find(slot);
+        if (it != slotRegs.end()) {
+            return it->second;
+        }
+        asmjit::x86::Gp g = cc.new_gp32("thint_s");
+        cc.xor_(g, g);
+        slotRegs[slot] = g;
+        return g;
+    };
+
+    if (paramCount >= 1) {
+        const short s0 = hasObj ? static_cast<short>(-static_cast<int>(kPtrWords)) : static_cast<short>(0);
+        asmjit::x86::Gp g0 = cc.new_gp32("thint_p0");
+        cc.mov(g0, arg0Reg);
+        if (paramIsBool[0]) {
+            cc.and_(g0, asmjit::imm(1u));
+        }
+        slotRegs[s0] = g0;
+    }
+    if (paramCount >= 2) {
+        const short s1 = static_cast<short>(-static_cast<int>((hasObj ? kPtrWords : 0) + 1));
+        asmjit::x86::Gp g1 = cc.new_gp32("thint_p1");
+        cc.mov(g1, arg1Reg);
+        if (paramIsBool[1]) {
+            cc.and_(g1, asmjit::imm(1u));
+        }
+        slotRegs[s1] = g1;
+    }
+
+    asmjit::x86::Gp vReg = cc.new_gp32("thint_vr");
+    cc.xor_(vReg, vReg);
+    bool thisAddrValid = false;
+    std::int32_t thisOff = 0;
+
+    for (std::size_t i = 0; i < instOffs.size(); ++i) {
+        if (isTarget[i]) {
+            targetLabels[i] = cc.new_label();
+        }
+    }
+
+    struct StackElem {
+        asmjit::x86::Gp gp;
+        bool isConst = false;
+        std::uint32_t constBits = 0;
+    };
+    std::vector<StackElem> stack;
+    asmjit::x86::Gp retGp = cc.new_gp32("thint_ret");
+    asmjit::Label epilogLabel = cc.new_label();
+    bool sawRet = false;
+
+    for (std::size_t i = 0; i < instOffs.size(); ++i) {
+        if (isTarget[i]) {
+            if (!stack.empty()) {
+                return false;
+            }
+            thisAddrValid = false;
+            cc.bind(targetLabels[i]);
+        }
+        const asDWORD* ip = bc + instOffs[i];
+        const asEBCInstr op = instOps[i];
+        switch (op) {
+        case asBC_JitEntry:
+        case asBC_SUSPEND:
+        case asBC_ClrHi:
+        case asBC_LABEL:
+        case asBC_Block:
+        case asBC_ObjInfo:
+        case asBC_VarDecl:
+        case asBC_LINE:
+            break;
+        case asBC_RET:
+            if (retIsVoid) {
+                cc.xor_(retGp, retGp);
+            } else if (retIsBool) {
+                cc.mov(retGp, vReg);
+                cc.and_(retGp, asmjit::imm(1u));
+            } else {
+                cc.mov(retGp, vReg);
+            }
+            cc.jmp(epilogLabel);
+            sawRet = true;
+            thisAddrValid = false;
+            stack.clear();
+            break;
+        case asBC_LoadThisR: {
+            if (!hasObj) {
+                return false;
+            }
+            const short off = ReadBcSWordArg0(ip);
+            if (off < 0 || off + 4 > objSize) {
+                return false;
+            }
+            thisOff = off;
+            thisAddrValid = true;
+            break;
+        }
+        case asBC_RDR1:
+        case asBC_RDR2:
+        case asBC_RDR4: {
+            if (!thisAddrValid) {
+                return false;
+            }
+            const int need = (op == asBC_RDR1) ? 1 : (op == asBC_RDR2 ? 2 : 4);
+            if (thisOff < 0 || thisOff + need > objSize) {
+                return false;
+            }
+            asmjit::x86::Gp dst = getSlot(ReadBcSWordArg0(ip));
+            if (op == asBC_RDR1) {
+                cc.movzx(dst, asmjit::x86::byte_ptr(objReg, thisOff));
+            } else if (op == asBC_RDR2) {
+                cc.movzx(dst, asmjit::x86::word_ptr(objReg, thisOff));
+            } else {
+                cc.mov(dst, asmjit::x86::dword_ptr(objReg, thisOff));
+            }
+            break;
+        }
+        case asBC_WRTV1:
+        case asBC_WRTV2:
+        case asBC_WRTV4: {
+            if (!thisAddrValid) {
+                return false;
+            }
+            const int need = (op == asBC_WRTV1) ? 1 : (op == asBC_WRTV2 ? 2 : 4);
+            if (thisOff < 0 || thisOff + need > objSize) {
+                return false;
+            }
+            asmjit::x86::Gp src = getSlot(ReadBcSWordArg0(ip));
+            if (op == asBC_WRTV1) {
+                cc.mov(asmjit::x86::byte_ptr(objReg, thisOff), src.r8());
+            } else if (op == asBC_WRTV2) {
+                cc.mov(asmjit::x86::word_ptr(objReg, thisOff), src.r16());
+            } else {
+                cc.mov(asmjit::x86::dword_ptr(objReg, thisOff), src);
+            }
+            break;
+        }
+        case asBC_PshC4: {
+            StackElem el;
+            el.isConst = true;
+            el.constBits = ReadBcDWordArg(ip, 1);
+            stack.push_back(el);
+            break;
+        }
+        case asBC_PshV4: {
+            StackElem el;
+            el.gp = getSlot(ReadBcSWordArg0(ip));
+            stack.push_back(el);
+            break;
+        }
+        case asBC_PshG4: {
+            const asPWORD gaddr = ReadBcPtrArg(ip, 1);
+            if (gaddr == 0) {
+                return false;
+            }
+            asmjit::x86::Gp gp = cc.new_gp_ptr("thint_gp");
+            asmjit::x86::Gp val = cc.new_gp32("thint_gv");
+            cc.mov(gp, asmjit::imm(gaddr));
+            cc.mov(val, asmjit::x86::dword_ptr(gp));
+            StackElem el;
+            el.gp = val;
+            stack.push_back(el);
+            break;
+        }
+        case asBC_CpyGtoV4: {
+            const asPWORD gaddr = ReadBcPtrArg(ip, 1);
+            if (gaddr == 0) {
+                return false;
+            }
+            asmjit::x86::Gp gp = cc.new_gp_ptr("thint_gp2");
+            cc.mov(gp, asmjit::imm(gaddr));
+            cc.mov(getSlot(ReadBcSWordArg0(ip)), asmjit::x86::dword_ptr(gp));
+            break;
+        }
+        case asBC_SetV1:
+            cc.mov(getSlot(ReadBcSWordArg0(ip)), asmjit::imm(ReadBcDWordArg(ip, 1) & 0xFFu));
+            break;
+        case asBC_SetV2:
+            cc.mov(getSlot(ReadBcSWordArg0(ip)), asmjit::imm(static_cast<std::uint32_t>(ReadBcWordArg1(ip))));
+            break;
+        case asBC_SetV4:
+            cc.mov(getSlot(ReadBcSWordArg0(ip)), asmjit::imm(ReadBcDWordArg(ip, 1)));
+            break;
+        case asBC_CpyVtoV4:
+            cc.mov(getSlot(ReadBcSWordArg0(ip)), getSlot(ReadBcSWordArg1(ip)));
+            break;
+        case asBC_CpyVtoR4:
+            cc.mov(vReg, getSlot(ReadBcSWordArg0(ip)));
+            thisAddrValid = false;
+            break;
+        case asBC_CpyRtoV4:
+            cc.mov(getSlot(ReadBcSWordArg0(ip)), vReg);
+            break;
+        case asBC_ADDi:
+        case asBC_SUBi:
+        case asBC_MULi:
+        case asBC_BAND:
+        case asBC_BOR:
+        case asBC_BXOR:
+        case asBC_BSLL:
+        case asBC_BSRL:
+        case asBC_BSRA: {
+            asmjit::x86::Gp dst = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Gp s1 = getSlot(ReadBcSWordArg1(ip));
+            asmjit::x86::Gp s2 = getSlot(ReadBcSWordArg2(ip));
+            asmjit::x86::Gp tmp = cc.new_gp32("thint_ib");
+            cc.mov(tmp, s1);
+            if (op == asBC_ADDi) {
+                cc.add(tmp, s2);
+            } else if (op == asBC_SUBi) {
+                cc.sub(tmp, s2);
+            } else if (op == asBC_MULi) {
+                cc.imul(tmp, s2);
+            } else if (op == asBC_BAND) {
+                cc.and_(tmp, s2);
+            } else if (op == asBC_BOR) {
+                cc.or_(tmp, s2);
+            } else if (op == asBC_BXOR) {
+                cc.xor_(tmp, s2);
+            } else {
+                asmjit::x86::Gp sh = cc.new_gp32("thint_sh");
+                cc.mov(sh, s2);
+                if (op == asBC_BSLL) {
+                    cc.shl(tmp, sh.r8());
+                } else if (op == asBC_BSRL) {
+                    cc.shr(tmp, sh.r8());
+                } else {
+                    cc.sar(tmp, sh.r8());
+                }
+            }
+            cc.mov(dst, tmp);
+            break;
+        }
+        case asBC_ADDIi:
+        case asBC_SUBIi:
+        case asBC_MULIi: {
+            asmjit::x86::Gp dst = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Gp s1 = getSlot(ReadBcSWordArg1(ip));
+            const int immI = ReadBcIntArg(ip, 2);
+            asmjit::x86::Gp tmp = cc.new_gp32("thint_ii");
+            cc.mov(tmp, s1);
+            if (op == asBC_ADDIi) {
+                cc.add(tmp, asmjit::imm(immI));
+            } else if (op == asBC_SUBIi) {
+                cc.sub(tmp, asmjit::imm(immI));
+            } else {
+                cc.imul(tmp, asmjit::imm(immI));
+            }
+            cc.mov(dst, tmp);
+            break;
+        }
+        case asBC_IncVi:
+            cc.add(getSlot(ReadBcSWordArg0(ip)), asmjit::imm(1));
+            break;
+        case asBC_DecVi:
+            cc.sub(getSlot(ReadBcSWordArg0(ip)), asmjit::imm(1));
+            break;
+        case asBC_NEGi:
+            cc.neg(getSlot(ReadBcSWordArg0(ip)));
+            break;
+        case asBC_BNOT:
+            cc.not_(getSlot(ReadBcSWordArg0(ip)));
+            break;
+        case asBC_NOT: {
+            asmjit::x86::Gp s = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Gp r = cc.new_gp32("thint_not");
+            cc.xor_(r, r);
+            cc.test(s, s);
+            cc.sete(r.r8());
+            cc.mov(s, r);
+            break;
+        }
+        case asBC_ADDf:
+        case asBC_SUBf:
+        case asBC_MULf: {
+            asmjit::x86::Gp dst = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Vec a = cc.new_xmm_ss("thint_fa");
+            asmjit::x86::Vec b = cc.new_xmm_ss("thint_fb");
+            cc.movd(a, getSlot(ReadBcSWordArg1(ip)));
+            cc.movd(b, getSlot(ReadBcSWordArg2(ip)));
+            if (op == asBC_ADDf) {
+                cc.addss(a, b);
+            } else if (op == asBC_SUBf) {
+                cc.subss(a, b);
+            } else {
+                cc.mulss(a, b);
+            }
+            cc.movd(dst, a);
+            break;
+        }
+        case asBC_ADDIf:
+        case asBC_SUBIf:
+        case asBC_MULIf: {
+            asmjit::x86::Gp dst = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Vec a = cc.new_xmm_ss("thint_fia");
+            cc.movd(a, getSlot(ReadBcSWordArg1(ip)));
+            asmjit::x86::Mem c = cc.new_float_const(asmjit::ConstPoolScope::kLocal, ReadBcFloatArg(ip, 2));
+            if (op == asBC_ADDIf) {
+                cc.addss(a, c);
+            } else if (op == asBC_SUBIf) {
+                cc.subss(a, c);
+            } else {
+                cc.mulss(a, c);
+            }
+            cc.movd(dst, a);
+            break;
+        }
+        case asBC_NEGf:
+            cc.xor_(getSlot(ReadBcSWordArg0(ip)), asmjit::imm(0x80000000u));
+            break;
+        case asBC_iTOf: {
+            asmjit::x86::Gp s = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Vec f = cc.new_xmm_ss("thint_i2f");
+            cc.cvtsi2ss(f, s);
+            cc.movd(s, f);
+            break;
+        }
+        case asBC_fTOi: {
+            asmjit::x86::Gp s = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Vec f = cc.new_xmm_ss("thint_f2i");
+            cc.movd(f, s);
+            cc.cvttss2si(s, f);
+            break;
+        }
+        case asBC_CMPi:
+        case asBC_CMPIi:
+        case asBC_CMPu:
+        case asBC_CMPIu: {
+            const bool isSigned = (op == asBC_CMPi || op == asBC_CMPIi);
+            const bool isImm = (op == asBC_CMPIi || op == asBC_CMPIu);
+            asmjit::x86::Gp a = getSlot(ReadBcSWordArg0(ip));
+            asmjit::x86::Gp tmp = cc.new_gp32("thint_ct");
+            cc.xor_(vReg, vReg);
+            if (isImm) {
+                cc.cmp(a, asmjit::imm(ReadBcIntArg(ip, 1)));
+            } else {
+                cc.cmp(a, getSlot(ReadBcSWordArg1(ip)));
+            }
+            cc.mov(tmp, asmjit::imm(-1));
+            if (isSigned) {
+                cc.cmovl(vReg, tmp);
+                cc.mov(tmp, asmjit::imm(1));
+                cc.cmovg(vReg, tmp);
+            } else {
+                cc.cmovb(vReg, tmp);
+                cc.mov(tmp, asmjit::imm(1));
+                cc.cmova(vReg, tmp);
+            }
+            thisAddrValid = false;
+            break;
+        }
+        case asBC_CMPf:
+        case asBC_CMPIf: {
+            asmjit::x86::Vec a = cc.new_xmm_ss("thint_cfa");
+            asmjit::x86::Vec b = cc.new_xmm_ss("thint_cfb");
+            asmjit::x86::Gp tmp = cc.new_gp32("thint_cft");
+            asmjit::Label done = cc.new_label();
+            cc.movd(a, getSlot(ReadBcSWordArg0(ip)));
+            if (op == asBC_CMPIf) {
+                cc.movss(b, cc.new_float_const(asmjit::ConstPoolScope::kLocal, ReadBcFloatArg(ip, 1)));
+            } else {
+                cc.movd(b, getSlot(ReadBcSWordArg1(ip)));
+            }
+            cc.mov(vReg, asmjit::imm(1));
+            cc.ucomiss(a, b);
+            cc.jp(done);
+            cc.ja(done);
+            cc.mov(tmp, asmjit::imm(0));
+            cc.cmove(vReg, tmp);
+            cc.mov(tmp, asmjit::imm(-1));
+            cc.cmovb(vReg, tmp);
+            cc.bind(done);
+            thisAddrValid = false;
+            break;
+        }
+        case asBC_TZ:
+        case asBC_TNZ:
+        case asBC_TS:
+        case asBC_TNS:
+        case asBC_TP:
+        case asBC_TNP: {
+            asmjit::x86::Gp r = cc.new_gp32("thint_tr");
+            cc.xor_(r, r);
+            cc.test(vReg, vReg);
+            if (op == asBC_TZ) {
+                cc.sete(r.r8());
+            } else if (op == asBC_TNZ) {
+                cc.setne(r.r8());
+            } else if (op == asBC_TS) {
+                cc.sets(r.r8());
+            } else if (op == asBC_TNS) {
+                cc.setns(r.r8());
+            } else if (op == asBC_TP) {
+                cc.setg(r.r8());
+            } else {
+                cc.setle(r.r8());
+            }
+            cc.mov(vReg, r);
+            thisAddrValid = false;
+            break;
+        }
+        case asBC_JMP:
+        case asBC_JZ:
+        case asBC_JNZ:
+        case asBC_JS:
+        case asBC_JNS:
+        case asBC_JP:
+        case asBC_JNP:
+        case asBC_JLowZ:
+        case asBC_JLowNZ: {
+            if (!stack.empty()) {
+                return false;
+            }
+            const int sz = asBCTypeSize[asBCInfo[op].type];
+            const int rel = ReadBcIntArg(ip, 1);
+            const asUINT dstOff = instOffs[i] + static_cast<asUINT>(sz) + static_cast<asUINT>(rel);
+            const std::size_t dstIdx = offToIdx[dstOff];
+            asmjit::Label dstLbl = targetLabels[dstIdx];
+            if (op == asBC_JMP) {
+                cc.jmp(dstLbl);
+            } else if (op == asBC_JLowZ || op == asBC_JLowNZ) {
+                cc.test(vReg.r8(), vReg.r8());
+                if (op == asBC_JLowZ) {
+                    cc.jz(dstLbl);
+                } else {
+                    cc.jnz(dstLbl);
+                }
+            } else {
+                cc.test(vReg, vReg);
+                if (op == asBC_JZ) {
+                    cc.jz(dstLbl);
+                } else if (op == asBC_JNZ) {
+                    cc.jnz(dstLbl);
+                } else if (op == asBC_JS) {
+                    cc.js(dstLbl);
+                } else if (op == asBC_JNS) {
+                    cc.jns(dstLbl);
+                } else if (op == asBC_JP) {
+                    cc.jg(dstLbl);
+                } else {
+                    cc.jle(dstLbl);
+                }
+            }
+            break;
+        }
+        case asBC_CALLSYS: {
+            if (!config.thinAllowCalls || engine == nullptr) {
+                return false;
+            }
+            const int fid = ReadBcIntArg(ip, 1);
+            if (fid < 0 || static_cast<asUINT>(fid) >= engine->scriptFunctions.GetLength()) {
+                return false;
+            }
+            asCScriptFunction* cf = engine->scriptFunctions[fid];
+            asmjit::CallConvId ccId = asmjit::CallConvId::kCDecl;
+            bool hasRet = false;
+            bool retFloat = false;
+            std::vector<bool> argFloat;
+            if (!thin_detail::IsThinScalarSysCall(cf, config, ccId, hasRet, retFloat, argFloat)) {
+                return false;
+            }
+            if (stack.size() < argFloat.size()) {
+                return false;
+            }
+            asPWORD fnAddr = 0;
+            std::memcpy(&fnAddr, &cf->sysFuncIntf->func, sizeof(fnAddr));
+            if (fnAddr == 0) {
+                return false;
+            }
+            asmjit::FuncSignature sig(ccId);
+            sig.set_ret(!hasRet ? asmjit::TypeId::kVoid
+                                : (retFloat ? asmjit::TypeId::kFloat32 : asmjit::TypeId::kInt32));
+            for (bool isF : argFloat) {
+                sig.add_arg(isF ? asmjit::TypeId::kFloat32 : asmjit::TypeId::kInt32);
+            }
+            asmjit::InvokeNode* call = nullptr;
+            cc.invoke(asmjit::Out(call), asmjit::imm(fnAddr), sig);
+            for (std::size_t a = 0; a < argFloat.size(); ++a) {
+                const StackElem el = stack.back();
+                stack.pop_back();
+                if (argFloat[a]) {
+                    asmjit::x86::Vec av = cc.new_xmm_ss("thint_af");
+                    if (el.isConst) {
+                        float fv = 0.0f;
+                        std::memcpy(&fv, &el.constBits, sizeof(fv));
+                        cc.movss(av, cc.new_float_const(asmjit::ConstPoolScope::kLocal, fv));
+                    } else {
+                        cc.movd(av, el.gp);
+                    }
+                    call->set_arg(static_cast<std::uint32_t>(a), av);
+                } else {
+                    asmjit::x86::Gp ag = cc.new_gp32("thint_ai");
+                    if (el.isConst) {
+                        cc.mov(ag, asmjit::imm(el.constBits));
+                    } else {
+                        ag = el.gp;
+                    }
+                    call->set_arg(static_cast<std::uint32_t>(a), ag);
+                }
+            }
+            if (hasRet) {
+                if (retFloat) {
+                    asmjit::x86::Vec rx = cc.new_xmm_ss("thint_rf");
+                    call->set_ret(0, rx);
+                    cc.movd(vReg, rx);
+                } else {
+                    call->set_ret(0, vReg);
+                }
+                thisAddrValid = false;
+            }
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    if (!sawRet) {
+        return false;
+    }
+    cc.bind(epilogLabel);
+    cc.ret(retGp);
+    cc.end_func();
+    return true;
 }
 
 } // namespace hl::scripting::jit
