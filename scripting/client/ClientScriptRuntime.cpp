@@ -2105,9 +2105,10 @@ void ClientScriptRuntime::OnRedraw(float time, int intermission) {
         DispatchHudElementsDraw(time);
     }
     DispatchRedrawHook(time, intermission);
-    const auto us = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
-    m_pool.RecordFrameDispatch(us);
+    const auto ns = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+    m_pool.RecordFrameDispatchNs(ns);
+    m_pool.RecordFrameDispatch(ns / 1000u);
 }
 
 void ClientScriptRuntime::OnFrame(double time) {

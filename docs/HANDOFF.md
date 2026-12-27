@@ -33,12 +33,21 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 16 published SHA | `92c6d2f9f25e353cd763e43fb3a45e28639ce114` (5/5 workflows green: `51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`; `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`) |
 | Stage 17 working branch | `codex/hl1-stage17-jit-deep-opt-stress` (from `92c6d2f9f25e353cd763e43fb3a45e28639ce114`) |
 | Stage 17 published SHA | `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c` (5/5 workflows green, `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage17-evidence/publish/RELEASE.md`) |
-| Stage 18 proposed branch | `codex/hl1-stage18-jit-m2-m3-patch` from Stage 17. See the [implementation and verification brief](STAGE18-AGENT-PLAN.md). |
+| Stage 18 published SHA | `f63bac3cd4cddc7ada9c65571127401f9140a167` |
+| Stage 18.8 published SHA | `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` |
 | AOT archive branch (frozen) | `archive/hl1-aot-legacy` (`2ae24c82bca76d954e193a180735c3e8909cb336`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
 
-## Roles and Handoff
+## Stage 19 session handoff
+
+The lead agent owns the sequence, review, verification and evidence. The agent chooses how to organize the work. The staffing assignments below applied to prior stages. Stage 19 can run in one session or resume in a fresh chat. A clean verification checkout is required even when the same agent performs every step. Record self-review as such.
+
+For a fresh chat, open the same workspace first. Check Git status and read AGENTS.md, the current [roadmap](PLAN.md), [19A](STAGE19A-AGENT-PLAN.md) and [19B](STAGE19B-AGENT-PLAN.md). New local plans may be absent from a remote clone. Preserve uncommitted work. Confirm the baseline, current branch, authorized scope and last verified checkpoint. Start with 19A. A new chat grants no permission to implement or publish.
+
+At each pause record the exact SHA, local changes, last completed step, commands, results, artifact paths, unresolved issues and next action. Resume from those records. For 19B include the accepted 19A SHA and practical-limit decision.
+
+## Historical roles through Stage 18.8
 
 | Role | Session and deliverable |
 | --- | --- |
@@ -91,7 +100,9 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 16 | **Finished, published, and verified** | Published at `92c6d2f9f25e353cd763e43fb3a45e28639ce114`; 5/5 workflows green (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage16-evidence/publish/RELEASE.md`. |
 | 17 | **Finished, published, and verified** | Published at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`; 5/5 workflows green; evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage17-evidence/publish/RELEASE.md`. |
 | 18 | **Finished, published, and verified** | Published at `f63bac3cd4cddc7ada9c65571127401f9140a167`; 5/5 workflows green (`51989214240`, `51989214378`, `51989214348`, `51989214292`, `51989214222`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/publish/RELEASE.md`. |
-| 18.8 | **Local candidate (publication pending confirmation)** | Branch `codex/hl1-stage18-8-validation` from `f63bac3`; final-review addendum (`rev=s18.8-v3`) isolates observer targets (`hl_as_jit_obs`/`hl_script_core_obs`), fixes F1-F5, verifies 10 idle alternating paired benchmarks (`0` material JIT regressions), updates dynamic CTest inventory (`24/27/24/27`); pending final Neon High re-review, Helium High 6-track verifier, and `M01..M24` mutation matrix. |
+| 18.8 | **Finished, published and verified** | `34bb111`. See the [release handoff](#stage-188-publication-and-stage-19-handoff). |
+| 19A | Planned | [JIT experiments, practical limit and shared verification](STAGE19A-AGENT-PLAN.md) |
+| 19B | Planned after 19A acceptance | [All weapons, client prediction and save compatibility](STAGE19B-AGENT-PLAN.md) |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
 
@@ -289,17 +300,23 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
 - **Patches:** `cmake/patches/angelscript-2.39.0-alignment.patch` (`0349a90ff398f7b6a16f5754ddd5cbe9f7a807d89ab50fa20cc67e45ca2bb00e`, always applied); `cmake/patches/angelscript-2.39.0-jit-opt.patch` (`b8ba38265b2f4aa184706e504cf707b0dd85e7b1f87fcffc07eda7d16710ce14`, optional `HL_AS_JIT_OPT_PATCH=OFF` default, LF enforced via `.gitattributes`).
 - **Scope:** Concurrent `MaxPerf` (M2) and `AdaptiveAuto` (M3) across server and client, `FastThinVoidFn`, 4-way poly inlining, selective native sync, `NativeEffectFlags`, array LICM, handle idiom elision, poll-stride calibration (`4096`), `stage18_diff_fuzzer`, `stage18_jit_ceiling_tests`, mutation ledger (`13/13` killed, `1` equivalent), and CI job `stage4-linux-x64-jit-opt-patch-sanitizers`.
 - **Evidence root:** `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/` (`18.0-control/`, `18.5-patch/`, `18.6-adaptive/`, `mutations/LEDGER.md`, `reviews/`, `pass1/`, `publish/`).
-- **Pending:** Final Neon High read-only review, independent 6-track Helium High verification (incl. 2,000 fresh holdouts per Release arch and live 6-plugin Win32/Linux x86 HLDS `c1a3a` in M1/M2/M3), fast-forward publication to `exp/angelscript-hl1`, and green CI.
+- **Publication:** Stage 18 was published at `f63bac3`. Its candidate notes are historical.
 
-## Stage 18.8 Validation Candidate (`codex/hl1-stage18-8-validation`)
+## Stage 18.8 Validation Candidate History (`codex/hl1-stage18-8-validation`)
 
-- **Base SHA:** `f63bac3cd4cddc7ada9c65571127401f9140a167` (Stage 18 published on `exp/angelscript-hl1`, left untouched pending explicit publication confirmation).
+- **Base SHA:** `f63bac3cd4cddc7ada9c65571127401f9140a167` (published Stage 18).
 - **Submodules (immutable):** `external/angelscript` `4857f0b48a3122967478417c1270ecef1f4fe590`, `external/asbind20` `345570625e978efc0fe1a6f1536f9450490708a4`, `external/asmjit` `c5e044a02494a0f01c2399940b7cd50e59880d67`.
 - **Evidence root:** `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-8-evidence/`.
 - **Verified pre-freeze results:** 196/196 CTest `OFF` & `ON` across Win32 (`23/23` each), Win64 (`26/26` each), Linux x86-32 (`23/23` each), Linux x64 strict ASan/LSan/UBSan (`26/26` each, `0` findings); Stage 17 `M0` cross-build trace comparison (`64/64, diffs=0`); Win32 `OFF` == Win64 `ON` trace determinism (`802EB742...`); 63-run Linux HLDS exit `139` isolation matrix (proving `-nomaster`/`+sv_lan 1` offline `steamengine.cpp (3319)` trigger across all four binaries and clean `rc=0` / `remaining_refs=0` with either flag).
-- **Pending on frozen SHA:** Multi-ABI mutation matrix (`M01..M20`, `M21`), Neon High Pass 2 read-only review, independent Helium High 6-track verifier (2,000 fresh holdouts per Release arch, 11-round paired benches vs `f63bac3`, live HLDS/client parity), and owner confirmation before any push or fast-forward.
+- **Earlier candidate gates:** Final results below supersede the preliminary mutation and verification counts.
 - **Final Review addendum (`STAGE18.8-FINAL-REVIEW.md`, `rev=s18.8-v3`):** Implemented observer target isolation (`hl_as_jit_obs`, `hl_script_core_obs`, `stage18_diff_fuzzer_prod`, `stage18_diff_fuzzer_prod_parity`), structural deduplication + `tools/verify_fuzz_manifest.py` (`2,000/2,000` unique, `125` per bucket), per-invocation `ScopedExecObserver` path contracts, F3 `TransientAdaptive` inline-dependent recovery fix (`hardCompileFailed`), strict `schema=2` trace headers with `corpusDigest`, single-boundary `ExecLedger` reconciliation (`8,128 == 8,128`), and 10 idle alternating paired benchmark runs vs `f63bac3` (`0` material JIT regressions).
-- **F2 and F6 closure (frozen candidate pending final gate):** Extended `JitExecObserver` with `{opcode, reason}` detail packing, `IsTier2RareVmBailOpcode`, bytecode-derived `BuildExpectedPathContract`, `--path-evidence` JSONL, manifest `eventSeq`/`expectedContracts` verification, and six `f2_obs` negative controls. Fixed `TryEmitArrayHandleIdiom` `SpeculativeHit` siteId (`idiom.callIntfIdx`) and `coldFallback` bail event. Executed idle 11-round paired `AB`/`BA` historical benchmarks (`stage7`, `stage8`, `stage9`, `stage11`, `stage16`) across all six Release configs plus Win32 repeats (`0` material JIT regressions, `0` platform exclusions). Ready for final Neon High review, independent Helium High 6-track + `M01..M27` verification, authorized fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
+- **F2 and F6 closure (final review):** Extended `JitExecObserver` with `{opcode, reason}` detail packing, `IsTier2RareVmBailOpcode`, bytecode-derived `BuildExpectedPathContract`, `--path-evidence` JSONL, manifest `eventSeq`/`expectedContracts` verification, and six `f2_obs` negative controls. Fixed `TryEmitArrayHandleIdiom` `SpeculativeHit` siteId (`idiom.callIntfIdx`) and `coldFallback` bail event. Executed idle 11-round paired `AB`/`BA` historical benchmarks (`stage7`, `stage8`, `stage9`, `stage11`, `stage16`) across all six Release configs plus Win32 repeats (`0` material JIT regressions, `0` platform exclusions).
+
+## Stage 18.8 Publication and Stage 19 Handoff
+
+- Published `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` on `exp/angelscript-hl1`. All five workflows passed (52121995782, 52121995727, 52121995739, 52121995736 and [52121995730](https://github.com/Gaftherman/halflife-angelscript/actions/runs/52121995730)).
+- Evidence under `../halflife-angelscript-stage18-8-evidence/34bb111fb04e2bd0733556ddfc8a8e4ec9255257/` relative to the repository root includes pass1/STATUS.md, publish/RELEASE.md, mutations/LEDGER.md, bench/aggregate_summary.json and fuzz/. The published SDK optimization patch remains opt-in.
+- Use [19A](STAGE19A-AGENT-PLAN.md) first. Record acceptance separately from publication. [19B](STAGE19B-AGENT-PLAN.md) starts from the accepted 19A revision. Stage 18.8 publication permission does not cover either new stage.
 
 ## Candidate Record Template
 

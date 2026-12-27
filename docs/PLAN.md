@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stages 0 through 17 are published on `exp/angelscript-hl1` at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`. The AOT archive remains frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`. The [Stage 18 agent plan](STAGE18-AGENT-PLAN.md) describes the proposed implementation and verification sequence.
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stage 18.8 is published on `exp/angelscript-hl1` at `34bb111fb04e2bd0733556ddfc8a8e4ec9255257`. The next planned work is [Stage 19A](STAGE19A-AGENT-PLAN.md), followed by [Stage 19B](STAGE19B-AGENT-PLAN.md). The AOT archive remains frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -23,9 +23,11 @@ This project prepares a mod on Valve's original Half-Life 1 SDK with official An
 | 15. Tiered SSA/SIMD AsmJit optimizer | 14 | Finished, published, and verified at `d8bf2f9ae0ef5a1a431d3e39c64425ea486cd461`; 5/5 workflows green |
 | 16. Max-ceiling Tier 2 AsmJit & Win64 | 15 | Finished, published, and verified at `92c6d2f9f25e353cd763e43fb3a45e28639ce114`; 5/5 workflows green (`51873188996`, `51873188997`, `51873188921`, `51873188983`, `51873188930`) |
 | 17. Deep Tier 2 opt & stress suite | 16 | Finished, published, and verified at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`; 5/5 workflows green |
-| 18. `MaxPerf` (M2), `AdaptiveAuto` (M3), optional patch | 17 | Candidate frozen (`codex/hl1-stage18-jit-m2-m3-patch`); Phases 18.0-18.6 complete across 4 platforms (`OFF` & `ON`), mutation testing `13/13` killed (`1` equivalent), pending final Neon review, Pass 1 verifier, and publication |
-| 19. Full weapon category port | 18 | Planned; all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind `HL_SCRIPTED_WEAPONS` |
-| 20. Full items & chargers port | 19 | Planned; all HL1 items and chargers behind `HL_SCRIPTED_ITEMS` |
+| 18. MaxPerf, AdaptiveAuto and optional patch | 17 | Published at `f63bac3cd4cddc7ada9c65571127401f9140a167` |
+| 18.8. Validation hardening | 18 | Published at `34bb111`, all five workflows passed |
+| [19A. JIT optimization](STAGE19A-AGENT-PLAN.md) | 18.8 | Planned. Demonstrate the practical limit on measured workloads and deliver a verified SHA |
+| [19B. Weapon port](STAGE19B-AGENT-PLAN.md) | Accepted 19A | Planned. All 14 weapons, dependencies, prediction and bidirectional save compatibility where feasible |
+| 20. Full items and chargers port | 19B | Planned behind `HL_SCRIPTED_ITEMS` |
 
 See [Build](BUILD.md) for compilation paths, [Testing](TESTING.md) for required evidence, and [Handoff](HANDOFF.md) for roles, history, and closure records.
 
@@ -219,7 +221,7 @@ Published and verified on `exp/angelscript-hl1` at `92c6d2f9f25e353cd763e43fb3a4
 5. Add `tests/scripting/Stage17StressBench.cpp` (`stage17_stress_bench`) covering 4 unit tests and Stress A-D benchmarks with `HL_S17_NOINLINE` C++ baselines and checksum parity.
 6. Complete Design Review, independent 6-track Pass 1 verification, fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI runs.
 
-## Stage 18. MaxPerf and AdaptiveAuto (Candidate Complete, Pending Final Gate)
+## Stage 18. MaxPerf and AdaptiveAuto (Published)
 
 Implemented on `codex/hl1-stage18-jit-m2-m3-patch` from `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c` following [STAGE18-AGENT-PLAN.md](STAGE18-AGENT-PLAN.md):
 
@@ -230,9 +232,9 @@ Implemented on `codex/hl1-stage18-jit-m2-m3-patch` from `aa4d816dbb7cdf6c2b1d6a7
 5. **18.4 Arrays & ownership:** Array LICM, global/`thiscall` `opIndex`, handle idiom elision, and `FlushVmStateForThrow()`.
 6. **18.5 Optional reversible SDK patch:** `HL_AS_JIT_OPT_PATCH` (`OFF` default, `.gitattributes` LF rule, SHA-256 `b8ba38265b2f4aa184706e504cf707b0dd85e7b1f87fcffc07eda7d16710ce14`), lock-free `jitThinFunction` metadata, upstream `asBC_REFCPY`/`asBC_RefCpyV` self-assign UAF fix, and verified reused-tree `OFF -> ON -> OFF` rollback.
 7. **18.6 `AdaptiveAuto` Mode 3:** Protected start, heat-based promotion capped at 2/frame, fault demotion with 60-frame cooldown, decoupled `steady_clock::now()`, poll-stride calibration (`4096`), `stage18_jit_ceiling_tests`, and `ctx` suspend fix achieving `90.5%-100.35%` of `M2` across Win32, Linux x86-32, and Win64.
-8. **18.7 Verification gates:** 13/13 valid non-equivalent mutants killed (`1` proven equivalent), updated docs, pending final Neon High review, independent 6-track Helium High verification (incl. 2,000 fresh holdouts per Release arch and live 6-plugin Win32/Linux x86 HLDS `c1a3a` in M1/M2/M3), publication, and green CI.
+8. The initial 18.7 mutation campaign detected 13/13 valid non-equivalent mutants on an earlier Win32 revision. See Stage 18.8 for the expanded final matrix.
 
-## Stage 18.8. Validation Hardening (Local Candidate, Publication Pending Confirmation)
+## Stage 18.8. Validation Hardening (Published)
 
 Implemented on `codex/hl1-stage18-8-validation` from published Stage 18 `f63bac3cd4cddc7ada9c65571127401f9140a167` following [STAGE18.8-AGENT-PLAN.md](STAGE18.8-AGENT-PLAN.md):
 
@@ -240,11 +242,13 @@ Implemented on `codex/hl1-stage18-8-validation` from published Stage 18 `f63bac3
 2. Wired live production `AdaptiveAuto` guard-miss notifications (`16/16/60` configurable defaults, generation pinning, window reset, cooldown, safe-point retired-code reclamation, zero hit-path instructions) and expanded `TestAdaptiveGuardMissProductionWiring` edge cases.
 3. Caught and fixed three real JIT bugs (`asBC_fTOi`/`asBC_iTOf`, `JitArrayOutOfBounds` message parity, and missing array list-init bail-to-VM opcodes enabling `SwitchToHoistedLoop` and `BoolBranchToHoistedLoop` Tier 2 promotion and loop hoisting).
 4. Completed 63-run Linux HLDS exit `139` single-variable isolation across Stage 0, Stage 17, Stage 18, and Stage 18.8 (proving offline `steamengine.cpp (3319)` trigger when omitting both `-nomaster` and `+sv_lan 1`, and 100% clean `rc=0` / `remaining_refs=0` with either flag).
-5. Verified 196/196 full updated CTest `OFF` and `ON` across all four platforms (`0` sanitizer findings). Remaining gates on frozen SHA: multi-ABI mutation matrix (`M01..M20`), Neon High review, independent Helium High 6-track verification (2,000 fresh holdouts per Release arch and 11-round paired benches vs `f63bac3`). Publication to `exp/angelscript-hl1` remains pending explicit owner confirmation.
+5. The initial candidate ran the OFF and ON matrix. The final verification below supersedes the early test counts and pending gates.
 6. **Final Review corrections (`STAGE18.8-FINAL-REVIEW.md`, `rev=s18.8-v3`):** Resolved all six findings (`F1`-`F6`): CMake observer isolation (`hl_as_jit_obs`, `hl_script_core_obs`, `stage18_diff_fuzzer_prod_parity`), AST-level structural canonicalization with `tools/verify_fuzz_manifest.py` (`2,000/2,000` unique, `125` per bucket), per-invocation `ScopedExecObserver` path enforcement, `TransientAdaptive` vs `PermanentUnload` M3 inline-dependent recovery fix (`hardCompileFailed`), strict `#HL_FUZZ_TRACE` `schema=2` with `corpusDigest`, single-boundary `ExecLedger` reconciliation, and 10 idle alternating paired benchmark runs across Win32/Win64/Linux x86-32 `OFF`/`ON` (`0` material JIT regressions).
-7. **F2 and F6 final closure:** Derived per-mode `ExpectedPathContract` (`FORBIDDEN`, `ALLOWED`, `REQUIRED`) purely from compiled bytecode semantics (`IsTier2RareVmBailOpcode` + CFG post-dominance on `jit::AnalyzeBytecode` + `fc.expectException` for legitimate `AdaptiveAuto` fault demotions), extended `JitExecObserver` with `{opcode, reason}` detail packing, exported `--path-evidence` JSONL and manifest `eventSeq`/`expectedContracts` validated by `tools/verify_fuzz_manifest.py`, added six `f2_obs` negative controls, and executed idle paired 11-round `AB`/`BA` historical benchmarks (`stage7`, `stage8`, `stage9`, `stage11`, `stage16`) across all six Release configs (`0` material JIT regressions, `0` platform exclusions). Ready for final Neon High review, independent Helium High 6-track + `M01..M27` verification, authorized fast-forward publication to `exp/angelscript-hl1`, and 5/5 green CI monitoring.
+7. **F2 and F6 final closure:** Derived per-mode `ExpectedPathContract` (`FORBIDDEN`, `ALLOWED`, `REQUIRED`) purely from compiled bytecode semantics (`IsTier2RareVmBailOpcode` + CFG post-dominance on `jit::AnalyzeBytecode` + `fc.expectException` for legitimate `AdaptiveAuto` fault demotions), extended `JitExecObserver` with `{opcode, reason}` detail packing, exported `--path-evidence` JSONL and manifest `eventSeq`/`expectedContracts` validated by `tools/verify_fuzz_manifest.py`, added six `f2_obs` negative controls, and executed idle paired 11-round `AB`/`BA` historical benchmarks (`stage7`, `stage8`, `stage9`, `stage11`, `stage16`) across all six Release configs (`0` material JIT regressions, `0` platform exclusions).
+8. Published `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` after independent verification. The final ledger records 28/28 valid non-equivalent mutants detected and one equivalent. All five workflows passed. See the [release handoff](HANDOFF.md#stage-188-publication-and-stage-19-handoff).
 
 ## Stage 19 and Stage 20 Roadmap (Planned)
 
-- **Stage 19:** Full category port of all 14 HL1 weapons (server `hl` + client `cl_dll` prediction) behind general macro `HL_SCRIPTED_WEAPONS` (replacing the `CRpg` cast in `dlls/client.cpp:1802-1803` with a virtual method), zero C++ weapon symbols, and A/B HLDS 1:1 parity.
+- **Stage 19A:** Optimize the JIT through measured experiments, including reversible architectural changes where justified. Apply the [practical-limit decision and verification protocol](STAGE19A-AGENT-PLAN.md) before starting the port.
+- **Stage 19B:** Port all 14 weapons, specific ammunition, projectiles, explosives, effects and prediction behind `HL_SCRIPTED_WEAPONS`. Require native parity, zero concrete C++ weapon implementations in ON and bidirectional save compatibility wherever feasible. Follow the [weapon matrix and save protocol](STAGE19B-AGENT-PLAN.md).
 - **Stage 20:** Full category port of all HL1 items and chargers behind general macro `HL_SCRIPTED_ITEMS`.

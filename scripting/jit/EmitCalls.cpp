@@ -11,6 +11,9 @@ namespace hl::scripting::jit {
 namespace direct_call_detail {
 
 bool ClassifyParamType(const asCDataType& dt, DirectArgKind& outKind, int& outStackWords) noexcept {
+    if (dt.GetTokenType() == ttQuestion) {
+        return false;
+    }
     if (dt.IsReference() || dt.IsObjectHandle()) {
         outKind = DirectArgKind::Ptr;
         outStackWords = kPtrWords;

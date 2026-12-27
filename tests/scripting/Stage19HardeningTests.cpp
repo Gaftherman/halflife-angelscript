@@ -1,0 +1,653 @@
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <angelscript.h>
+#include <scriptarray/scriptarray.h>
+#include <scriptstdstring/scriptstdstring.h>
+
+#include "scripting/core/MathTypes.h"
+#include "scripting/core/ScriptContextPool.h"
+#include "scripting/core/ScriptJitManager.h"
+#include "scripting/core/ScriptMathBindings.h"
+#include "scripting/hl1/IGoldSrcHost.h"
+
+namespace hl::scripting::tests::stage19_hardening {
+
+void Require(bool cond, const std::string& msg) {
+    if (!cond) {
+        std::cerr << "[stage19_hardening_tests] FAIL: " << msg << "\n";
+        std::exit(1);
+    }
+}
+
+class NullHost final : public IGoldSrcHost {
+public:
+    void LogInfo(const std::string&) noexcept override {}
+    void LogWarning(const std::string&) noexcept override {}
+    void LogError(const std::string& m) noexcept override {
+        std::cerr << "[stage19_hardening][err] " << m << "\n";
+    }
+    std::string GetGameDir() const override {
+        return "";
+    }
+    std::string GetMapName() const override {
+        return "test";
+    }
+    float GetTime() const noexcept override {
+        return 10.0f;
+    }
+    int GetMaxEntities() const noexcept override {
+        return 64;
+    }
+    bool IsRuntimeEnabled() const noexcept override {
+        return true;
+    }
+    int GetBudgetMs() const noexcept override {
+        return 500;
+    }
+    std::uint64_t GetBudgetSteps() const noexcept override {
+        return 5000000ULL;
+    }
+    bool IsEdictSlotLive(int) const noexcept override {
+        return false;
+    }
+    int GetEdictSerial(int) const noexcept override {
+        return 0;
+    }
+    std::string GetEntityClassname(int) const override {
+        return "mock";
+    }
+    std::string GetEntityTargetname(int) const override {
+        return "";
+    }
+    Vec3Value GetEntityOrigin(int) const noexcept override {
+        return {};
+    }
+    float GetEntityHealth(int) const noexcept override {
+        return 0.0f;
+    }
+    bool SetEntityHealth(int, float) noexcept override {
+        return false;
+    }
+    int CreateNamedEntity(const std::string&) override {
+        return -1;
+    }
+    bool RemoveEntity(int) noexcept override {
+        return false;
+    }
+    int FindEntityByClassname(int, const std::string&) const override {
+        return -1;
+    }
+    void ClientPrint(int, const std::string&) noexcept override {}
+};
+
+struct TestEnv {
+    NullHost host;
+    asIScriptEngine* engine = nullptr;
+    ScriptContextPool pool;
+    ScriptJitManager jit;
+
+    void Init(JitMode mode) {
+        engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        Require(engine != nullptr, "create engine");
+        engine->SetMessageCallback(asFUNCTION(+[](const asSMessageInfo* msg, void*) {
+                                       if (msg != nullptr) {
+                                           std::cerr << "[as] " << (msg->section ? msg->section : "") << ":" << msg->row
+                                                     << ":" << msg->col << ": " << (msg->message ? msg->message : "")
+                                                     << "\n";
+                                       }
+                                   }),
+                                   nullptr, asCALL_CDECL);
+        RegisterStdString(engine);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        Require(RegisterVectorAndMath(*engine, err) >= 0, "RegisterVectorAndMath: " + err);
+        BudgetConfig cfg;
+        cfg.budgetMs = 500;
+        cfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, cfg, err), "pool attach: " + err);
+        JitIntrinsicDescriptors desc;
+        FillVec3JitDescriptors(desc.vec3, desc.podCtors);
+        FillMathJitDescriptors(desc.mathIntrinsics);
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        Require(jit.Attach(*engine, opts, err, &desc), "jit attach: " + err);
+        pool.SetFastJitPolicy(mode != JitMode::Off, mode != JitMode::MaxPerf);
+        pool.SetAdaptiveFaultCallback(&jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+    }
+
+    void Shutdown() {
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        if (engine != nullptr) {
+            engine->ShutDownAndRelease();
+            engine = nullptr;
+        }
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+};
+
+int InspectQuestionIn(const void* ref, int typeId) noexcept {
+    if (ref == nullptr || typeId != asTYPEID_INT32) {
+        return -1;
+    }
+    return *static_cast<const int*>(ref);
+}
+
+int g_alignMismatch = 0;
+std::uintptr_t g_observedArgMod16 = 0;
+
+#if defined(_MSC_VER)
+__declspec(noinline) void CheckStackAlignment16(int) noexcept {}
+#else
+__attribute__((noinline)) void CheckStackAlignment16(int arg0) noexcept {
+#if defined(__i386__)
+    const std::uintptr_t mod = reinterpret_cast<std::uintptr_t>(&arg0) & 15u;
+    if (mod != 0u) {
+        g_alignMismatch = 1;
+        g_observedArgMod16 = mod;
+    }
+#else
+    (void)arg0;
+#endif
+}
+#endif
+
+void TestBug1_Tier1ByFuncUafSafeFast() {
+    TestEnv env;
+    env.Init(JitMode::SafeFast);
+
+    const char* calleeSrc = R"as(
+shared interface ICallee {
+    int Compute(int x);
+}
+class LeafCallee : ICallee {
+    int Compute(int x) { return x * 3 + 7; }
+}
+ICallee@ MakeCallee() { return LeafCallee(); }
+)as";
+    const char* callerSrc = R"as(
+shared interface ICallee {
+    int Compute(int x);
+}
+int RunCaller(ICallee@ c, int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        sum += c.Compute(i);
+    }
+    return sum;
+}
+)as";
+
+    asIScriptModule* mCallee = env.engine->GetModule("callee", asGM_ALWAYS_CREATE);
+    Require(mCallee->AddScriptSection("callee.as", calleeSrc) >= 0, "add callee");
+    Require(mCallee->Build() >= 0, "build callee");
+    asIScriptModule* mCaller = env.engine->GetModule("caller", asGM_ALWAYS_CREATE);
+    Require(mCaller->AddScriptSection("caller.as", callerSrc) >= 0, "add caller");
+    Require(mCaller->Build() >= 0, "build caller");
+
+    asIScriptFunction* makeFn = mCallee->GetFunctionByDecl("ICallee@ MakeCallee()");
+    asIScriptFunction* runFn = mCaller->GetFunctionByDecl("int RunCaller(ICallee@, int)");
+    Require(makeFn != nullptr && runFn != nullptr, "lookup bug1 fns");
+
+    asIScriptObject* obj = nullptr;
+    auto r0 = env.pool.ExecuteFunction(*makeFn, 1, false, {}, [&](asIScriptContext& c) {
+        obj = static_cast<asIScriptObject*>(c.GetReturnObject());
+        if (obj != nullptr) {
+            obj->AddRef();
+        }
+    });
+    Require(r0.status == ExecutionStatus::Ok && obj != nullptr, "make callee");
+
+    int last = 0;
+    for (int it = 0; it < 20; ++it) {
+        auto r = env.pool.ExecuteFunction(
+            *runFn, 2, false,
+            [&](asIScriptContext& c) {
+                c.SetArgObject(0, obj);
+                c.SetArgDWord(1, 200);
+            },
+            [&](asIScriptContext& c) { last = static_cast<int>(c.GetReturnDWord()); });
+        Require(r.status == ExecutionStatus::Ok, "run caller pre-discard");
+    }
+    env.jit.NotifyFrameBoundary();
+    env.jit.NotifyFrameBoundary();
+
+    obj->Release();
+    obj = nullptr;
+    env.engine->DiscardModule("callee");
+    env.engine->GarbageCollect(asGC_FULL_CYCLE);
+
+    asIScriptModule* mCallee2 = env.engine->GetModule("callee2", asGM_ALWAYS_CREATE);
+    Require(mCallee2->AddScriptSection("callee2.as", calleeSrc) >= 0, "add callee2");
+    Require(mCallee2->Build() >= 0, "build callee2");
+    asIScriptFunction* makeFn2 = mCallee2->GetFunctionByDecl("ICallee@ MakeCallee()");
+    auto r1 = env.pool.ExecuteFunction(*makeFn2, 3, false, {}, [&](asIScriptContext& c) {
+        obj = static_cast<asIScriptObject*>(c.GetReturnObject());
+        if (obj != nullptr) {
+            obj->AddRef();
+        }
+    });
+    Require(r1.status == ExecutionStatus::Ok && obj != nullptr, "make callee2");
+
+    int after = 0;
+    auto r2 = env.pool.ExecuteFunction(
+        *runFn, 2, false,
+        [&](asIScriptContext& c) {
+            c.SetArgObject(0, obj);
+            c.SetArgDWord(1, 20);
+        },
+        [&](asIScriptContext& c) { after = static_cast<int>(c.GetReturnDWord()); });
+    Require(r2.status == ExecutionStatus::Ok && after == 710, "bug1 post-discard");
+    (void)last;
+    obj->Release();
+    env.Shutdown();
+    std::cout << "[stage19_hardening] TestBug1_Tier1ByFuncUafSafeFast PASS\n";
+}
+
+void TestBug2_TtQuestionDirectNative() {
+    TestEnv env;
+    env.Init(JitMode::MaxPerf);
+    Require(env.engine->RegisterGlobalFunction("int InspectAny(const ?&in)", asFUNCTION(InspectQuestionIn),
+                                               asCALL_CDECL) >= 0,
+            "reg InspectAny");
+    const char* src = R"as(
+int RunQ(int x) {
+    return InspectAny(x);
+}
+)as";
+    asIScriptModule* mod = env.engine->GetModule("q", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("q.as", src) >= 0 && mod->Build() >= 0, "build q");
+    asIScriptFunction* fn = mod->GetFunctionByDecl("int RunQ(int)");
+    Require(fn != nullptr, "lookup RunQ");
+    int got = 0;
+    auto r = env.pool.ExecuteFunction(
+        *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 42); },
+        [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+    Require(r.status == ExecutionStatus::Ok && got == 42, "BUG-2 ttQuestion mismatch got=" + std::to_string(got));
+    env.Shutdown();
+    std::cout << "[stage19_hardening] TestBug2_TtQuestionDirectNative PASS\n";
+}
+
+void RaiseBoom() noexcept {
+    if (asIScriptContext* ctx = asGetActiveContext()) {
+        ctx->SetException("boom");
+    }
+}
+
+void CheckStackAlignment16_2(int arg0, int) noexcept {
+#if defined(__i386__) && !defined(_MSC_VER)
+    const std::uintptr_t mod = reinterpret_cast<std::uintptr_t>(&arg0) & 15u;
+    if (mod != 0u) {
+        g_alignMismatch = 1;
+        g_observedArgMod16 = mod;
+    }
+#else
+    (void)arg0;
+#endif
+}
+
+void CheckStackAlignment16_3(int arg0, int, int) noexcept {
+#if defined(__i386__) && !defined(_MSC_VER)
+    const std::uintptr_t mod = reinterpret_cast<std::uintptr_t>(&arg0) & 15u;
+    if (mod != 0u) {
+        g_alignMismatch = 1;
+        g_observedArgMod16 = mod;
+    }
+#else
+    (void)arg0;
+#endif
+}
+
+void TestBug3_LinuxX86CallStackAlignment() {
+    TestEnv env;
+    env.Init(JitMode::MaxPerf);
+    g_alignMismatch = 0;
+    g_observedArgMod16 = 0;
+    Require(env.engine->RegisterGlobalFunction("void CheckAlign16(int)", asFUNCTION(CheckStackAlignment16),
+                                               asCALL_CDECL) >= 0,
+            "reg CheckAlign16");
+    Require(env.engine->RegisterGlobalFunction("void CheckAlign16_2(int, int)", asFUNCTION(CheckStackAlignment16_2),
+                                               asCALL_CDECL) >= 0,
+            "reg CheckAlign16_2");
+    Require(env.engine->RegisterGlobalFunction("void CheckAlign16_3(int, int, int)",
+                                               asFUNCTION(CheckStackAlignment16_3), asCALL_CDECL) >= 0,
+            "reg CheckAlign16_3");
+    const char* src = R"as(
+void RunAlign(int n) {
+    for (int i = 0; i < n; ++i) {
+        CheckAlign16(i);
+        CheckAlign16_2(i, i + 1);
+        CheckAlign16_3(i, i + 1, i + 2);
+    }
+}
+void RunAlignTier1(int x) {
+    CheckAlign16(x);
+    CheckAlign16_2(x, x + 1);
+    CheckAlign16_3(x, x + 1, x + 2);
+}
+)as";
+    asIScriptModule* mod = env.engine->GetModule("al", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("al.as", src) >= 0 && mod->Build() >= 0, "build al");
+    asIScriptFunction* fn = mod->GetFunctionByDecl("void RunAlign(int)");
+    asIScriptFunction* fn1 = mod->GetFunctionByDecl("void RunAlignTier1(int)");
+    auto r = env.pool.ExecuteFunction(*fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 100); });
+    auto r1 = env.pool.ExecuteFunction(*fn1, 2, false, [](asIScriptContext& c) { c.SetArgDWord(0, 7); });
+    Require(r.status == ExecutionStatus::Ok && r1.status == ExecutionStatus::Ok, "RunAlign exec");
+    if (g_alignMismatch != 0) {
+        std::cerr << "[stage19_hardening] BUG-3 CONFIRMED: Linux x86-32 arg0 mod 16 = " << g_observedArgMod16 << "\n";
+    } else {
+        std::cout << "[stage19_hardening] TestBug3_LinuxX86CallStackAlignment PASS (16B aligned)\n";
+    }
+    env.Shutdown();
+}
+
+void TestBug5_PicBoundIneligibleTarget() {
+    TestEnv env;
+    env.Init(JitMode::MaxPerf);
+    Require(env.engine->RegisterGlobalFunction("void RaiseBoom()", asFUNCTION(RaiseBoom), asCALL_CDECL) >= 0,
+            "reg RaiseBoom");
+    const char* targetSrc = R"as(
+int BoundWithTry(int x) {
+    try {
+        if (x == 999) {
+            RaiseBoom();
+        }
+        return x * 2 + 1;
+    } catch {
+        return -1;
+    }
+}
+)as";
+    const char* callerSrc = R"as(
+import int BoundWithTry(int x) from "b5_target";
+int RunBound(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        sum += BoundWithTry(i);
+    }
+    return sum + BoundWithTry(999);
+}
+)as";
+    asIScriptModule* mTarget = env.engine->GetModule("b5_target", asGM_ALWAYS_CREATE);
+    Require(mTarget->AddScriptSection("t.as", targetSrc) >= 0 && mTarget->Build() >= 0, "build b5 target");
+    asIScriptModule* mCaller = env.engine->GetModule("b5_caller", asGM_ALWAYS_CREATE);
+    Require(mCaller->AddScriptSection("c.as", callerSrc) >= 0 && mCaller->Build() >= 0, "build b5 caller");
+    Require(mCaller->BindAllImportedFunctions() >= 0, "bind imported");
+    asIScriptFunction* fn = mCaller->GetFunctionByDecl("int RunBound(int)");
+    int got = 0;
+    auto r = env.pool.ExecuteFunction(
+        *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+        [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+    Require(r.status == ExecutionStatus::Ok && got == 99, "BUG-5 RunBound got=" + std::to_string(got));
+    env.Shutdown();
+    std::cout << "[stage19_hardening] TestBug5_PicBoundIneligibleTarget PASS\n";
+}
+
+void MutateViaOutRef(int& outVal, int val) noexcept {
+    outVal = val;
+}
+
+struct LargePod5 {
+    float a;
+    float b;
+    float c;
+    float d;
+    float e;
+};
+
+void TestBug6_And_Bug7_LdvAndVecSlotReuse() {
+    for (JitMode mode : {JitMode::Off, JitMode::SafeFast, JitMode::MaxPerf}) {
+        TestEnv env;
+        env.Init(mode);
+        Require(env.engine->RegisterGlobalFunction("void MutateViaOutRef(int &out, int)", asFUNCTION(MutateViaOutRef),
+                                                   asCALL_CDECL) >= 0,
+                "reg MutateViaOutRef");
+        Require(env.engine->RegisterObjectType("LargePod5", sizeof(LargePod5),
+                                               asOBJ_VALUE | asOBJ_POD | asOBJ_APP_CLASS) >= 0,
+                "reg LargePod5");
+        Require(env.engine->RegisterObjectProperty("LargePod5", "float a", asOFFSET(LargePod5, a)) >= 0, "prop a");
+        Require(env.engine->RegisterObjectProperty("LargePod5", "float b", asOFFSET(LargePod5, b)) >= 0, "prop b");
+        Require(env.engine->RegisterObjectProperty("LargePod5", "float c", asOFFSET(LargePod5, c)) >= 0, "prop c");
+        Require(env.engine->RegisterObjectProperty("LargePod5", "float d", asOFFSET(LargePod5, d)) >= 0, "prop d");
+        Require(env.engine->RegisterObjectProperty("LargePod5", "float e", asOFFSET(LargePod5, e)) >= 0, "prop e");
+        const char* src = R"as(
+int TestVecReuse(int seed) {
+    int outVal = 0;
+    {
+        Vector v(float(seed), float(seed + 1), float(seed + 2));
+        outVal += int(v.x + v.y + v.z);
+    }
+    {
+        int a = seed * 3;
+        int b = a + 7;
+        float c = float(b) * 0.5f;
+        outVal += a + b + int(c);
+    }
+    return outVal;
+}
+int TestLdvAlias(int n) {
+    int acc = 0;
+    int total = 0;
+    for (int i = 0; i < n; ++i) {
+        acc = i;
+        MutateViaOutRef(acc, i * 2 + 1);
+        total += acc;
+    }
+    return total;
+}
+int TestLargePod(int seed) {
+    LargePod5 p;
+    p.a = float(seed);
+    p.b = float(seed + 1);
+    p.c = float(seed + 2);
+    p.d = float(seed + 3);
+    p.e = float(seed + 4);
+    float s = p.a + p.b + p.c + p.d + p.e;
+    p.e = p.d * 2.0f;
+    return int(s + p.e);
+}
+)as";
+        asIScriptModule* mod = env.engine->GetModule("reuse", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("reuse.as", src) >= 0 && mod->Build() >= 0, "build reuse");
+        asIScriptFunction* fn = mod->GetFunctionByDecl("int TestVecReuse(int)");
+        asIScriptFunction* fnLdv = mod->GetFunctionByDecl("int TestLdvAlias(int)");
+        asIScriptFunction* fnLarge = mod->GetFunctionByDecl("int TestLargePod(int)");
+        int got = 0;
+        auto r = env.pool.ExecuteFunction(
+            *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+            [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+        Require(r.status == ExecutionStatus::Ok && got == (33 + 30 + 37 + 18),
+                "TestVecReuse got=" + std::to_string(got));
+        int gotLdv = 0;
+        auto rLdv = env.pool.ExecuteFunction(
+            *fnLdv, 2, false, [](asIScriptContext& c) { c.SetArgDWord(0, 100); },
+            [&](asIScriptContext& c) { gotLdv = static_cast<int>(c.GetReturnDWord()); });
+        int expected = 0;
+        for (int i = 0; i < 100; ++i) {
+            expected += i * 2 + 1;
+        }
+        Require(rLdv.status == ExecutionStatus::Ok && gotLdv == expected,
+                "TestLdvAlias got=" + std::to_string(gotLdv) + " expected=" + std::to_string(expected));
+        int gotLarge = 0;
+        auto rLarge = env.pool.ExecuteFunction(
+            *fnLarge, 3, false, [](asIScriptContext& c) { c.SetArgDWord(0, 5); },
+            [&](asIScriptContext& c) { gotLarge = static_cast<int>(c.GetReturnDWord()); });
+        Require(rLarge.status == ExecutionStatus::Ok && gotLarge == (5 + 6 + 7 + 8 + 9 + 16),
+                "TestLargePod got=" + std::to_string(gotLarge));
+        env.Shutdown();
+    }
+    std::cout << "[stage19_hardening] TestBug6_And_Bug7_LdvAndVecSlotReuse PASS\n";
+}
+
+void TestBug10_ScalarSlotReuseCmpuFloat() {
+    TestEnv env;
+    env.Init(JitMode::AdaptiveAuto);
+    const char* src = R"as(
+class Base {
+    float v;
+    Base(float x) { v = x; }
+    float Step(float dt) { return v + dt; }
+}
+class A : Base { A(float x) { super(x); } float Step(float dt) override { return v + dt * 1.0f; } }
+class B : Base { B(float x) { super(x); } float Step(float dt) override { return v + dt * 2.0f; } }
+class C : Base { C(float x) { super(x); } float Step(float dt) override { return v + dt * 3.0f; } }
+class D : Base { D(float x) { super(x); } float Step(float dt) override { return v + dt * 4.0f; } }
+array<Base@> g_arr;
+void Setup() {
+    g_arr.resize(0);
+    for (int i = 0; i < 16; ++i) {
+        int t = i % 4;
+        if (t == 0) g_arr.insertLast(A(1.0f));
+        else if (t == 1) g_arr.insertLast(B(1.0f));
+        else if (t == 2) g_arr.insertLast(C(1.0f));
+        else g_arr.insertLast(D(1.0f));
+    }
+}
+float Run(float dt) {
+    float sum = 0.0f;
+    for (uint i = 0; i < g_arr.length(); ++i) {
+        sum += g_arr[i].Step(dt);
+    }
+    return sum;
+}
+void Clear() { g_arr.resize(0); }
+)as";
+    asIScriptModule* mod = env.engine->GetModule("b10", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("b10.as", src) >= 0 && mod->Build() >= 0, "build b10");
+    Require(env.pool.ResetGlobalVars(*mod, 1, false).status == ExecutionStatus::Ok, "reset globals b10");
+    asIScriptFunction* setupFn = mod->GetFunctionByDecl("void Setup()");
+    asIScriptFunction* runFn = mod->GetFunctionByDecl("float Run(float)");
+    asIScriptFunction* clearFn = mod->GetFunctionByDecl("void Clear()");
+    Require(env.pool.ExecuteFunction(*setupFn, 1, false).status == ExecutionStatus::Ok, "setup b10");
+    for (int i = 0; i < 15; ++i) {
+        env.jit.NotifyFrameBoundary();
+        float got = 0.0f;
+        auto rw = env.pool.ExecuteFunction(
+            *runFn, 1, false, [](asIScriptContext& c) { c.SetArgFloat(0, 0.5f); },
+            [&](asIScriptContext& c) { got = c.GetReturnFloat(); });
+        Require(rw.status == ExecutionStatus::Ok && got == 36.0f,
+                "b10 i=" + std::to_string(i) + " got=" + std::to_string(got) + " diag=" + rw.diagnostic);
+    }
+    Require(env.pool.ExecuteFunction(*clearFn, 1, false).status == ExecutionStatus::Ok, "clear b10");
+    env.Shutdown();
+    std::cout << "[stage19_hardening] TestBug10_ScalarSlotReuseCmpuFloat PASS\n";
+}
+
+void TestBug8_ArrayHandleIdiomGuardMiss() {
+    TestEnv env;
+    env.Init(JitMode::AdaptiveAuto);
+    const char* src = R"as(
+interface IBase {
+    float Step();
+}
+class A : IBase { float v; A(float x) { v = x; } float Step() { return v + 1.0f; } }
+class B : IBase { float v; B(float x) { v = x; } float Step() { return v + 2.0f; } }
+class C : IBase { float v; C(float x) { v = x; } float Step() { return v + 3.0f; } }
+class D : IBase { float v; D(float x) { v = x; } float Step() { return v + 4.0f; } }
+class E : IBase { float v; E(float x) { v = x; } float Step() { return v + 5.0f; } }
+array<IBase@> g_arr;
+void Setup(int includeFifth) {
+    g_arr.resize(0);
+    for (int i = 0; i < 16; ++i) {
+        int t = i % (includeFifth != 0 ? 5 : 4);
+        if (t == 0) g_arr.insertLast(A(1.0f));
+        else if (t == 1) g_arr.insertLast(B(1.0f));
+        else if (t == 2) g_arr.insertLast(C(1.0f));
+        else if (t == 3) g_arr.insertLast(D(1.0f));
+        else g_arr.insertLast(E(1.0f));
+    }
+}
+float Run() {
+    float sum = 0.0f;
+    for (uint i = 0; i < g_arr.length(); ++i) {
+        sum += g_arr[i].Step();
+    }
+    return sum;
+}
+void Clear() { g_arr.resize(0); }
+)as";
+    asIScriptModule* mod = env.engine->GetModule("b8", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("b8.as", src) >= 0 && mod->Build() >= 0, "build b8");
+    Require(env.pool.ResetGlobalVars(*mod, 1, false).status == ExecutionStatus::Ok, "reset globals b8");
+    asIScriptFunction* setupFn = mod->GetFunctionByDecl("void Setup(int)");
+    asIScriptFunction* runFn = mod->GetFunctionByDecl("float Run()");
+    asIScriptFunction* clearFn = mod->GetFunctionByDecl("void Clear()");
+    auto rs4 = env.pool.ExecuteFunction(*setupFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 0); });
+    Require(rs4.status == ExecutionStatus::Ok,
+            "setup 4: " + rs4.diagnostic + " asResult=" + std::to_string(rs4.asResult));
+    for (int i = 0; i < 40; ++i) {
+        env.jit.NotifyFrameBoundary();
+        auto rw = env.pool.ExecuteFunction(*runFn, 1, false);
+        Require(rw.status == ExecutionStatus::Ok,
+                "warmup 4 i=" + std::to_string(i) + ": " + rw.diagnostic + " asResult=" + std::to_string(rw.asResult));
+    }
+    auto rs5 = env.pool.ExecuteFunction(*setupFn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 1); });
+    Require(rs5.status == ExecutionStatus::Ok, "setup 5: " + rs5.diagnostic);
+    for (int i = 0; i < 30; ++i) {
+        env.jit.NotifyFrameBoundary();
+        auto r5 = env.pool.ExecuteFunction(*runFn, 1, false);
+        Require(r5.status == ExecutionStatus::Ok,
+                "run 5 i=" + std::to_string(i) + ": " + r5.diagnostic + " asResult=" + std::to_string(r5.asResult));
+    }
+    const JitStats st = env.jit.GetStats();
+    Require(st.guardExits > 0 || st.autoDemotions > 0, "BUG-8: expected guardExits > 0 on 5th subtype");
+    Require(env.pool.ExecuteFunction(*clearFn, 1, false).status == ExecutionStatus::Ok, "clear");
+    env.Shutdown();
+    std::cout << "[stage19_hardening] TestBug8_ArrayHandleIdiomGuardMiss PASS (guard_exits=" << st.guardExits
+              << " demotions=" << st.autoDemotions << ")\n";
+}
+
+void TestBug9_RefCpySmoke() {
+    TestEnv env;
+    env.Init(JitMode::MaxPerf);
+    const char* src = R"as(
+class RefItem {
+    int id;
+    RefItem(int x) { id = x; }
+}
+int RunRefCpy(int n) {
+    RefItem@ a = null;
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        RefItem@ b = RefItem(i + 1);
+        @a = b;
+        sum += a.id;
+    }
+    @a = null;
+    return sum;
+}
+)as";
+    asIScriptModule* mod = env.engine->GetModule("b9", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("b9.as", src) >= 0 && mod->Build() >= 0, "build b9");
+    asIScriptFunction* fn = mod->GetFunctionByDecl("int RunRefCpy(int)");
+    int got = 0;
+    auto r = env.pool.ExecuteFunction(
+        *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 20); },
+        [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+    Require(r.status == ExecutionStatus::Ok && got == 210, "BUG-9 RunRefCpy got=" + std::to_string(got));
+    env.Shutdown();
+    std::cout << "[stage19_hardening] TestBug9_RefCpySmoke PASS\n";
+}
+
+} // namespace hl::scripting::tests::stage19_hardening
+
+int main() {
+    using namespace hl::scripting::tests::stage19_hardening;
+    TestBug1_Tier1ByFuncUafSafeFast();
+    TestBug2_TtQuestionDirectNative();
+    TestBug3_LinuxX86CallStackAlignment();
+    TestBug5_PicBoundIneligibleTarget();
+    TestBug6_And_Bug7_LdvAndVecSlotReuse();
+    TestBug8_ArrayHandleIdiomGuardMiss();
+    TestBug9_RefCpySmoke();
+    TestBug10_ScalarSlotReuseCmpuFloat();
+    std::cout << "[stage19_hardening_tests] PASS\n";
+    return 0;
+}

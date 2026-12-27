@@ -825,6 +825,10 @@ void CmdClAsProfile() {
             g_clientHost.ConsolePrint("[cl_as] profile samples reset\n");
             return;
         }
+        if (arg != nullptr && std::strcmp(arg, "ns") == 0) {
+            g_clientHost.ConsolePrint(g_clientRuntime.GetContextPool().FormatProfileReportNs("[cl_as]") + "\n");
+            return;
+        }
     }
     g_clientHost.ConsolePrint(g_clientRuntime.FormatProfileReport() + "\n");
 }

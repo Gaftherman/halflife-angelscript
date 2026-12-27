@@ -3,6 +3,8 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cstdlib>
+#include <fstream>
 #include <unordered_set>
 
 #include <asmjit/x86.h>
@@ -14,6 +16,26 @@
 #include "scripting/jit/Emitter.h"
 
 namespace hl::scripting::jit {
+
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+namespace diag_dump_detail {
+void DumpCodeHolder(const char* tier, asIScriptFunction* func, const asmjit::CodeHolder& code,
+                    const asmjit::StringLogger& logger) {
+    const char* path = std::getenv("HL_JIT_DIAG_DUMP_PATH");
+    if (path == nullptr || path[0] == '\0' || func == nullptr) {
+        return;
+    }
+    std::ofstream ofs(path, std::ios::app);
+    if (!ofs.is_open()) {
+        return;
+    }
+    const char* decl = func->GetDeclaration(true, true, true);
+    ofs << "=== JIT_DUMP tier=" << tier << " code_bytes=" << code.code_size()
+        << " func=" << (decl != nullptr ? decl : "<unknown>") << " ===\n";
+    ofs << logger.data() << "\n";
+}
+} // namespace diag_dump_detail
+#endif
 
 extern "C" asDWORD JitTriggerTier2Osr(asSVMRegisters* regs, asPWORD slotPtr, asPWORD targetJitArg) {
     auto* slot = reinterpret_cast<Tier1OsrSlot*>(slotPtr);
@@ -545,6 +567,11 @@ FastThinVoidFn AsmJitCompiler::CompileThinVoidLocked(asIScriptFunction* scriptFu
     if (code.init(m_runtime.environment(), m_runtime.cpu_features()) != asmjit::Error::kOk) {
         return nullptr;
     }
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+    asmjit::StringLogger diagLogger;
+    diagLogger.add_flags(asmjit::FormatFlags::kMachineCode | asmjit::FormatFlags::kExplainImms);
+    code.set_logger(&diagLogger);
+#endif
     asmjit::x86::Compiler cc(&code);
     if (!EmitThinVoidFunction(cc, scriptFunc, bc, bcLen, effectiveCfg, m_stats)) {
         return nullptr;
@@ -552,6 +579,9 @@ FastThinVoidFn AsmJitCompiler::CompileThinVoidLocked(asIScriptFunction* scriptFu
     if (cc.finalize() != asmjit::Error::kOk) {
         return nullptr;
     }
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+    diag_dump_detail::DumpCodeHolder("thin", scriptFunc, code, diagLogger);
+#endif
     FastThinVoidFn thinFn = nullptr;
     const asmjit::Error err = m_runtime.add(&thinFn, &code);
     if (err != asmjit::Error::kOk || thinFn == nullptr) {
@@ -657,6 +687,11 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
     hooks.notifyAdaptiveGuardMiss = effectiveCfg.adaptiveAuto ? &AsmJitCompiler::NotifyAdaptiveGuardMissThunk : nullptr;
 
     asmjit::x86::Compiler cc(&code);
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+    asmjit::StringLogger diagLogger;
+    diagLogger.add_flags(asmjit::FormatFlags::kMachineCode | asmjit::FormatFlags::kExplainImms);
+    code.set_logger(&diagLogger);
+#endif
     if (!EmitTier2Function(cc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats, &hooks)) {
         rollbackPartial();
         return nullptr;
@@ -665,6 +700,9 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
         rollbackPartial();
         return nullptr;
     }
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+    diag_dump_detail::DumpCodeHolder("tier2", scriptFunc, code, diagLogger);
+#endif
 
     asJITFunction nativeFn = nullptr;
     const asmjit::Error err = m_runtime.add(&nativeFn, &code);
@@ -706,6 +744,12 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
         std::atomic_ref<std::int32_t> failedRef(slot->failed);
         if (slot->tier2Fn != nullptr) {
             tier2 = slot->tier2Fn;
+            if (targetJitArg == 0) {
+                std::atomic_ref<std::int32_t> hotRef(slot->hotCounter);
+                hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
+                failedRef.store(1, std::memory_order_release);
+                return 0u;
+            }
         } else if (failedRef.load(std::memory_order_acquire) != 0) {
             return 0u;
         } else {
@@ -751,6 +795,10 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 }
                 if (oldFn != nullptr && oldFn != &LazyCompileTrampoline && oldFn != tier2 && oldFn != retainedTier1) {
                     RetireEntryLocked(slot->func, oldFn);
+                    auto t1Erase = m_tier1ByFunc.find(slot->func);
+                    if (t1Erase != m_tier1ByFunc.end() && t1Erase->second == oldFn) {
+                        m_tier1ByFunc.erase(t1Erase);
+                    }
                 }
                 ClearPicRefsLocked(slot->func, oldFn);
                 std::size_t thinCodeSize = 0;
@@ -787,6 +835,11 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                     impl->scriptData->jitThinFunction = reinterpret_cast<void*>(thinFn);
                     impl->scriptData->jitMetaFlags = (thinFn != nullptr) ? 1u : 0u;
 #endif
+                }
+                if (targetJitArg == 0) {
+                    std::atomic_ref<std::int32_t> hotRef(slot->hotCounter);
+                    hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
+                    failedRef.store(1, std::memory_order_release);
                 }
                 m_codeEpoch.fetch_add(1, std::memory_order_release);
             } else {

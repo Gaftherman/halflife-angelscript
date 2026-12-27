@@ -318,9 +318,10 @@ void ScriptRuntime::OnStartFrame() {
     const auto start = std::chrono::steady_clock::now();
     DispatchSimpleHooks(HookType::StartFrame);
     m_modules.FlushPendingUnloads();
-    const auto elapsedUs = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
-    m_pool.RecordFrameDispatch(elapsedUs);
+    const auto elapsedNs = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+    m_pool.RecordFrameDispatchNs(elapsedNs);
+    m_pool.RecordFrameDispatch(elapsedNs / 1000u);
 }
 
 bool ScriptRuntime::OnClientConnect(int clientIndex, const char* name, const char* address) {

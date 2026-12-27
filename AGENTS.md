@@ -1,6 +1,8 @@
 # Repository Instructions
 
-For Stage 18, read the [agent plan](docs/STAGE18-AGENT-PLAN.md) for the published baseline, parallel JIT profiles, SDK rollback and verification gates. Keep optimization decisions independent of benchmark names, fixture identities and expected answers. Preserve the frozen AOT archive.
+For Stage 19, the lead agent decides how to organize the work. One agent can complete all steps. No specific model, delegation or separate chat is required. Earlier staffing instructions are historical. Keep the review and clean-checkout verification steps, and describe who performed them accurately. See [the Stage 19 handoff](docs/HANDOFF.md#stage-19-session-handoff).
+
+For Stage 19, start with [19A, JIT optimization](docs/STAGE19A-AGENT-PLAN.md). Establish the practical limit against published Stage 18.8 before starting [19B, weapons and dependencies](docs/STAGE19B-AGENT-PLAN.md). Both stages use the shared verification and delivery protocol in 19A. Keep optimizations independent of benchmark names, fixture identities and expected answers. Preserve the frozen AOT archive. Planning does not authorize implementation or publication.
 
 The active stage and its exit criteria are defined in [docs/PLAN.md](docs/PLAN.md). Consult [docs/BUILD.md](docs/BUILD.md), [docs/TESTING.md](docs/TESTING.md), [docs/HANDOFF.md](docs/HANDOFF.md), and [docs/JIT_BACKEND_EVAL.md](docs/JIT_BACKEND_EVAL.md) before modifying build profiles, tests, or branches.
 

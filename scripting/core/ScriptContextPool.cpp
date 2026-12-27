@@ -235,6 +235,22 @@ void ScriptContextPool::RecordInvocationSample(std::uint64_t elapsedUs) noexcept
     }
 }
 
+void ScriptContextPool::RecordFrameDispatchNs(std::uint64_t elapsedNs) noexcept {
+    m_frameSamplesNs[m_frameSampleNsWrite] = elapsedNs;
+    m_frameSampleNsWrite = (m_frameSampleNsWrite + 1) % kProfileCapacity;
+    if (m_frameSampleNsCount < kProfileCapacity) {
+        ++m_frameSampleNsCount;
+    }
+}
+
+void ScriptContextPool::RecordInvocationSampleNs(std::uint64_t elapsedNs) noexcept {
+    m_invSamplesNs[m_invSampleNsWrite] = elapsedNs;
+    m_invSampleNsWrite = (m_invSampleNsWrite + 1) % kProfileCapacity;
+    if (m_invSampleNsCount < kProfileCapacity) {
+        ++m_invSampleNsCount;
+    }
+}
+
 namespace context_pool_detail {
 
 ProfilePercentiles SummarizeRing(const std::array<std::uint32_t, 4096>& ring, std::size_t count) noexcept {
@@ -262,6 +278,31 @@ ProfilePercentiles SummarizeRing(const std::array<std::uint32_t, 4096>& ring, st
     return out;
 }
 
+ProfilePercentilesNs SummarizeRingNs(const std::array<std::uint64_t, 4096>& ring, std::size_t count) noexcept {
+    ProfilePercentilesNs out;
+    out.samples = count;
+    if (count == 0) {
+        return out;
+    }
+    std::array<std::uint64_t, 4096> sorted{};
+    std::uint64_t sum = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        sorted[i] = ring[i];
+        sum += ring[i];
+    }
+    std::sort(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(count));
+    auto pick = [&](std::size_t pct) -> std::uint64_t {
+        const std::size_t idx = ((count - 1) * pct) / 100;
+        return sorted[idx];
+    };
+    out.avgNs = sum / count;
+    out.p50Ns = pick(50);
+    out.p95Ns = pick(95);
+    out.p99Ns = pick(99);
+    out.maxNs = sorted[count - 1];
+    return out;
+}
+
 } // namespace context_pool_detail
 
 ProfilePercentiles ScriptContextPool::ComputeFramePercentiles() const noexcept {
@@ -272,11 +313,23 @@ ProfilePercentiles ScriptContextPool::ComputeInvocationPercentiles() const noexc
     return SummarizeRing(m_invSamples, m_invSampleCount);
 }
 
+ProfilePercentilesNs ScriptContextPool::ComputeFramePercentilesNs() const noexcept {
+    return SummarizeRingNs(m_frameSamplesNs, m_frameSampleNsCount);
+}
+
+ProfilePercentilesNs ScriptContextPool::ComputeInvocationPercentilesNs() const noexcept {
+    return SummarizeRingNs(m_invSamplesNs, m_invSampleNsCount);
+}
+
 void ScriptContextPool::ResetProfileSamples() noexcept {
     m_frameSampleWrite = 0;
     m_frameSampleCount = 0;
     m_invSampleWrite = 0;
     m_invSampleCount = 0;
+    m_frameSampleNsWrite = 0;
+    m_frameSampleNsCount = 0;
+    m_invSampleNsWrite = 0;
+    m_invSampleNsCount = 0;
     m_stats.maxInvocationUs = 0;
     m_stats.lastFrameDispatchUs = 0;
     m_stats.maxFrameDispatchUs = 0;
@@ -299,6 +352,18 @@ std::string ScriptContextPool::FormatProfileReport(const char* prefix) const {
         << " gc_runs=" << m_stats.gcRuns << " gc_total_us=" << m_stats.totalGcUs << " gc_max_us=" << m_stats.maxGcUs
         << " ctx_peak=" << m_stats.peakActiveContexts << " exceptions=" << m_stats.exceptionCount
         << " timeouts=" << m_stats.timeoutCount;
+    return oss.str();
+}
+
+std::string ScriptContextPool::FormatProfileReportNs(const char* prefix) const {
+    const ProfilePercentilesNs f = ComputeFramePercentilesNs();
+    const ProfilePercentilesNs inv = ComputeInvocationPercentilesNs();
+    std::ostringstream oss;
+    oss << prefix << " profile_ns"
+        << " frame_n=" << f.samples << " frame_avg_ns=" << f.avgNs << " frame_p50_ns=" << f.p50Ns
+        << " frame_p95_ns=" << f.p95Ns << " frame_p99_ns=" << f.p99Ns << " frame_max_ns=" << f.maxNs
+        << " inv_n=" << inv.samples << " inv_avg_ns=" << inv.avgNs << " inv_p50_ns=" << inv.p50Ns
+        << " inv_p95_ns=" << inv.p95Ns << " inv_p99_ns=" << inv.p99Ns << " inv_max_ns=" << inv.maxNs;
     return oss.str();
 }
 
@@ -418,9 +483,10 @@ ExecutionResult ScriptContextPool::ExecuteFunction(asIScriptFunction& function, 
     }
     ReturnRawContext(ctx, forceDestroy);
 
-    const auto invUs = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - invStart).count());
-    RecordInvocationSample(invUs);
+    const auto invNs = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - invStart).count());
+    RecordInvocationSampleNs(invNs);
+    RecordInvocationSample(invNs / 1000u);
 
     return result;
 }

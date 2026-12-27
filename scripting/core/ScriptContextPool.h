@@ -61,6 +61,15 @@ struct ProfilePercentiles {
     std::uint64_t maxUs = 0;
 };
 
+struct ProfilePercentilesNs {
+    std::size_t samples = 0;
+    std::uint64_t avgNs = 0;
+    std::uint64_t p50Ns = 0;
+    std::uint64_t p95Ns = 0;
+    std::uint64_t p99Ns = 0;
+    std::uint64_t maxNs = 0;
+};
+
 struct ActiveBudgetState {
     std::chrono::steady_clock::time_point deadline;
     std::uint64_t stepsRemaining = 0;
@@ -111,10 +120,15 @@ public:
     const PoolStats& GetStats() const noexcept;
     void RecordFrameDispatch(std::uint64_t elapsedUs) noexcept;
     void RecordInvocationSample(std::uint64_t elapsedUs) noexcept;
+    void RecordFrameDispatchNs(std::uint64_t elapsedNs) noexcept;
+    void RecordInvocationSampleNs(std::uint64_t elapsedNs) noexcept;
     ProfilePercentiles ComputeFramePercentiles() const noexcept;
     ProfilePercentiles ComputeInvocationPercentiles() const noexcept;
+    ProfilePercentilesNs ComputeFramePercentilesNs() const noexcept;
+    ProfilePercentilesNs ComputeInvocationPercentilesNs() const noexcept;
     void ResetProfileSamples() noexcept;
     std::string FormatProfileReport(const char* prefix = "[hl_as]") const;
+    std::string FormatProfileReportNs(const char* prefix = "[hl_as]") const;
 
     std::uint64_t GetCurrentModuleId() const noexcept;
     bool IsCurrentModuleLoading() const noexcept;
@@ -223,6 +237,12 @@ private:
     std::array<std::uint32_t, kProfileCapacity> m_invSamples{};
     std::size_t m_invSampleWrite = 0;
     std::size_t m_invSampleCount = 0;
+    std::array<std::uint64_t, kProfileCapacity> m_frameSamplesNs{};
+    std::size_t m_frameSampleNsWrite = 0;
+    std::size_t m_frameSampleNsCount = 0;
+    std::array<std::uint64_t, kProfileCapacity> m_invSamplesNs{};
+    std::size_t m_invSampleNsWrite = 0;
+    std::size_t m_invSampleNsCount = 0;
 };
 
 } // namespace hl::scripting

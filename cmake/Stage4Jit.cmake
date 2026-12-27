@@ -1,5 +1,6 @@
 option(HL_ENABLE_JIT "Enable unified in-process AsmJit native JIT (Win32 x86, Linux x86, Linux x64)" OFF)
 option(HL_BUILD_STAGE4_TESTS "Build Stage 4/14 JIT, client runtime, official JIT suite, and template CTests" OFF)
+option(HL_JIT_DIAG_DUMP "Enable diagnostic-only JIT disassembly dump (never enable in timed/shipping builds)" OFF)
 
 set(HL_ASMJIT_SRC_DIR "${CMAKE_SOURCE_DIR}/external/asmjit")
 if(NOT EXISTS "${HL_ASMJIT_SRC_DIR}/CMakeLists.txt")
@@ -79,6 +80,9 @@ set(HL_AS_JIT_SOURCES
 )
 
 add_library(hl_as_jit STATIC ${HL_AS_JIT_SOURCES})
+if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
 target_compile_features(hl_as_jit PUBLIC cxx_std_20)
 target_include_directories(hl_as_jit
   PUBLIC "${CMAKE_SOURCE_DIR}"
@@ -104,6 +108,9 @@ elseif(UNIX AND NOT APPLE)
   if(CMAKE_SIZEOF_VOID_P EQUAL 4)
     target_compile_options(hl_as_jit PRIVATE -msse2 -mfpmath=sse)
   endif()
+endif()
+if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
 endif()
 if(HL_SCRIPT_SANITIZERS)
   target_compile_options(hl_as_jit PRIVATE
@@ -131,7 +138,10 @@ if(HL_BUILD_STAGE4_TESTS)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage4_jit_tests PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -159,7 +169,10 @@ if(HL_BUILD_STAGE4_TESTS)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage14_jit_tests PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -187,7 +200,10 @@ if(HL_BUILD_STAGE4_TESTS)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage15_jit_opt_tests PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -215,7 +231,10 @@ if(HL_BUILD_STAGE4_TESTS)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage16_entity_jit_tests PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -246,7 +265,10 @@ if(HL_BUILD_STAGE4_TESTS)
   elseif(UNIX AND NOT APPLE)
     target_link_options(stage17_stress_bench PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage17_stress_bench.map")
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage17_stress_bench PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -291,7 +313,10 @@ if(HL_BUILD_STAGE4_TESTS)
       target_compile_options(hl_as_jit_obs PRIVATE -msse2 -mfpmath=sse)
     endif()
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(hl_as_jit_obs PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -319,7 +344,10 @@ if(HL_BUILD_STAGE4_TESTS)
   elseif(UNIX AND NOT APPLE)
     set_target_properties(hl_script_core_obs PROPERTIES POSITION_INDEPENDENT_CODE ON)
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(hl_script_core_obs PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -346,7 +374,10 @@ if(HL_BUILD_STAGE4_TESTS)
   elseif(UNIX AND NOT APPLE)
     target_link_options(stage18_diff_fuzzer PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage18_diff_fuzzer.map")
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage18_diff_fuzzer PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -380,7 +411,10 @@ if(HL_BUILD_STAGE4_TESTS)
   elseif(UNIX AND NOT APPLE)
     target_link_options(stage18_diff_fuzzer_prod PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage18_diff_fuzzer_prod.map")
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage18_diff_fuzzer_prod PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -420,7 +454,10 @@ if(HL_BUILD_STAGE4_TESTS)
   elseif(UNIX AND NOT APPLE)
     target_link_options(stage18_jit_ceiling_tests PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage18_jit_ceiling_tests.map")
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage18_jit_ceiling_tests PRIVATE
       -fsanitize=address,undefined
       -fno-sanitize-recover=all
@@ -433,6 +470,65 @@ if(HL_BUILD_STAGE4_TESTS)
     )
   endif()
   add_test(NAME stage18_jit_ceiling_tests COMMAND stage18_jit_ceiling_tests)
+
+  add_executable(stage19_gameplay_bench "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19GameplayBench.cpp")
+  target_compile_features(stage19_gameplay_bench PRIVATE cxx_std_20)
+  target_link_libraries(stage19_gameplay_bench PRIVATE hl_script_runtime hl_as_jit)
+  target_compile_definitions(stage19_gameplay_bench PRIVATE HL_ENABLE_JIT=1)
+  set_target_properties(stage19_gameplay_bench PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage19_gameplay_bench PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_link_options(stage19_gameplay_bench PRIVATE "/MAP:${CMAKE_BINARY_DIR}/tests/scripting/stage19_gameplay_bench.map")
+  elseif(UNIX AND NOT APPLE)
+    target_link_options(stage19_gameplay_bench PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage19_gameplay_bench.map")
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage19_gameplay_bench PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage19_gameplay_bench PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage19_gameplay_bench COMMAND stage19_gameplay_bench)
+
+  add_executable(stage19_hardening_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19HardeningTests.cpp")
+  target_compile_features(stage19_hardening_tests PRIVATE cxx_std_20)
+  target_link_libraries(stage19_hardening_tests PRIVATE hl_script_runtime hl_as_jit)
+  target_compile_definitions(stage19_hardening_tests PRIVATE HL_ENABLE_JIT=1)
+  set_target_properties(stage19_hardening_tests PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage19_hardening_tests PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage19_hardening_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage19_hardening_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage19_hardening_tests COMMAND stage19_hardening_tests)
 
   file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tfj_manifest_text)
   string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tfj_match "${_hl_tfj_manifest_text}")
@@ -498,7 +594,10 @@ if(HL_BUILD_STAGE4_TESTS)
   if(WIN32)
     target_link_libraries(test_feature_jit PRIVATE ws2_32)
   endif()
-  if(HL_SCRIPT_SANITIZERS)
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
     foreach(_hl_tfj_tgt IN ITEMS hl_tfj_shim test_feature_jit)
       target_compile_options(${_hl_tfj_tgt} PRIVATE
         -fsanitize=address,undefined
@@ -523,8 +622,11 @@ if(HL_BUILD_STAGE4_TESTS)
       -P "${CMAKE_SOURCE_DIR}/cmake/RunTestFeature.cmake"
   )
 
-  if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer stage18_diff_fuzzer_prod_parity stage18_jit_ceiling_tests test_feature_jit PROPERTIES
+  if(HL_JIT_DIAG_DUMP)
+  target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
+endif()
+if(HL_SCRIPT_SANITIZERS)
+    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer stage18_diff_fuzzer_prod_parity stage18_jit_ceiling_tests stage19_gameplay_bench stage19_hardening_tests test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

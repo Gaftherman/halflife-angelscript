@@ -1447,6 +1447,7 @@ struct Tier2Context {
         // Phase 1: Identify candidate SRA Vector locals (3 contiguous dwords [off, off-1, off-2]).
         std::unordered_set<short> candidateVecs;
         std::unordered_set<short> taintedWords;
+        std::unordered_set<short> vecBlockedWords;
         std::unordered_set<short> scalarFloatWords;
         std::unordered_set<short> scalarIntWords;
 
@@ -1508,7 +1509,12 @@ struct Tier2Context {
                     taintedWords.insert(off);
                     taintedWords.insert(static_cast<short>(off - 1));
                     taintedWords.insert(static_cast<short>(off - 2));
+                    if (byteOff >= 12) {
+                        taintedWords.insert(static_cast<short>(off - (byteOff / 4)));
+                    }
                 }
+            } else if (inst.opcode == asBC_LDV) {
+                taintedWords.insert(ReadBcSWordArg0(ip));
             } else if (inst.opcode == asBC_PshVPtr || inst.opcode == asBC_ClrVPtr || inst.opcode == asBC_CpyVtoV4 ||
                        inst.opcode == asBC_CpyVtoR4 || inst.opcode == asBC_CpyRtoV4 || inst.opcode == asBC_CpyGtoV4 ||
                        inst.opcode == asBC_CpyVtoG4 || inst.opcode == asBC_SetV1 || inst.opcode == asBC_SetV2 ||
@@ -1526,6 +1532,38 @@ struct Tier2Context {
                     taintedWords.insert(off);
                     if constexpr (kPtrBytes == 8) {
                         taintedWords.insert(static_cast<short>(off - 1));
+                    }
+                } else {
+                    vecBlockedWords.insert(off);
+                    if (inst.opcode == asBC_CpyVtoV4) {
+                        vecBlockedWords.insert(ReadBcSWordArg1(ip));
+                    }
+                }
+            } else if (inst.opcode == asBC_RDR1 || inst.opcode == asBC_RDR2 || inst.opcode == asBC_WRTV1 ||
+                       inst.opcode == asBC_WRTV2 || inst.opcode == asBC_MODf || inst.opcode == asBC_CMPi ||
+                       inst.opcode == asBC_CMPu || inst.opcode == asBC_CMPf || inst.opcode == asBC_CmpPtr ||
+                       inst.opcode == asBC_sbTOi || inst.opcode == asBC_swTOi || inst.opcode == asBC_ubTOi ||
+                       inst.opcode == asBC_uwTOi || inst.opcode == asBC_iTOb || inst.opcode == asBC_iTOw ||
+                       inst.opcode == asBC_PshV4) {
+                const short w0 = ReadBcSWordArg0(ip);
+                vecBlockedWords.insert(w0);
+                if (inst.opcode == asBC_CMPi || inst.opcode == asBC_CMPu || inst.opcode == asBC_CMPf ||
+                    inst.opcode == asBC_CmpPtr) {
+                    vecBlockedWords.insert(ReadBcSWordArg1(ip));
+                } else if (inst.opcode == asBC_MODf) {
+                    vecBlockedWords.insert(ReadBcSWordArg1(ip));
+                    vecBlockedWords.insert(ReadBcSWordArg2(ip));
+                }
+                if (inst.opcode == asBC_RDR1 || inst.opcode == asBC_RDR2 || inst.opcode == asBC_WRTV1 ||
+                    inst.opcode == asBC_WRTV2 || inst.opcode == asBC_CmpPtr) {
+                    taintedWords.insert(w0);
+                    if (inst.opcode == asBC_CmpPtr) {
+                        const short w1 = ReadBcSWordArg1(ip);
+                        taintedWords.insert(w1);
+                        if constexpr (kPtrBytes == 8) {
+                            taintedWords.insert(static_cast<short>(w0 - 1));
+                            taintedWords.insert(static_cast<short>(w1 - 1));
+                        }
                     }
                 }
             } else if (inst.opcode == asBC_SetV8 || inst.opcode == asBC_PshV8 || inst.opcode == asBC_CpyVtoV8 ||
@@ -1591,10 +1629,15 @@ struct Tier2Context {
                 markWord(ReadBcSWordArg1(ip), scalarIntWords);
             } else if (inst.opcode == asBC_IncVi || inst.opcode == asBC_DecVi || inst.opcode == asBC_NEGi ||
                        inst.opcode == asBC_BNOT || inst.opcode == asBC_CMPIi || inst.opcode == asBC_CMPIu ||
-                       inst.opcode == asBC_SetV1 || inst.opcode == asBC_SetV2 || inst.opcode == asBC_NOT) {
+                       inst.opcode == asBC_SetV1 || inst.opcode == asBC_SetV2 || inst.opcode == asBC_NOT ||
+                       inst.opcode == asBC_sbTOi || inst.opcode == asBC_swTOi || inst.opcode == asBC_ubTOi ||
+                       inst.opcode == asBC_uwTOi || inst.opcode == asBC_iTOb || inst.opcode == asBC_iTOw) {
                 markWord(ReadBcSWordArg0(ip), scalarIntWords);
+            } else if (inst.opcode == asBC_CMPi || inst.opcode == asBC_CMPu) {
+                markWord(ReadBcSWordArg0(ip), scalarIntWords);
+                markWord(ReadBcSWordArg1(ip), scalarIntWords);
             } else if (inst.opcode == asBC_ADDf || inst.opcode == asBC_SUBf || inst.opcode == asBC_MULf ||
-                       inst.opcode == asBC_DIVf) {
+                       inst.opcode == asBC_DIVf || inst.opcode == asBC_MODf) {
                 markWord(ReadBcSWordArg0(ip), scalarFloatWords);
                 markWord(ReadBcSWordArg1(ip), scalarFloatWords);
                 markWord(ReadBcSWordArg2(ip), scalarFloatWords);
@@ -1603,9 +1646,16 @@ struct Tier2Context {
                 markWord(ReadBcSWordArg1(ip), scalarFloatWords);
             } else if (inst.opcode == asBC_NEGf || inst.opcode == asBC_CMPIf) {
                 markWord(ReadBcSWordArg0(ip), scalarFloatWords);
+            } else if (inst.opcode == asBC_CMPf) {
+                markWord(ReadBcSWordArg0(ip), scalarFloatWords);
+                markWord(ReadBcSWordArg1(ip), scalarFloatWords);
             } else if (inst.opcode == asBC_fTOi || inst.opcode == asBC_fTOu || inst.opcode == asBC_iTOf ||
                        inst.opcode == asBC_uTOf) {
                 markWord(ReadBcSWordArg0(ip), taintedWords);
+            } else if (inst.opcode == asBC_POWi || inst.opcode == asBC_POWu || inst.opcode == asBC_POWf) {
+                markWord(ReadBcSWordArg0(ip), taintedWords);
+                markWord(ReadBcSWordArg1(ip), taintedWords);
+                markWord(ReadBcSWordArg2(ip), taintedWords);
             }
         }
 
@@ -1617,6 +1667,7 @@ struct Tier2Context {
             const short w1 = static_cast<short>(off - 1);
             const short w2 = static_cast<short>(off - 2);
             if (taintedWords.count(w0) || taintedWords.count(w1) || taintedWords.count(w2) ||
+                vecBlockedWords.count(w0) || vecBlockedWords.count(w1) || vecBlockedWords.count(w2) ||
                 scalarIntWords.count(w0) || scalarIntWords.count(w1) || scalarIntWords.count(w2) ||
                 scalarFloatWords.count(w0) || scalarFloatWords.count(w1) || scalarFloatWords.count(w2) ||
                 vecWords.count(w0) || vecWords.count(w1) || vecWords.count(w2)) {
@@ -2118,7 +2169,7 @@ struct Tier2Context {
                                ins.opcode == asBC_SUBIf || ins.opcode == asBC_MULIf || ins.opcode == asBC_iTOf ||
                                ins.opcode == asBC_fTOi || ins.opcode == asBC_sbTOi || ins.opcode == asBC_swTOi ||
                                ins.opcode == asBC_ubTOi || ins.opcode == asBC_uwTOi || ins.opcode == asBC_iTOb ||
-                               ins.opcode == asBC_iTOw || ins.opcode == asBC_RDR4) {
+                               ins.opcode == asBC_iTOw || ins.opcode == asBC_RDR4 || ins.opcode == asBC_LDV) {
                         writtenSlots.insert(ReadBcSWordArg0(ip));
                         simStack.clear();
                     } else if (ins.opcode == asBC_CHKREF || ins.opcode == asBC_ChkRefS || ins.opcode == asBC_ChkNullS ||
@@ -2132,8 +2183,7 @@ struct Tier2Context {
                                ins.opcode == asBC_JP || ins.opcode == asBC_JNP || ins.opcode == asBC_TZ ||
                                ins.opcode == asBC_TNZ || ins.opcode == asBC_TS || ins.opcode == asBC_TNS ||
                                ins.opcode == asBC_TP || ins.opcode == asBC_TNP || ins.opcode == asBC_CpyVtoR4 ||
-                               ins.opcode == asBC_ClrHi || ins.opcode == asBC_PshG4 || ins.opcode == asBC_LDG ||
-                               ins.opcode == asBC_LDV) {
+                               ins.opcode == asBC_ClrHi || ins.opcode == asBC_PshG4 || ins.opcode == asBC_LDG) {
                         simStack.clear();
                     } else {
                         safe = false;
@@ -4769,6 +4819,7 @@ struct Tier2Context {
         cc.mov(ot, asmjit::x86::ptr(elem, static_cast<std::int32_t>(kScriptObjObjType),
                                     static_cast<std::uint32_t>(kPtrBytes)));
         std::vector<asmjit::Label> armLabels(arms.size());
+        asmjit::Label typeMissFallback = cc.new_label();
         for (std::size_t w = 0; w < arms.size(); ++w) {
             armLabels[w] = cc.new_label();
             asmjit::x86::Gp gExp = cc.new_gp_ptr("ahi_exp");
@@ -4776,7 +4827,17 @@ struct Tier2Context {
             cc.cmp(ot, gExp);
             cc.je(armLabels[w]);
         }
-        cc.jmp(coldFallback);
+        cc.jmp(typeMissFallback);
+
+        cc.bind(typeMissFallback);
+        if (hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
+            asmjit::InvokeNode* gmCall = nullptr;
+            cc.invoke(asmjit::Out(gmCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
+                      asmjit::FuncSignature::build<void, void*, asIScriptFunction*, std::uint32_t>());
+            gmCall->set_arg(0, asmjit::imm(hooks->userData));
+            gmCall->set_arg(1, asmjit::imm(func));
+            gmCall->set_arg(2, asmjit::imm(hooks->codeGeneration));
+        }
 
         // Bind cold fallback before any SP mutation so VM replays from RefCpyV with zero side effects.
         cc.bind(coldFallback);
@@ -7820,7 +7881,7 @@ struct Tier2Context {
                 const asPWORD objTypePtr = ReadBcPtrArg(ip, 1);
                 const auto* oti = reinterpret_cast<const asITypeInfo*>(objTypePtr);
                 if (config.entVars.IsValid() && config.entVars.inlineRefcount && oti != nullptr &&
-                    std::string(oti->GetName()) == config.entVars.typeName) {
+                    oti->GetName() != nullptr && config.entVars.typeName == oti->GetName()) {
                     asmjit::x86::Gp p = cc.new_gp_ptr("t2_free_p");
                     asmjit::Label skipFree = cc.new_label();
                     cc.mov(p, FpSlot(varOff, static_cast<std::uint32_t>(kPtrBytes)));
@@ -7860,7 +7921,7 @@ struct Tier2Context {
                 const asPWORD objTypePtr = ReadBcPtrArg(ip, 1);
                 const auto* oti = reinterpret_cast<const asITypeInfo*>(objTypePtr);
                 if (config.entVars.IsValid() && config.entVars.inlineRefcount && oti != nullptr &&
-                    std::string(oti->GetName()) == config.entVars.typeName) {
+                    oti->GetName() != nullptr && config.entVars.typeName == oti->GetName()) {
                     asmjit::x86::Gp dPtr = cc.new_gp_ptr("t2_rc_dp");
                     asmjit::x86::Gp sObj = cc.new_gp_ptr("t2_rc_s");
                     asmjit::x86::Gp dOld = cc.new_gp_ptr("t2_rc_old");
@@ -7925,7 +7986,7 @@ struct Tier2Context {
                 const asPWORD objTypePtr = ReadBcPtrArg(ip, 1);
                 const auto* oti = reinterpret_cast<const asITypeInfo*>(objTypePtr);
                 if (config.entVars.IsValid() && config.entVars.inlineRefcount && oti != nullptr &&
-                    std::string(oti->GetName()) == config.entVars.typeName) {
+                    oti->GetName() != nullptr && config.entVars.typeName == oti->GetName()) {
                     asmjit::x86::Gp sObj = cc.new_gp_ptr("t2_rcv_s");
                     asmjit::x86::Gp dOld = cc.new_gp_ptr("t2_rcv_old");
                     asmjit::Label skipAdd = cc.new_label();
