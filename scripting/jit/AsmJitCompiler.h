@@ -161,7 +161,9 @@ private:
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;
     std::unordered_map<asIScriptFunction*, std::vector<asIScriptFunction*>> m_inlineDependents;
+    std::unordered_map<asIScriptFunction*, std::vector<asIScriptFunction*>> m_calleesByCaller;
     std::unordered_map<asIScriptModule*, std::vector<asIScriptFunction*>> m_inlineModuleDeps;
+    std::unordered_map<asIScriptFunction*, std::vector<asIScriptModule*>> m_modulesByCaller;
     std::unordered_map<asIScriptFunction*, std::vector<JitInlineCacheSlot*>> m_picSlotsByFunc;
     std::unordered_map<asIScriptFunction*, AdaptiveFuncState> m_adaptiveState;
     std::uint64_t m_frameIndex = 0;

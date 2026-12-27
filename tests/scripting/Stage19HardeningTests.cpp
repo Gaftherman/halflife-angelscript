@@ -1227,6 +1227,686 @@ int Dispatch(int x) {
     std::cout << "[stage19_hardening] TestDenseSwitchJumpTable PASS (" << ref.size() << " cases)\n";
 }
 
+void TestUnsignedFloatAndX64Int64Parity() {
+    const char* src = R"as(
+float UToF(uint u) { return float(u); }
+uint FToU(float f) { return uint(f); }
+double UToD(uint u) { return double(u); }
+uint DToU(double d) { return uint(d); }
+int I64ToI(int64 v) { return int(v); }
+int64 UToI64(uint u) { return int64(u); }
+int64 IToI64(int i) { return int64(i); }
+int64 OpsI64(int64 a, int64 b, uint sh) {
+    int64 s = (a + b) - (a ^ b);
+    int64 m = (a * 3) + (~b) - (-a);
+    int64 bw = (a & b) | (a ^ (b + 1));
+    int64 sl = a << sh;
+    int64 sr = a >> sh;
+    return s ^ m ^ bw ^ sl ^ sr;
+}
+uint64 OpsU64(uint64 a, uint64 b, uint sh) {
+    return (a >> sh) ^ (a << (sh & 31)) ^ (a + b);
+}
+int64 DivI64(int64 a, int64 b) { return a / b; }
+int64 ModI64(int64 a, int64 b) { return a % b; }
+uint64 DivU64(uint64 a, uint64 b) { return a / b; }
+uint64 ModU64(uint64 a, uint64 b) { return a % b; }
+int CmpI64(int64 a, int64 b) {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+}
+int CmpU64(uint64 a, uint64 b) {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+}
+)as";
+    const asDWORD uInputs[] = {0u, 1u, 42u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFF00u, 0xFFFFFFFFu};
+    const float fInputs[] = {0.0f, 1.5f, -1.5f, -2147483648.0f, 2147483520.0f, 2147483648.0f, 4294967040.0f};
+    const double dInputs[] = {0.0, 1.75, -1.75, -2147483648.0, 2147483647.9, 2147483648.0, 4294967295.0};
+    const std::int64_t i64Pairs[][2] = {
+        {0, 1},
+        {1234567890123LL, -987654321LL},
+        {std::numeric_limits<std::int64_t>::max(), 7},
+        {std::numeric_limits<std::int64_t>::min(), 2},
+        {-42, -5},
+    };
+    const std::int64_t i64ArithPairs[][2] = {
+        {0, 1},
+        {1234567890123LL, -987654321LL},
+        {std::numeric_limits<std::int64_t>::max() / 8, 7},
+        {std::numeric_limits<std::int64_t>::min() / 8, 2},
+        {-42, -5},
+    };
+    const asQWORD u64Pairs[][2] = {
+        {0ULL, 1ULL},
+        {0xFFFFFFFFFFFFFFFFULL, 0x123456789ABCDEFULL},
+        {0x8000000000000000ULL, 3ULL},
+    };
+    const asDWORD shifts[] = {0u, 1u, 31u, 32u, 63u};
+
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("conv64", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("conv64.as", src) >= 0 && mod->Build() >= 0, "build conv64");
+        auto* fnUToF = mod->GetFunctionByDecl("float UToF(uint)");
+        auto* fnFToU = mod->GetFunctionByDecl("uint FToU(float)");
+        auto* fnUToD = mod->GetFunctionByDecl("double UToD(uint)");
+        auto* fnDToU = mod->GetFunctionByDecl("uint DToU(double)");
+        auto* fnI64ToI = mod->GetFunctionByDecl("int I64ToI(int64)");
+        auto* fnUToI64 = mod->GetFunctionByDecl("int64 UToI64(uint)");
+        auto* fnIToI64 = mod->GetFunctionByDecl("int64 IToI64(int)");
+        auto* fnOpsI64 = mod->GetFunctionByDecl("int64 OpsI64(int64, int64, uint)");
+        auto* fnOpsU64 = mod->GetFunctionByDecl("uint64 OpsU64(uint64, uint64, uint)");
+        auto* fnDivI64 = mod->GetFunctionByDecl("int64 DivI64(int64, int64)");
+        auto* fnModI64 = mod->GetFunctionByDecl("int64 ModI64(int64, int64)");
+        auto* fnDivU64 = mod->GetFunctionByDecl("uint64 DivU64(uint64, uint64)");
+        auto* fnModU64 = mod->GetFunctionByDecl("uint64 ModU64(uint64, uint64)");
+        auto* fnCmpI64 = mod->GetFunctionByDecl("int CmpI64(int64, int64)");
+        auto* fnCmpU64 = mod->GetFunctionByDecl("int CmpU64(uint64, uint64)");
+
+        std::vector<std::uint64_t> out;
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            const bool rec = (w == 7);
+            for (asDWORD u : uInputs) {
+                float fv = 0.0f;
+                double dv = 0.0;
+                asQWORD qv = 0;
+                auto r1 = env.pool.ExecuteFunction(
+                    *fnUToF, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, u); },
+                    [&](asIScriptContext& c) { fv = c.GetReturnFloat(); });
+                auto r2 = env.pool.ExecuteFunction(
+                    *fnUToD, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, u); },
+                    [&](asIScriptContext& c) { dv = c.GetReturnDouble(); });
+                auto r3 = env.pool.ExecuteFunction(
+                    *fnUToI64, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, u); },
+                    [&](asIScriptContext& c) { qv = c.GetReturnQWord(); });
+                Require(r1.status == ExecutionStatus::Ok && r2.status == ExecutionStatus::Ok &&
+                            r3.status == ExecutionStatus::Ok,
+                        "unsigned conversions failed");
+                if (rec) {
+                    std::uint32_t fb = 0;
+                    std::uint64_t db = 0;
+                    std::memcpy(&fb, &fv, sizeof(fb));
+                    std::memcpy(&db, &dv, sizeof(db));
+                    out.push_back(fb);
+                    out.push_back(db);
+                    out.push_back(qv);
+                }
+            }
+            for (float f : fInputs) {
+                asDWORD rv = 0;
+                auto r = env.pool.ExecuteFunction(
+                    *fnFToU, 1, false, [&](asIScriptContext& c) { c.SetArgFloat(0, f); },
+                    [&](asIScriptContext& c) { rv = c.GetReturnDWord(); });
+                Require(r.status == ExecutionStatus::Ok, "FToU failed");
+                if (rec) {
+                    out.push_back(rv);
+                }
+            }
+            for (double d : dInputs) {
+                asDWORD rv = 0;
+                auto r = env.pool.ExecuteFunction(
+                    *fnDToU, 1, false, [&](asIScriptContext& c) { c.SetArgDouble(0, d); },
+                    [&](asIScriptContext& c) { rv = c.GetReturnDWord(); });
+                Require(r.status == ExecutionStatus::Ok, "DToU failed");
+                if (rec) {
+                    out.push_back(rv);
+                }
+            }
+            for (int iv : {INT_MIN, -1, 0, 1, INT_MAX}) {
+                asQWORD qv = 0;
+                auto r = env.pool.ExecuteFunction(
+                    *fnIToI64, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(iv)); },
+                    [&](asIScriptContext& c) { qv = c.GetReturnQWord(); });
+                Require(r.status == ExecutionStatus::Ok, "IToI64 failed");
+                if (rec) {
+                    out.push_back(qv);
+                }
+            }
+            for (const auto& pair : i64Pairs) {
+                asDWORD lo = 0;
+                asQWORD d = 0, m = 0;
+                int cmp = 0;
+                auto rLo = env.pool.ExecuteFunction(
+                    *fnI64ToI, 1, false, [&](asIScriptContext& c) { c.SetArgQWord(0, static_cast<asQWORD>(pair[0])); },
+                    [&](asIScriptContext& c) { lo = c.GetReturnDWord(); });
+                auto rD = env.pool.ExecuteFunction(
+                    *fnDivI64, 1, false,
+                    [&](asIScriptContext& c) {
+                        c.SetArgQWord(0, static_cast<asQWORD>(pair[0]));
+                        c.SetArgQWord(1, static_cast<asQWORD>(pair[1]));
+                    },
+                    [&](asIScriptContext& c) { d = c.GetReturnQWord(); });
+                auto rM = env.pool.ExecuteFunction(
+                    *fnModI64, 1, false,
+                    [&](asIScriptContext& c) {
+                        c.SetArgQWord(0, static_cast<asQWORD>(pair[0]));
+                        c.SetArgQWord(1, static_cast<asQWORD>(pair[1]));
+                    },
+                    [&](asIScriptContext& c) { m = c.GetReturnQWord(); });
+                auto rC = env.pool.ExecuteFunction(
+                    *fnCmpI64, 1, false,
+                    [&](asIScriptContext& c) {
+                        c.SetArgQWord(0, static_cast<asQWORD>(pair[0]));
+                        c.SetArgQWord(1, static_cast<asQWORD>(pair[1]));
+                    },
+                    [&](asIScriptContext& c) { cmp = static_cast<int>(c.GetReturnDWord()); });
+                Require(rLo.status == ExecutionStatus::Ok && rD.status == ExecutionStatus::Ok &&
+                            rM.status == ExecutionStatus::Ok && rC.status == ExecutionStatus::Ok,
+                        "i64 ops failed");
+                if (rec) {
+                    out.push_back(lo);
+                    out.push_back(d);
+                    out.push_back(m);
+                    out.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(cmp)));
+                }
+            }
+            for (const auto& pair : i64ArithPairs) {
+                for (asDWORD sh : shifts) {
+                    asQWORD op = 0;
+                    auto rOp = env.pool.ExecuteFunction(
+                        *fnOpsI64, 1, false,
+                        [&](asIScriptContext& c) {
+                            c.SetArgQWord(0, static_cast<asQWORD>(pair[0]));
+                            c.SetArgQWord(1, static_cast<asQWORD>(pair[1]));
+                            c.SetArgDWord(2, sh);
+                        },
+                        [&](asIScriptContext& c) { op = c.GetReturnQWord(); });
+                    Require(rOp.status == ExecutionStatus::Ok, "OpsI64 failed");
+                    if (rec) {
+                        out.push_back(op);
+                    }
+                }
+            }
+            for (const auto& pair : u64Pairs) {
+                asQWORD d = 0, m = 0;
+                int cmp = 0;
+                auto rD = env.pool.ExecuteFunction(
+                    *fnDivU64, 1, false,
+                    [&](asIScriptContext& c) {
+                        c.SetArgQWord(0, pair[0]);
+                        c.SetArgQWord(1, pair[1]);
+                    },
+                    [&](asIScriptContext& c) { d = c.GetReturnQWord(); });
+                auto rM = env.pool.ExecuteFunction(
+                    *fnModU64, 1, false,
+                    [&](asIScriptContext& c) {
+                        c.SetArgQWord(0, pair[0]);
+                        c.SetArgQWord(1, pair[1]);
+                    },
+                    [&](asIScriptContext& c) { m = c.GetReturnQWord(); });
+                auto rC = env.pool.ExecuteFunction(
+                    *fnCmpU64, 1, false,
+                    [&](asIScriptContext& c) {
+                        c.SetArgQWord(0, pair[0]);
+                        c.SetArgQWord(1, pair[1]);
+                    },
+                    [&](asIScriptContext& c) { cmp = static_cast<int>(c.GetReturnDWord()); });
+                Require(rD.status == ExecutionStatus::Ok && rM.status == ExecutionStatus::Ok &&
+                            rC.status == ExecutionStatus::Ok,
+                        "u64 ops failed");
+                if (rec) {
+                    out.push_back(d);
+                    out.push_back(m);
+                    out.push_back(static_cast<std::uint64_t>(static_cast<std::int64_t>(cmp)));
+                }
+                for (asDWORD sh : shifts) {
+                    asQWORD op = 0;
+                    auto rOp = env.pool.ExecuteFunction(
+                        *fnOpsU64, 1, false,
+                        [&](asIScriptContext& c) {
+                            c.SetArgQWord(0, pair[0]);
+                            c.SetArgQWord(1, pair[1]);
+                            c.SetArgDWord(2, sh);
+                        },
+                        [&](asIScriptContext& c) { op = c.GetReturnQWord(); });
+                    Require(rOp.status == ExecutionStatus::Ok, "OpsU64 failed");
+                    if (rec) {
+                        out.push_back(op);
+                    }
+                }
+            }
+            if (rec) {
+                const asQWORD minI64 = static_cast<asQWORD>(std::numeric_limits<std::int64_t>::min());
+                const asQWORD negOne = static_cast<asQWORD>(-1LL);
+                Require(env.pool.ExecuteFunction(*fnDivI64, 1, false,
+                                                 [&](asIScriptContext& c) {
+                                                     c.SetArgQWord(0, minI64);
+                                                     c.SetArgQWord(1, negOne);
+                                                 },
+                                                 {})
+                                .status == ExecutionStatus::Exception,
+                        "DIVi64 INT64_MIN/-1 must throw");
+                Require(env.pool.ExecuteFunction(*fnModI64, 1, false,
+                                                 [&](asIScriptContext& c) {
+                                                     c.SetArgQWord(0, minI64);
+                                                     c.SetArgQWord(1, negOne);
+                                                 },
+                                                 {})
+                                .status == ExecutionStatus::Exception,
+                        "MODi64 INT64_MIN/-1 must throw");
+                Require(env.pool.ExecuteFunction(*fnDivI64, 1, false,
+                                                 [&](asIScriptContext& c) {
+                                                     c.SetArgQWord(0, 7ULL);
+                                                     c.SetArgQWord(1, 0ULL);
+                                                 },
+                                                 {})
+                                .status == ExecutionStatus::Exception,
+                        "DIVi64 by 0 must throw");
+                Require(env.pool.ExecuteFunction(*fnDivU64, 1, false,
+                                                 [&](asIScriptContext& c) {
+                                                     c.SetArgQWord(0, 7ULL);
+                                                     c.SetArgQWord(1, 0ULL);
+                                                 },
+                                                 {})
+                                .status == ExecutionStatus::Exception,
+                        "DIVu64 by 0 must throw");
+            }
+        }
+        env.Shutdown();
+        return out;
+    };
+    const auto ref = runMode(JitMode::Off);
+    const auto m1 = runMode(JitMode::SafeFast);
+    const auto m2 = runMode(JitMode::MaxPerf);
+    const auto m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m1 && ref == m2 && ref == m3, "unsigned/float/i64 parity mismatch");
+    std::cout << "[stage19_hardening] TestUnsignedFloatAndX64Int64Parity PASS (" << ref.size() << " values)\n";
+}
+
+struct HardeningVars {
+    float health = 100.0f;
+    Vec3Value origin{};
+};
+
+struct HardeningVarsWrap {
+    int refCount = 1;
+    HardeningVars* rawPtr = nullptr;
+    const std::uint64_t* liveEpochPtr = nullptr;
+    std::uint64_t cachedEpoch = 1;
+    const int* liveFreePtr = nullptr;
+    const int* liveSerialPtr = nullptr;
+    int cachedSerial = 1;
+    const std::uint8_t* isLoadingPtr = nullptr;
+
+    void AddRef() noexcept {
+        ++refCount;
+    }
+    void Release() noexcept {
+        if (--refCount == 0) {
+            delete this;
+        }
+    }
+    float GetHealth() const noexcept {
+        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars");
+            }
+            return 0.0f;
+        }
+        return rawPtr->health;
+    }
+    void SetHealth(float v) noexcept {
+        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial) ||
+            (isLoadingPtr != nullptr && *isLoadingPtr != 0)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars write");
+            }
+            return;
+        }
+        rawPtr->health = v;
+    }
+    Vec3Value GetOrigin() const noexcept {
+        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars");
+            }
+            return {};
+        }
+        return rawPtr->origin;
+    }
+    void SetOrigin(const Vec3Value& v) noexcept {
+        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial) ||
+            (isLoadingPtr != nullptr && *isLoadingPtr != 0)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars write");
+            }
+            return;
+        }
+        rawPtr->origin = v;
+    }
+};
+
+static int* g_hardeningFreePtr = nullptr;
+
+float PureNoDestroyHelper(float x) noexcept {
+    return x * 0.5f + 1.0f;
+}
+
+void MaybeDestroyHelper() noexcept {
+    if (g_hardeningFreePtr != nullptr) {
+        *g_hardeningFreePtr = 1;
+    }
+}
+
+void TestUnifiedLicmAndBbEvGuardCse() {
+    const char* src = R"as(
+float LoopBoth(MockVars@ ev, array<float>@ arr) {
+    float s = 0.0f;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += ev.health + arr[i];
+    }
+    return s;
+}
+float StraightLineKeep(MockVars@ ev) {
+    float h = ev.health;
+    Vector o = ev.origin;
+    float adj = PureNoDestroy(h);
+    ev.health = adj + o.x;
+    ev.origin = Vector(o.x + 1.0f, o.y + 2.0f, o.z + 3.0f);
+    return ev.health + ev.origin.y;
+}
+float StraightLineDestroy(MockVars@ ev) {
+    float h = ev.health;
+    MaybeDestroy();
+    return h + ev.health;
+}
+)as";
+    auto runMode = [&](JitMode mode) {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterStdString(engine);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        Require(RegisterVectorAndMath(*engine, err) >= 0, "RegisterVectorAndMath");
+        Require(engine->RegisterObjectType("MockVars", 0, asOBJ_REF) >= 0, "reg MockVars");
+        Require(engine->RegisterObjectBehaviour("MockVars", asBEHAVE_ADDREF, "void f()",
+                                                asMETHOD(HardeningVarsWrap, AddRef), asCALL_THISCALL) >= 0,
+                "MockVars addref");
+        Require(engine->RegisterObjectBehaviour("MockVars", asBEHAVE_RELEASE, "void f()",
+                                                asMETHOD(HardeningVarsWrap, Release), asCALL_THISCALL) >= 0,
+                "MockVars release");
+        Require(engine->RegisterObjectMethod("MockVars", "float get_health() const property",
+                                             asMETHOD(HardeningVarsWrap, GetHealth), asCALL_THISCALL) >= 0,
+                "get_health");
+        Require(engine->RegisterObjectMethod("MockVars", "void set_health(float) property",
+                                             asMETHOD(HardeningVarsWrap, SetHealth), asCALL_THISCALL) >= 0,
+                "set_health");
+        Require(engine->RegisterObjectMethod("MockVars", "Vector get_origin() const property",
+                                             asMETHOD(HardeningVarsWrap, GetOrigin), asCALL_THISCALL) >= 0,
+                "get_origin");
+        Require(engine->RegisterObjectMethod("MockVars", "void set_origin(const Vector &in) property",
+                                             asMETHOD(HardeningVarsWrap, SetOrigin), asCALL_THISCALL) >= 0,
+                "set_origin");
+        Require(engine->RegisterGlobalFunction("float PureNoDestroy(float)", asFUNCTION(PureNoDestroyHelper),
+                                               asCALL_CDECL) >= 0,
+                "reg PureNoDestroy");
+        Require(engine->RegisterGlobalFunction("void MaybeDestroy()", asFUNCTION(MaybeDestroyHelper), asCALL_CDECL) >=
+                    0,
+                "reg MaybeDestroy");
+
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "pool attach");
+        JitIntrinsicDescriptors desc;
+        FillVec3JitDescriptors(desc.vec3, desc.podCtors);
+        FillMathJitDescriptors(desc.mathIntrinsics);
+        desc.nativeEffectDecls.push_back({"float PureNoDestroy(float)", jit::NativeEffectFlags::kThinCallSafe |
+                                                                            jit::NativeEffectFlags::kNoMemoryWrites |
+                                                                            jit::NativeEffectFlags::kNoEntityDestroy});
+        desc.entVars.typeName = "MockVars";
+        desc.entVars.unchecked = false;
+        desc.entVars.inlineRefcount = true;
+        desc.entVars.rawPtrOffset = offsetof(HardeningVarsWrap, rawPtr);
+        desc.entVars.liveEpochPtrOffset = offsetof(HardeningVarsWrap, liveEpochPtr);
+        desc.entVars.cachedEpochOffset = offsetof(HardeningVarsWrap, cachedEpoch);
+        desc.entVars.liveFreePtrOffset = offsetof(HardeningVarsWrap, liveFreePtr);
+        desc.entVars.liveSerialPtrOffset = offsetof(HardeningVarsWrap, liveSerialPtr);
+        desc.entVars.cachedSerialOffset = offsetof(HardeningVarsWrap, cachedSerial);
+        desc.entVars.isLoadingPtrOffset = offsetof(HardeningVarsWrap, isLoadingPtr);
+        desc.entVars.refCountOffset = offsetof(HardeningVarsWrap, refCount);
+        desc.entVars.fields = {
+            {"get_health", jit::EntVarsFieldKind::FloatGet, offsetof(HardeningVars, health)},
+            {"set_health", jit::EntVarsFieldKind::FloatSet, offsetof(HardeningVars, health)},
+            {"get_origin", jit::EntVarsFieldKind::VecGet, offsetof(HardeningVars, origin)},
+            {"set_origin", jit::EntVarsFieldKind::VecSet, offsetof(HardeningVars, origin)},
+        };
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        opts.entVarsUnchecked = false;
+        Require(jit.Attach(*engine, opts, err, &desc), "jit attach");
+
+        asIScriptModule* mod = engine->GetModule("ulicm", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("ulicm.as", src) >= 0 && mod->Build() >= 0, "build ulicm");
+        auto* fnLoop = mod->GetFunctionByDecl("float LoopBoth(MockVars@, array<float>@)");
+        auto* fnKeep = mod->GetFunctionByDecl("float StraightLineKeep(MockVars@)");
+        auto* fnDestroy = mod->GetFunctionByDecl("float StraightLineDestroy(MockVars@)");
+        asITypeInfo* arrTi = mod->GetTypeInfoByDecl("array<float>");
+        CScriptArray* arr = CScriptArray::Create(arrTi);
+        for (int i = 0; i < 8; ++i) {
+            float v = static_cast<float>(i + 1);
+            arr->InsertLast(&v);
+        }
+
+        std::uint64_t epoch = 1;
+        int isFree = 0;
+        int serial = 1;
+        std::uint8_t isLoading = 0;
+        HardeningVars raw{};
+        raw.health = 10.0f;
+        raw.origin = {4.0f, 5.0f, 6.0f};
+        auto* wrap = new HardeningVarsWrap();
+        wrap->rawPtr = &raw;
+        wrap->liveEpochPtr = &epoch;
+        wrap->cachedEpoch = epoch;
+        wrap->liveFreePtr = &isFree;
+        wrap->liveSerialPtr = &serial;
+        wrap->cachedSerial = serial;
+        wrap->isLoadingPtr = &isLoading;
+        g_hardeningFreePtr = &isFree;
+
+        std::vector<float> out;
+        for (int w = 0; w < 10; ++w) {
+            jit.NotifyFrameBoundary();
+            isFree = 0;
+            serial = 1;
+            raw.health = 10.0f;
+            raw.origin = {4.0f, 5.0f, 6.0f};
+            float loopRes = 0.0f, keepRes = 0.0f;
+            auto r1 = pool.ExecuteFunction(
+                *fnLoop, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, wrap);
+                    c.SetArgObject(1, arr);
+                },
+                [&](asIScriptContext& c) { loopRes = c.GetReturnFloat(); });
+            auto r2 = pool.ExecuteFunction(
+                *fnKeep, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, wrap); },
+                [&](asIScriptContext& c) { keepRes = c.GetReturnFloat(); });
+            Require(r1.status == ExecutionStatus::Ok && r2.status == ExecutionStatus::Ok, "ulicm ok runs");
+            if (w == 9) {
+                out.push_back(loopRes);
+                out.push_back(keepRes);
+                isFree = 1;
+                auto rStale = pool.ExecuteFunction(*fnLoop, 1, false, [&](asIScriptContext& c) {
+                    c.SetArgObject(0, wrap);
+                    c.SetArgObject(1, arr);
+                });
+                Require(rStale.status == ExecutionStatus::Exception, "stale LoopBoth must throw");
+                isFree = 0;
+                auto rDestroy =
+                    pool.ExecuteFunction(*fnDestroy, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, wrap); });
+                Require(rDestroy.status == ExecutionStatus::Exception,
+                        "StraightLineDestroy must invalidate bbEvGuards and throw");
+            }
+        }
+        g_hardeningFreePtr = nullptr;
+        wrap->Release();
+        arr->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+        return out;
+    };
+    const auto ref = runMode(JitMode::Off);
+    const auto m1 = runMode(JitMode::SafeFast);
+    const auto m2 = runMode(JitMode::MaxPerf);
+    const auto m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m1 && ref == m2 && ref == m3, "unified LICM / bbEvGuards mismatch");
+    std::cout << "[stage19_hardening] TestUnifiedLicmAndBbEvGuardCse PASS\n";
+}
+
+void TestAdaptiveExponentialBackoffAndMegamorphicDeescalation() {
+    const char* src = R"as(
+interface IVal { int Eval(int x); }
+class ValA : IVal { int Eval(int x) { return x * 2 + 1; } }
+class ValB : IVal { int Eval(int x) { return x * 3 - 2; } }
+int RunPoly(array<IVal@>@ items, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += items[i % items.length()].Eval(i);
+    }
+    return s;
+}
+)as";
+    NullHost host;
+    asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+    RegisterStdString(engine);
+    RegisterScriptArray(engine, true);
+    std::string err;
+    Require(RegisterVectorAndMath(*engine, err) >= 0, "RegisterVectorAndMath");
+    ScriptContextPool pool;
+    ScriptJitManager jit;
+    BudgetConfig bcfg;
+    bcfg.budgetMs = 500;
+    bcfg.budgetSteps = 5000000;
+    Require(pool.Attach(*engine, host, bcfg, err), "pool attach");
+    JitOptions opts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+    opts.tier2EntryThreshold = 4;
+    opts.tier2BackedgeThreshold = 4;
+    opts.adaptiveCooldownFrames = 10;
+    opts.adaptiveGuardMissThreshold = 2;
+    opts.adaptiveGuardWindowFrames = 16;
+    opts.enablePolyInline = true;
+    Require(jit.Attach(*engine, opts, err), "jit attach");
+
+    asIScriptModule* mod = engine->GetModule("expbo", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("expbo.as", src) >= 0 && mod->Build() >= 0, "build expbo");
+    auto* fn = mod->GetFunctionByDecl("int RunPoly(array<IVal@>@, int)");
+    asITypeInfo* arrTi = mod->GetTypeInfoByDecl("array<IVal@>");
+    asITypeInfo* tiA = mod->GetTypeInfoByName("ValA");
+    asITypeInfo* tiB = mod->GetTypeInfoByName("ValB");
+    CScriptArray* arr = CScriptArray::Create(arrTi);
+    for (int i = 0; i < 4; ++i) {
+        asITypeInfo* ti = (i % 2 == 0) ? tiA : tiB;
+        const char* decl = (i % 2 == 0) ? "ValA@ ValA()" : "ValB@ ValB()";
+        asIScriptObject* obj = nullptr;
+        auto r = pool.ExecuteFunction(*ti->GetFactoryByDecl(decl), 1, false, {}, [&](asIScriptContext& c) {
+            auto* o = static_cast<asIScriptObject*>(c.GetReturnObject());
+            if (o != nullptr) {
+                o->AddRef();
+            }
+            obj = o;
+        });
+        Require(r.status == ExecutionStatus::Ok && obj != nullptr, "spawn val");
+        arr->InsertLast(&obj);
+        obj->Release();
+    }
+
+    auto callHot = [&](int reps) -> int {
+        int val = 0;
+        for (int k = 0; k < reps; ++k) {
+            auto r = pool.ExecuteFunction(
+                *fn, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, arr);
+                    c.SetArgDWord(1, 16);
+                },
+                [&](asIScriptContext& c) { val = static_cast<int>(c.GetReturnDWord()); });
+            Require(r.status == ExecutionStatus::Ok, "RunPoly ok");
+        }
+        return val;
+    };
+
+    int expected = 0;
+    for (int i = 0; i < 16; ++i) {
+        expected += (i % 2 == 0) ? (i * 2 + 1) : (i * 3 - 2);
+    }
+
+    asIScriptFunction* evalA = tiA->GetMethodByDecl("int Eval(int)");
+    asIScriptFunction* evalB = tiB->GetMethodByDecl("int Eval(int)");
+    for (int f = 0; f < 16 && jit.GetStats().autoPromotions < 2; ++f) {
+        jit.NotifyFrameBoundary();
+        for (int k = 0; k < 8; ++k) {
+            pool.ExecuteFunction(*evalA, 1, false, [&](asIScriptContext& c) {
+                c.SetObject(*static_cast<asIScriptObject**>(arr->At(0)));
+                c.SetArgDWord(0, static_cast<asDWORD>(k));
+            });
+            pool.ExecuteFunction(*evalB, 1, false, [&](asIScriptContext& c) {
+                c.SetObject(*static_cast<asIScriptObject**>(arr->At(1)));
+                c.SetArgDWord(0, static_cast<asDWORD>(k));
+            });
+        }
+    }
+    const std::size_t leafPromos = jit.GetStats().autoPromotions;
+    Require(leafPromos == 2, "expected ValA::Eval and ValB::Eval pre-promoted");
+
+    for (int f = 0; f < 16 && jit.GetStats().autoPromotions <= leafPromos; ++f) {
+        jit.NotifyFrameBoundary();
+        Require(callHot(8) == expected, "initial RunPoly parity");
+    }
+    Require(jit.GetStats().autoPromotions == leafPromos + 1, "expected 1st RunPoly promotion");
+
+    const std::size_t expectedCooldowns[3] = {10, 20, 40};
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        const std::size_t prevPromos = jit.GetStats().autoPromotions;
+        const std::size_t prevDemos = jit.GetStats().autoDemotions;
+        jit.NotifyAdaptiveGuardMiss(fn);
+        jit.NotifyAdaptiveGuardMiss(fn);
+        Require(jit.GetStats().autoDemotions == prevDemos + 1, "expected demotion");
+
+        const std::size_t cd = expectedCooldowns[cycle];
+        const std::size_t blockedFrames = cd - 2;
+        for (std::size_t f = 0; f < blockedFrames; ++f) {
+            jit.NotifyFrameBoundary();
+            Require(callHot(8) == expected, "cooldown RunPoly parity");
+        }
+        Require(jit.GetStats().autoPromotions == prevPromos,
+                "re-promoted before exponential cooldown elapsed (cycle=" + std::to_string(cycle) + " prev=" +
+                    std::to_string(prevPromos) + " cur=" + std::to_string(jit.GetStats().autoPromotions) + ")");
+
+        for (std::size_t f = 0; f < 8 && jit.GetStats().autoPromotions == prevPromos; ++f) {
+            jit.NotifyFrameBoundary();
+            Require(callHot(8) == expected, "post-cooldown RunPoly parity");
+        }
+        Require(jit.GetStats().autoPromotions == prevPromos + 1, "expected re-promotion after cooldown");
+    }
+
+    arr->Release();
+    pool.EnterShutdownMode();
+    jit.DetachBeforeEngineShutdown();
+    pool.DetachCallbacks();
+    pool.DrainAndRelease();
+    engine->ShutDownAndRelease();
+    pool.ResetAfterEngineShutdown();
+    jit.ResetAfterEngineShutdown();
+    std::cout << "[stage19_hardening] TestAdaptiveExponentialBackoffAndMegamorphicDeescalation PASS\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main() {
@@ -1245,6 +1925,9 @@ int main() {
     TestInlinePshVPtrAddSiFusion();
     TestFastCallBridgeLocalHandlesAndPods();
     TestDenseSwitchJumpTable();
+    TestUnsignedFloatAndX64Int64Parity();
+    TestUnifiedLicmAndBbEvGuardCse();
+    TestAdaptiveExponentialBackoffAndMegamorphicDeescalation();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

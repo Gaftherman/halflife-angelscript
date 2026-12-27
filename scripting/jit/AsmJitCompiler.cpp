@@ -96,7 +96,9 @@ AsmJitCompiler::~AsmJitCompiler() {
     }
     m_picSlotsByFunc.clear();
     m_inlineDependents.clear();
+    m_calleesByCaller.clear();
     m_inlineModuleDeps.clear();
+    m_modulesByCaller.clear();
     m_tier1ByFunc.clear();
     m_stats.activeCodeBytes = 0;
 }
@@ -188,7 +190,9 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     ++st.instabilityCount;
     st.guardMissCount = 0;
     st.guardWindowStartFrame = m_frameIndex;
-    st.cooldownUntilFrame = m_frameIndex + m_config.adaptiveCooldownFrames;
+    const std::uint32_t shift = std::min<std::uint32_t>(st.instabilityCount > 0u ? st.instabilityCount - 1u : 0u, 4u);
+    const std::uint64_t baseCd = m_config.adaptiveCooldownFrames > 0u ? m_config.adaptiveCooldownFrames : 60u;
+    st.cooldownUntilFrame = m_frameIndex + (baseCd << shift);
     auto osrIt = m_osrSlots.find(func);
     asJITFunction activeTier2 =
         (osrIt != m_osrSlots.end() && osrIt->second != nullptr) ? osrIt->second->tier2Fn : nullptr;
@@ -385,6 +389,13 @@ void AsmJitCompiler::RegisterInlineDepThunk(void* userData, asIScriptFunction* c
         }
     }
     deps.push_back(caller);
+    auto& rev = self->m_calleesByCaller[caller];
+    for (asIScriptFunction* existing : rev) {
+        if (existing == callee) {
+            return;
+        }
+    }
+    rev.push_back(callee);
 }
 
 void AsmJitCompiler::RegisterInlineModuleDepThunk(void* userData, asIScriptModule* depModule,
@@ -400,6 +411,13 @@ void AsmJitCompiler::RegisterInlineModuleDepThunk(void* userData, asIScriptModul
         }
     }
     deps.push_back(caller);
+    auto& rev = self->m_modulesByCaller[caller];
+    for (asIScriptModule* existing : rev) {
+        if (existing == depModule) {
+            return;
+        }
+    }
+    rev.push_back(depModule);
 }
 
 JitInlineCacheSlot* AsmJitCompiler::AllocPicSlotThunk(void* userData, asIScriptFunction* caller) {
@@ -455,11 +473,27 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
         std::vector<asIScriptFunction*> callers = std::move(depIt->second);
         m_inlineDependents.erase(depIt);
         for (asIScriptFunction* caller : callers) {
+            if (caller != nullptr) {
+                if (auto revIt = m_calleesByCaller.find(caller); revIt != m_calleesByCaller.end()) {
+                    auto& rev = revIt->second;
+                    for (std::size_t ri = 0; ri < rev.size();) {
+                        if (rev[ri] == cur) {
+                            rev.erase(rev.begin() + static_cast<std::ptrdiff_t>(ri));
+                        } else {
+                            ++ri;
+                        }
+                    }
+                    if (rev.empty()) {
+                        m_calleesByCaller.erase(revIt);
+                    }
+                }
+            }
             if (caller == nullptr || !visited.insert(caller).second) {
                 continue;
             }
             queue.push_back(caller);
             m_thinVoidByFunc.erase(caller);
+            m_thinCallByFunc.erase(caller);
             auto* impl = static_cast<asCScriptFunction*>(caller);
             if (impl->scriptData == nullptr) {
                 continue;
@@ -536,7 +570,21 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
         if (caller == nullptr) {
             continue;
         }
+        if (auto revIt = m_modulesByCaller.find(caller); revIt != m_modulesByCaller.end()) {
+            auto& rev = revIt->second;
+            for (std::size_t ri = 0; ri < rev.size();) {
+                if (rev[ri] == depModule) {
+                    rev.erase(rev.begin() + static_cast<std::ptrdiff_t>(ri));
+                } else {
+                    ++ri;
+                }
+            }
+            if (rev.empty()) {
+                m_modulesByCaller.erase(revIt);
+            }
+        }
         m_thinVoidByFunc.erase(caller);
+        m_thinCallByFunc.erase(caller);
         auto* impl = static_cast<asCScriptFunction*>(caller);
         if (impl->scriptData != nullptr) {
             asJITFunction curJit = impl->scriptData->jitFunction;
@@ -717,35 +765,45 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
         if (slots.empty()) {
             m_picSlotsByFunc.erase(scriptFunc);
         }
-        for (auto it = m_inlineDependents.begin(); it != m_inlineDependents.end();) {
-            auto& vec = it->second;
-            for (std::size_t idx = 0; idx < vec.size();) {
-                if (vec[idx] == scriptFunc) {
-                    vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(idx));
-                } else {
-                    ++idx;
+        if (auto revIt = m_calleesByCaller.find(scriptFunc); revIt != m_calleesByCaller.end()) {
+            for (asIScriptFunction* callee : revIt->second) {
+                auto it = m_inlineDependents.find(callee);
+                if (it == m_inlineDependents.end()) {
+                    continue;
+                }
+                auto& vec = it->second;
+                for (std::size_t idx = 0; idx < vec.size();) {
+                    if (vec[idx] == scriptFunc) {
+                        vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(idx));
+                    } else {
+                        ++idx;
+                    }
+                }
+                if (vec.empty()) {
+                    m_inlineDependents.erase(it);
                 }
             }
-            if (vec.empty()) {
-                it = m_inlineDependents.erase(it);
-            } else {
-                ++it;
-            }
+            m_calleesByCaller.erase(revIt);
         }
-        for (auto it = m_inlineModuleDeps.begin(); it != m_inlineModuleDeps.end();) {
-            auto& vec = it->second;
-            for (std::size_t idx = 0; idx < vec.size();) {
-                if (vec[idx] == scriptFunc) {
-                    vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(idx));
-                } else {
-                    ++idx;
+        if (auto revIt = m_modulesByCaller.find(scriptFunc); revIt != m_modulesByCaller.end()) {
+            for (asIScriptModule* depMod : revIt->second) {
+                auto it = m_inlineModuleDeps.find(depMod);
+                if (it == m_inlineModuleDeps.end()) {
+                    continue;
+                }
+                auto& vec = it->second;
+                for (std::size_t idx = 0; idx < vec.size();) {
+                    if (vec[idx] == scriptFunc) {
+                        vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(idx));
+                    } else {
+                        ++idx;
+                    }
+                }
+                if (vec.empty()) {
+                    m_inlineModuleDeps.erase(it);
                 }
             }
-            if (vec.empty()) {
-                it = m_inlineModuleDeps.erase(it);
-            } else {
-                ++it;
-            }
+            m_modulesByCaller.erase(revIt);
         }
         m_stats.picSites = prevPicSites;
         m_stats.inlinedCallees = prevInlined;
@@ -842,7 +900,7 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                     hotRef.store(slot->resetThreshold, std::memory_order_relaxed);
                     return 0u;
                 }
-                promoCfg.enablePolyInline = true;
+                promoCfg.enablePolyInline = (st.instabilityCount < 2u);
                 promoCfg.enableZeroBookkeepingNative = true;
                 promoCfg.enableArrayLicm = true;
                 promoCfg.enableRefcountElision = true;
@@ -1244,25 +1302,45 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     ClearPicRefsLocked(scriptFunc, jitFunc);
     InvalidateInlineDependentsLocked(scriptFunc, InlineInvalidationKind::PermanentUnload);
     InvalidateInlineModuleDependentsLocked(depMod);
-    for (auto& kv : m_inlineDependents) {
-        auto& vec = kv.second;
-        for (std::size_t i = 0; i < vec.size();) {
-            if (vec[i] == scriptFunc) {
-                vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(i));
-            } else {
-                ++i;
+    if (auto revIt = m_calleesByCaller.find(scriptFunc); revIt != m_calleesByCaller.end()) {
+        for (asIScriptFunction* callee : revIt->second) {
+            auto it = m_inlineDependents.find(callee);
+            if (it == m_inlineDependents.end()) {
+                continue;
+            }
+            auto& vec = it->second;
+            for (std::size_t i = 0; i < vec.size();) {
+                if (vec[i] == scriptFunc) {
+                    vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(i));
+                } else {
+                    ++i;
+                }
+            }
+            if (vec.empty()) {
+                m_inlineDependents.erase(it);
             }
         }
+        m_calleesByCaller.erase(revIt);
     }
-    for (auto& kv : m_inlineModuleDeps) {
-        auto& vec = kv.second;
-        for (std::size_t i = 0; i < vec.size();) {
-            if (vec[i] == scriptFunc) {
-                vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(i));
-            } else {
-                ++i;
+    if (auto revIt = m_modulesByCaller.find(scriptFunc); revIt != m_modulesByCaller.end()) {
+        for (asIScriptModule* m : revIt->second) {
+            auto it = m_inlineModuleDeps.find(m);
+            if (it == m_inlineModuleDeps.end()) {
+                continue;
+            }
+            auto& vec = it->second;
+            for (std::size_t i = 0; i < vec.size();) {
+                if (vec[i] == scriptFunc) {
+                    vec.erase(vec.begin() + static_cast<std::ptrdiff_t>(i));
+                } else {
+                    ++i;
+                }
+            }
+            if (vec.empty()) {
+                m_inlineModuleDeps.erase(it);
             }
         }
+        m_modulesByCaller.erase(revIt);
     }
     auto picIt = m_picSlotsByFunc.find(scriptFunc);
     if (picIt != m_picSlotsByFunc.end()) {

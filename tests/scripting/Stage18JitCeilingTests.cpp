@@ -780,18 +780,86 @@ void TestAdaptiveGuardMissProductionWiring() {
         jit.NotifyFrameBoundary();
     }
     for (int w = 0; w < 6; ++w) {
-        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "Mid-loop test re-warmup failed");
+        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "2x cooldown run failed");
     }
-    const auto preMidLoop = jit.GetStats();
-    const int sideMidBefore = *gSide;
-    Require(runSpec(o5, 20, ret) == ExecutionStatus::Ok, "Single active-frame mid-loop demotion call failed");
-    const auto postMidLoop = jit.GetStats();
-    Require(*gSide == sideMidBefore + 20, "Mid-loop demotion must preserve exact 20 side effects");
-    Require(postMidLoop.autoDemotions == preMidLoop.autoDemotions + 1,
-            "Single n=20 active-frame miss burst must demote cleanly mid-loop");
-    jit.NotifyFrameBoundary();
-    Require(jit.GetStats().retiredFunctions == 0 && jit.GetStats().retiredCodeBytes == 0,
-            "Mid-loop retired code must reclaim cleanly after call returns");
+    Require(jit.GetStats().autoPromotions == afterRecovery.autoPromotions,
+            "Second demotion must apply 2x exponential backoff (120 frames)");
+
+    for (int f = 0; f < 62; ++f) {
+        jit.NotifyFrameBoundary();
+    }
+    for (int w = 0; w < 6; ++w) {
+        Require(runSpec(o1, 20, ret) == ExecutionStatus::Ok, "Post-120-frame re-warmup failed");
+    }
+    const auto preDeesc = jit.GetStats();
+    Require(preDeesc.autoPromotions > afterRecovery.autoPromotions,
+            "Function must re-promote after 120-frame exponential cooldown");
+    const int sideDeescBefore = *gSide;
+    Require(runSpec(o5, 20, ret) == ExecutionStatus::Ok, "Megamorphic de-escalated burst failed");
+    const auto postDeesc = jit.GetStats();
+    Require(*gSide == sideDeescBefore + 20, "De-escalated burst must preserve exact 20 side effects");
+    Require(postDeesc.autoDemotions == preDeesc.autoDemotions && postDeesc.guardExits == preDeesc.guardExits,
+            "Megamorphic de-escalation must disable polyInline and stop guard-miss thrashing");
+
+    {
+        CeilingHost hMid;
+        ScriptEngine eMid;
+        ScriptContextPool pMid;
+        ScriptJitManager jMid;
+        std::string errMid;
+        Require(eMid.Initialize(ScriptEngineConfig{}, errMid), "eMid init failed");
+        JitOptions midOpts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+        Require(jMid.Attach(eMid.Ref(), midOpts, errMid, nullptr), "jMid attach failed");
+        BudgetConfig bcMid;
+        bcMid.budgetMs = 500;
+        bcMid.budgetSteps = 5000000;
+        Require(pMid.Attach(eMid.Ref(), hMid, bcMid, errMid), "pMid attach failed");
+        pMid.SetFastJitPolicy(true, true);
+        pMid.SetAdaptiveFaultCallback(&jMid, &ScriptJitManager::AdaptiveFaultTrampoline);
+        asIScriptModule* mMid = eMid.Ref().GetModule("m3_gmiss_mid", asGM_ALWAYS_CREATE);
+        Require(mMid != nullptr && mMid->AddScriptSection("s18gmm", kCode) >= 0 && mMid->Build() >= 0,
+                "mMid build failed");
+        Require(pMid.ResetGlobalVars(*mMid, 1, false).status == ExecutionStatus::Ok, "mMid globals failed");
+        asIScriptFunction* fnMid = mMid->GetFunctionByName("CallSpeculative");
+        asITypeInfo* t1Mid = mMid->GetTypeInfoByName("Sub1");
+        asITypeInfo* t5Mid = mMid->GetTypeInfoByName("Sub5");
+        auto* o1Mid = static_cast<asIScriptObject*>(eMid.Ref().CreateScriptObject(t1Mid));
+        auto* o5Mid = static_cast<asIScriptObject*>(eMid.Ref().CreateScriptObject(t5Mid));
+        auto runMid = [&](asIScriptObject* obj, int n) -> ExecutionStatus {
+            return pMid
+                .ExecuteFunction(*fnMid, 1, false,
+                                 [&](asIScriptContext& c) {
+                                     c.SetArgObject(0, obj);
+                                     c.SetArgDWord(1, static_cast<asDWORD>(n));
+                                 })
+                .status;
+        };
+        for (int w = 0; w < 6; ++w) {
+            Require(runMid(o1Mid, 20) == ExecutionStatus::Ok, "Mid-loop warmup failed");
+            jMid.NotifyFrameBoundary();
+        }
+        int* gSideMid = static_cast<int*>(mMid->GetAddressOfGlobalVar(mMid->GetGlobalVarIndexByName("g_sideEffects")));
+        Require(gSideMid != nullptr, "Missing mid g_sideEffects");
+        const auto preMidLoop = jMid.GetStats();
+        const int sideMidBefore = *gSideMid;
+        Require(runMid(o5Mid, 20) == ExecutionStatus::Ok, "Single active-frame mid-loop demotion call failed");
+        const auto postMidLoop = jMid.GetStats();
+        Require(*gSideMid == sideMidBefore + 20, "Mid-loop demotion must preserve exact 20 side effects");
+        Require(postMidLoop.autoDemotions == preMidLoop.autoDemotions + 1,
+                "Single n=20 active-frame miss burst must demote cleanly mid-loop");
+        jMid.NotifyFrameBoundary();
+        Require(jMid.GetStats().retiredFunctions == 0 && jMid.GetStats().retiredCodeBytes == 0,
+                "Mid-loop retired code must reclaim cleanly after call returns");
+        o1Mid->Release();
+        o5Mid->Release();
+        eMid.Ref().DiscardModule("m3_gmiss_mid");
+        pMid.EnterShutdownMode();
+        pMid.DrainAndRelease();
+        jMid.SetSuppressPromotion(true);
+        Require(eMid.Shutdown() == 0, "eMid shutdown leaked references");
+        jMid.ResetAfterEngineShutdown();
+        pMid.ResetAfterEngineShutdown();
+    }
 
     o1->Release();
     o2->Release();
@@ -1052,8 +1120,15 @@ void TestAdaptiveGuardMissProductionWiring() {
                               }).status == ExecutionStatus::Ok,
                         "custom 4th miss failed");
             }
-            Require(j2.GetStats().autoDemotions == pStart.autoDemotions + 1, "Custom threshold=4 must demote");
-            for (int f = 0; f < 8; ++f) {
+            if (cycle < 2) {
+                Require(j2.GetStats().autoDemotions == pStart.autoDemotions + 1, "Custom threshold=4 must demote");
+            } else {
+                Require(j2.GetStats().autoDemotions == pStart.autoDemotions &&
+                            j2.GetStats().guardExits == pStart.guardExits,
+                        "Megamorphic de-escalation must stop guard-miss demotions on cycle >= 2");
+            }
+            const int waitFrames = (8 << cycle);
+            for (int f = 0; f < waitFrames; ++f) {
                 j2.NotifyFrameBoundary();
             }
             Require(j2.GetStats().retiredFunctions == 0 && j2.GetStats().retiredCodeBytes == 0,
@@ -1261,8 +1336,9 @@ void TestAdaptiveInlineDependentRecovery() {
         Require(jit.QueryFunctionJitState(fA).activeTier == 1 && jit.QueryFunctionJitState(fOuter).activeTier == 1,
                 "Dependent callers must respect cooldown before re-promoting");
 
-        // Advance past cooldown and confirm full recovery of B, A, and OuterChain
-        for (int f = 0; f < 10; ++f) {
+        // Advance past exponential cooldown and confirm full recovery of B, A, and OuterChain
+        const int waitFrames = (6 << cycle) + 2;
+        for (int f = 0; f < waitFrames; ++f) {
             jit.NotifyFrameBoundary();
         }
         promoteInt(fB, 10);

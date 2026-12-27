@@ -23,24 +23,11 @@ constexpr bool IsTier2RareVmBailOpcode(asEBCInstr op) noexcept {
     case asBC_DECf:
     case asBC_INCd:
     case asBC_DECd:
-    case asBC_uTOf:
-    case asBC_fTOu:
-    case asBC_uTOd:
-    case asBC_dTOu:
+#if !defined(__x86_64__) && !defined(_M_X64)
     case asBC_i64TOi:
     case asBC_uTOi64:
     case asBC_iTOi64:
-    case asBC_fTOi64:
-    case asBC_dTOi64:
-    case asBC_fTOu64:
-    case asBC_dTOu64:
-    case asBC_i64TOf:
-    case asBC_u64TOf:
-    case asBC_i64TOd:
-    case asBC_u64TOd:
     case asBC_NEGi64:
-    case asBC_INCi64:
-    case asBC_DECi64:
     case asBC_BNOT64:
     case asBC_ADDi64:
     case asBC_SUBi64:
@@ -57,6 +44,17 @@ constexpr bool IsTier2RareVmBailOpcode(asEBCInstr op) noexcept {
     case asBC_BSRA64:
     case asBC_CMPi64:
     case asBC_CMPu64:
+#endif
+    case asBC_fTOi64:
+    case asBC_dTOi64:
+    case asBC_fTOu64:
+    case asBC_dTOu64:
+    case asBC_i64TOf:
+    case asBC_u64TOf:
+    case asBC_i64TOd:
+    case asBC_u64TOd:
+    case asBC_INCi64:
+    case asBC_DECi64:
     case asBC_POWi:
     case asBC_POWu:
     case asBC_POWf:
