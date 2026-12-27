@@ -10,16 +10,18 @@ thread_local std::vector<JitExecEvent>* g_activeEvents = nullptr;
 
 } // namespace observer_detail
 
-void RecordExecEvent(JitExecEventKind kind, asIScriptFunction* func, std::uint32_t generation,
-                     std::uint32_t siteId) noexcept {
+void RecordExecEvent(JitExecEventKind kind, asIScriptFunction* func, std::uint32_t generation, std::uint32_t siteId,
+                     std::uint16_t opcode, JitFallbackReason reason) noexcept {
     if (observer_detail::g_activeEvents != nullptr) {
-        observer_detail::g_activeEvents->push_back(JitExecEvent{kind, func, generation, siteId});
+        observer_detail::g_activeEvents->push_back(JitExecEvent{kind, func, generation, siteId, opcode, reason});
     }
 }
 
-void RecordExecEventThunk(std::uint32_t kind, asIScriptFunction* func, std::uint32_t generation,
-                          std::uint32_t siteId) noexcept {
-    RecordExecEvent(static_cast<JitExecEventKind>(kind), func, generation, siteId);
+void RecordExecEventThunk(std::uint32_t kind, asIScriptFunction* func, std::uint32_t generation, std::uint32_t siteId,
+                          std::uint32_t detail) noexcept {
+    const auto opcode = static_cast<std::uint16_t>((detail >> 8u) & 0xFFFFu);
+    const auto reason = static_cast<JitFallbackReason>(detail & 0xFFu);
+    RecordExecEvent(static_cast<JitExecEventKind>(kind), func, generation, siteId, opcode, reason);
 }
 
 ScopedExecObserver::ScopedExecObserver() noexcept : m_prev(observer_detail::g_activeEvents) {

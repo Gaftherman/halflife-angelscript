@@ -2177,19 +2177,23 @@ struct Tier2Context {
         cc.jnz(exitLabel);
     }
 
-    void EmitObsEvent(JitExecEventKind kind, std::uint32_t siteId) {
+    void EmitObsEvent(JitExecEventKind kind, std::uint32_t siteId, std::uint16_t opcode = 0u,
+                      JitFallbackReason reason = JitFallbackReason::None) {
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
         asmjit::InvokeNode* obsCall = nullptr;
-        cc.invoke(
-            asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
-            asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t>());
+        cc.invoke(asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+                  asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t,
+                                               std::uint32_t>());
         obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(kind)));
         obsCall->set_arg(1, asmjit::imm(func));
         obsCall->set_arg(2, asmjit::imm(hooks != nullptr ? hooks->codeGeneration : 0u));
         obsCall->set_arg(3, asmjit::imm(siteId));
+        obsCall->set_arg(4, asmjit::imm(PackObserverDetail(opcode, reason)));
 #else
         (void)kind;
         (void)siteId;
+        (void)opcode;
+        (void)reason;
 #endif
     }
 
@@ -4776,6 +4780,9 @@ struct Tier2Context {
 
         // Bind cold fallback before any SP mutation so VM replays from RefCpyV with zero side effects.
         cc.bind(coldFallback);
+        EmitObsEvent(JitExecEventKind::FallbackBail, static_cast<std::uint32_t>(startIdx),
+                     static_cast<std::uint16_t>(analysis.insts[startIdx].opcode),
+                     JitFallbackReason::SpeculativeGuardColdBail);
         SyncAllRegsToFrame();
         cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
         cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
@@ -4799,7 +4806,8 @@ struct Tier2Context {
 
         for (std::size_t w = 0; w < arms.size(); ++w) {
             cc.bind(armLabels[w]);
-            EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(w));
+            EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(idiom.callIntfIdx),
+                         static_cast<std::uint16_t>(asBC_CALLINTF));
             // Replace (arrPtr, idx) on stack with elem so SP matches the callee frame layout.
             cc.mov(SpSlot(4, static_cast<std::uint32_t>(kPtrBytes)), elem);
             cc.add(spPtr, asmjit::imm(4));
@@ -4981,7 +4989,8 @@ struct Tier2Context {
                 for (std::size_t w = 0; w < arms.size(); ++w) {
                     PolyArm& arm = arms[w];
                     cc.bind(armLabels[w]);
-                    EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(index));
+                    EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(index),
+                                 static_cast<std::uint16_t>(asBC_CALLINTF));
                     for (auto& ep : arm.plan.evParams) {
                         asmjit::x86::Gp wrap = cc.new_gp_ptr("t2_pi_evw");
                         ep.rawReg = cc.new_gp_ptr("t2_pi_evr");
@@ -5017,7 +5026,8 @@ struct Tier2Context {
                 }
 
                 cc.bind(typeMissFallback);
-                EmitObsEvent(JitExecEventKind::SpeculativeMiss, static_cast<std::uint32_t>(index));
+                EmitObsEvent(JitExecEventKind::SpeculativeMiss, static_cast<std::uint32_t>(index),
+                             static_cast<std::uint16_t>(asBC_CALLINTF));
                 if (config.adaptiveAuto && hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
                     asmjit::InvokeNode* missCall = nullptr;
                     cc.invoke(asmjit::Out(missCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
@@ -5075,7 +5085,8 @@ struct Tier2Context {
                 cc.mov(gExpected, asmjit::imm(expectedType));
                 cc.cmp(gOt, gExpected);
                 cc.jne(typeMissFallback);
-                EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(index));
+                EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(index),
+                             static_cast<std::uint16_t>(asBC_CALLINTF));
 
                 for (auto& ep : plan.evParams) {
                     asmjit::x86::Gp wrap = cc.new_gp_ptr("t2_pi_evw");
@@ -5102,7 +5113,8 @@ struct Tier2Context {
                 cc.jmp(done);
 
                 cc.bind(typeMissFallback);
-                EmitObsEvent(JitExecEventKind::SpeculativeMiss, static_cast<std::uint32_t>(index));
+                EmitObsEvent(JitExecEventKind::SpeculativeMiss, static_cast<std::uint32_t>(index),
+                             static_cast<std::uint16_t>(asBC_CALLINTF));
                 if (config.adaptiveAuto && hooks != nullptr && hooks->notifyAdaptiveGuardMiss != nullptr) {
                     asmjit::InvokeNode* missCall = nullptr;
                     cc.invoke(asmjit::Out(missCall), asmjit::imm(hooks->notifyAdaptiveGuardMiss),
@@ -8443,7 +8455,8 @@ struct Tier2Context {
             case asBC_POWi64:
             case asBC_POWu64: {
                 // Rare/complex opcodes bail to VM for this single instruction while keeping the function in Tier 2.
-                EmitObsEvent(JitExecEventKind::FallbackBail, static_cast<std::uint32_t>(i));
+                EmitObsEvent(JitExecEventKind::FallbackBail, static_cast<std::uint32_t>(i),
+                             static_cast<std::uint16_t>(inst.opcode), JitFallbackReason::RareOpcodeVmBail);
                 FlushVmState();
                 asmjit::x86::Gp ipReg = cc.new_gp_ptr("t2_bail_ip");
                 cc.mov(ipReg, asmjit::imm(ip));

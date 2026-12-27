@@ -300,6 +300,23 @@ def verify_manifest(path: pathlib.Path, expected_count: int) -> int:
             return 1
         seen[h] = rec["caseIndex"]
         bucket_counts[(rec["family"], rec["subcase"])] += 1
+        if "eventSeq" in rec:
+            ev = rec["eventSeq"]
+            if not isinstance(ev, dict) or not all(k in ev for k in ("warmupCalls", "exerciseReload", "exerciseFailedReload", "prePromotionOnly")):
+                print(f"[verify_fuzz_manifest] FAIL: malformed eventSeq at idx={rec['caseIndex']}", file=sys.stderr)
+                return 1
+        if "expectedContracts" in rec:
+            ec = rec["expectedContracts"]
+            if not isinstance(ec, dict) or not ec:
+                print(f"[verify_fuzz_manifest] FAIL: empty or malformed expectedContracts at idx={rec['caseIndex']}", file=sys.stderr)
+                return 1
+            for mk, mv in ec.items():
+                if not isinstance(mv, dict) or not all(k in mv for k in ("pathContract", "fallbackPolicy", "allowDemotion", "expectedBailSites", "expectedSpecSites")):
+                    print(f"[verify_fuzz_manifest] FAIL: malformed expectedContracts[{mk}] at idx={rec['caseIndex']}", file=sys.stderr)
+                    return 1
+                if mv["fallbackPolicy"] not in ("FORBIDDEN", "ALLOWED", "REQUIRED"):
+                    print(f"[verify_fuzz_manifest] FAIL: invalid fallbackPolicy={mv['fallbackPolicy']} at idx={rec['caseIndex']} {mk}", file=sys.stderr)
+                    return 1
         digest_parts.append(f"{rec['caseIndex']}:{h}:{rec['inputDigest']}:{rec['eventSeqDigest']}\n")
     if expected_count > 0 and len(seen) != expected_count:
         print(f"[verify_fuzz_manifest] FAIL: expected {expected_count} unique structures, got {len(seen)}", file=sys.stderr)

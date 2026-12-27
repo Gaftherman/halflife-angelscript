@@ -39,6 +39,8 @@
 #include "scripting/core/ScriptJitManager.h"
 #include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/jit/BytecodeAnalysis.h"
+#include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/JitExecObserver.h"
 
 namespace hl::scripting::tests::stage18_fuzz {
@@ -517,31 +519,20 @@ enum class ExcCategory : int {
     Other = 5,
 };
 
-enum class PathContractKind : int {
-    InterpreterOnly = 0,
-    Tier1Required = 1,
-    Tier1OrTier2 = 2,
-    Tier2Required = 3,
-    Tier2SpecHit = 4,
-    Tier2SpecMiss = 5,
-};
-
-const char* PathContractName(PathContractKind k) noexcept {
-    switch (k) {
-    case PathContractKind::InterpreterOnly:
-        return "M0_INTERP";
-    case PathContractKind::Tier1Required:
-        return "TIER1_PREPROMO";
-    case PathContractKind::Tier1OrTier2:
-        return "TIER1_OR_TIER2";
-    case PathContractKind::Tier2Required:
-        return "TIER2_LIVE_GEN";
-    case PathContractKind::Tier2SpecHit:
-        return "TIER2_SPEC_HIT";
-    case PathContractKind::Tier2SpecMiss:
-        return "TIER2_SPEC_MISS";
+bool IsCfgBranchOp(asEBCInstr op) noexcept {
+    switch (op) {
+    case asBC_JMP:
+    case asBC_JZ:
+    case asBC_JNZ:
+    case asBC_JS:
+    case asBC_JNS:
+    case asBC_JP:
+    case asBC_JNP:
+    case asBC_JLowZ:
+    case asBC_JLowNZ:
+        return true;
     default:
-        return "UNKNOWN";
+        return false;
     }
 }
 
@@ -620,6 +611,102 @@ struct OwnershipSnapshot {
     bool gcInstrumented = false;
 };
 
+struct BailSiteExpectation {
+    std::uint32_t siteId = 0;
+    std::uint16_t opcode = 0;
+    jit::JitFallbackReason reason = jit::JitFallbackReason::None;
+    bool requiredOnTakenPath = false;
+};
+
+struct ObservedBailEvent {
+    std::uint32_t siteId = 0;
+    std::uint16_t opcode = 0;
+    jit::JitFallbackReason reason = jit::JitFallbackReason::None;
+};
+
+struct ObservedSpecEvent {
+    std::uint32_t siteId = 0;
+    std::uint16_t opcode = 0;
+};
+
+enum class FallbackPolicy : int {
+    Forbidden = 0,
+    Allowed = 1,
+    Required = 2,
+};
+
+const char* FallbackPolicyName(FallbackPolicy fp) noexcept {
+    switch (fp) {
+    case FallbackPolicy::Forbidden:
+        return "FORBIDDEN";
+    case FallbackPolicy::Allowed:
+        return "ALLOWED";
+    case FallbackPolicy::Required:
+        return "REQUIRED";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+const char* FallbackReasonName(jit::JitFallbackReason r) noexcept {
+    switch (r) {
+    case jit::JitFallbackReason::None:
+        return "None";
+    case jit::JitFallbackReason::RareOpcodeVmBail:
+        return "RareOpcodeVmBail";
+    case jit::JitFallbackReason::SpeculativeGuardColdBail:
+        return "SpeculativeGuardColdBail";
+    case jit::JitFallbackReason::AdaptiveDemotion:
+        return "AdaptiveDemotion";
+    case jit::JitFallbackReason::Tier1CompileFallback:
+        return "Tier1CompileFallback";
+    case jit::JitFallbackReason::UnexpectedBail:
+        return "UnexpectedBail";
+    default:
+        return "Unknown";
+    }
+}
+
+enum class PathContractKind : int {
+    InterpreterOnly = 0,
+    Tier1Required = 1,
+    Tier1OrTier2 = 2,
+    Tier2Required = 3,
+    Tier2SpecHit = 4,
+    Tier2SpecMiss = 5,
+};
+
+const char* PathContractName(PathContractKind k) noexcept {
+    switch (k) {
+    case PathContractKind::InterpreterOnly:
+        return "M0_INTERP";
+    case PathContractKind::Tier1Required:
+        return "TIER1_PREPROMO";
+    case PathContractKind::Tier1OrTier2:
+        return "TIER1_OR_TIER2";
+    case PathContractKind::Tier2Required:
+        return "TIER2_LIVE_GEN";
+    case PathContractKind::Tier2SpecHit:
+        return "TIER2_SPEC_HIT";
+    case PathContractKind::Tier2SpecMiss:
+        return "TIER2_SPEC_MISS";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+struct FuzzCase;
+PathContractKind ExpectedPathFor(const FuzzCase& fc, JitMode mode) noexcept;
+
+struct ExpectedPathContract {
+    bool populated = false;
+    PathContractKind kind = PathContractKind::InterpreterOnly;
+    FallbackPolicy fallbackPolicy = FallbackPolicy::Forbidden;
+    bool allowDemotion = false;
+    std::vector<BailSiteExpectation> expectedBailSites;
+    std::vector<std::uint32_t> expectedSpecSites;
+};
+
 struct ObservedPath {
     bool observed = false;
     int activeTier = 0;
@@ -632,9 +719,14 @@ struct ObservedPath {
     std::uint32_t specHits = 0;
     std::uint32_t specMisses = 0;
     std::uint32_t fallbackBails = 0;
+    std::uint32_t demotions = 0;
+    std::uint32_t tier1CompileFallbacks = 0;
     std::uint32_t otherFuncTier2Entries = 0;
     std::uint32_t warmupCallsUsed = 0;
     bool osrFailed = false;
+    std::vector<ObservedBailEvent> bailEvents;
+    std::vector<ObservedSpecEvent> specHitEvents;
+    std::vector<ObservedSpecEvent> specMissEvents;
 };
 
 struct RunOutcome {
@@ -650,6 +742,7 @@ struct RunOutcome {
     std::vector<TraceRecord> trace;
     OwnershipSnapshot ownership;
     ObservedPath path;
+    ExpectedPathContract expectedContract;
     std::size_t compiledFuncs = 0;
     std::size_t tier2Funcs = 0;
 };
@@ -899,15 +992,165 @@ PathContractKind ExpectedPathFor(const FuzzCase& fc, JitMode mode) noexcept {
     return PathContractKind::Tier2Required;
 }
 
-bool CheckPathContract(PathContractKind contract, const ObservedPath& p, std::string& outErr) {
+ExpectedPathContract BuildExpectedPathContract(const FuzzCase& fc, JitMode mode, asIScriptFunction* entryFn) {
+    ExpectedPathContract c;
+    c.populated = true;
+    c.kind = ExpectedPathFor(fc, mode);
+    c.allowDemotion = (mode == JitMode::AdaptiveAuto && fc.expectException);
+    if (c.kind == PathContractKind::InterpreterOnly || c.kind == PathContractKind::Tier1Required ||
+        entryFn == nullptr) {
+        c.fallbackPolicy = FallbackPolicy::Forbidden;
+        return c;
+    }
+    jit::JitConfig cfg;
+    jit::FunctionAnalysis fa;
+    if (!jit::AnalyzeBytecode(entryFn, cfg, fa) || fa.insts.empty()) {
+        c.fallbackPolicy = FallbackPolicy::Forbidden;
+        return c;
+    }
+    asUINT bcLen = 0;
+    const asDWORD* bc = entryFn->GetByteCode(&bcLen);
+    const std::size_t n = fa.insts.size();
+    std::vector<std::vector<std::size_t>> succs(n);
+    std::vector<std::size_t> retNodes;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& inst = fa.insts[i];
+        const asEBCInstr op = inst.opcode;
+        if (op == asBC_RET) {
+            retNodes.push_back(i);
+            continue;
+        }
+        if (op == asBC_JMPP && bc != nullptr) {
+            std::size_t j = i + 1;
+            while (j < n && fa.insts[j].opcode == asBC_JMP) {
+                const auto& jmp = fa.insts[j];
+                const int rel = (jmp.wordOffset + 1 < bcLen)
+                                    ? static_cast<int>(static_cast<std::int32_t>(bc[jmp.wordOffset + 1]))
+                                    : 0;
+                const std::int64_t tgt = static_cast<std::int64_t>(jmp.wordOffset) + jmp.sizeWords + rel;
+                if (tgt >= 0) {
+                    auto it = fa.wordOffsetToInst.find(static_cast<std::size_t>(tgt));
+                    if (it != fa.wordOffsetToInst.end()) {
+                        succs[i].push_back(it->second);
+                    }
+                }
+                ++j;
+            }
+            continue;
+        }
+        if (IsCfgBranchOp(op) && bc != nullptr) {
+            const int rel = (inst.wordOffset + 1 < bcLen)
+                                ? static_cast<int>(static_cast<std::int32_t>(bc[inst.wordOffset + 1]))
+                                : 0;
+            const std::int64_t tgt = static_cast<std::int64_t>(inst.wordOffset) + inst.sizeWords + rel;
+            if (tgt >= 0) {
+                auto it = fa.wordOffsetToInst.find(static_cast<std::size_t>(tgt));
+                if (it != fa.wordOffsetToInst.end()) {
+                    succs[i].push_back(it->second);
+                }
+            }
+            if (op != asBC_JMP && i + 1 < n) {
+                succs[i].push_back(i + 1);
+            }
+            continue;
+        }
+        if (i + 1 < n) {
+            succs[i].push_back(i + 1);
+        }
+    }
+
+    auto reachesRetWithout = [&](std::size_t skipIdx) -> bool {
+        if (skipIdx == 0) {
+            return false;
+        }
+        std::vector<std::uint8_t> vis(n, 0);
+        std::vector<std::size_t> q;
+        q.push_back(0);
+        vis[0] = 1;
+        while (!q.empty()) {
+            const std::size_t cur = q.back();
+            q.pop_back();
+            if (fa.insts[cur].opcode == asBC_RET) {
+                return true;
+            }
+            for (std::size_t nx : succs[cur]) {
+                if (nx == skipIdx || vis[nx] != 0) {
+                    continue;
+                }
+                vis[nx] = 1;
+                q.push_back(nx);
+            }
+        }
+        return false;
+    };
+
+    std::size_t entryBlockEnd = n;
+    for (std::size_t i = 0; i < n; ++i) {
+        const asEBCInstr op = fa.insts[i].opcode;
+        if (op == asBC_RET || op == asBC_JMPP || IsCfgBranchOp(op)) {
+            entryBlockEnd = i;
+            break;
+        }
+    }
+
+    bool anyRequired = false;
+    bool anyConditional = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const asEBCInstr op = fa.insts[i].opcode;
+        if (op == asBC_CALLINTF) {
+            c.expectedSpecSites.push_back(static_cast<std::uint32_t>(i));
+            const std::size_t winStart = (i >= 10) ? (i - 10) : 0;
+            for (std::size_t k = winStart; k < i; ++k) {
+                if (fa.insts[k].opcode == asBC_RefCpyV || fa.insts[k].opcode == asBC_REFCPY) {
+                    c.expectedBailSites.push_back(BailSiteExpectation{
+                        static_cast<std::uint32_t>(k), static_cast<std::uint16_t>(fa.insts[k].opcode),
+                        jit::JitFallbackReason::SpeculativeGuardColdBail, false});
+                    anyConditional = true;
+                }
+            }
+        }
+        if (jit::IsTier2RareVmBailOpcode(op)) {
+            const bool inEntryBlock = (i < entryBlockEnd);
+            const bool postDomRet = (!fc.expectException && !retNodes.empty() && !reachesRetWithout(i));
+            const bool required = (inEntryBlock || postDomRet) && (c.kind != PathContractKind::Tier1OrTier2);
+            c.expectedBailSites.push_back(BailSiteExpectation{static_cast<std::uint32_t>(i),
+                                                              static_cast<std::uint16_t>(op),
+                                                              jit::JitFallbackReason::RareOpcodeVmBail, required});
+            if (required) {
+                anyRequired = true;
+            } else {
+                anyConditional = true;
+            }
+        }
+    }
+
+    if (anyRequired) {
+        c.fallbackPolicy = FallbackPolicy::Required;
+    } else if (anyConditional) {
+        c.fallbackPolicy = FallbackPolicy::Allowed;
+    } else {
+        c.fallbackPolicy = FallbackPolicy::Forbidden;
+    }
+    return c;
+}
+
+bool CheckPathContract(const ExpectedPathContract& exp, const ObservedPath& p, std::string& outErr) {
     if (!p.observed) {
         outErr = "Missing execution observer data";
         return false;
     }
-    switch (contract) {
+    if (!exp.allowDemotion && p.demotions > 0) {
+        outErr = "Unexpected adaptive demotion observed count=" + std::to_string(p.demotions);
+        return false;
+    }
+    switch (exp.kind) {
     case PathContractKind::InterpreterOnly:
         if (p.tier1Entries != 0 || p.tier2Entries != 0 || p.thinEntries != 0) {
             outErr = "Interpreter mode executed JIT entry";
+            return false;
+        }
+        if (!p.bailEvents.empty() || p.tier1CompileFallbacks != 0) {
+            outErr = "Interpreter mode emitted unexpected fallback event";
             return false;
         }
         return true;
@@ -916,13 +1159,17 @@ bool CheckPathContract(PathContractKind contract, const ObservedPath& p, std::st
             outErr = "Expected Tier1Entry only on pre-promotion case";
             return false;
         }
+        if (!p.bailEvents.empty() || p.tier1CompileFallbacks != 0) {
+            outErr = "Pre-promotion Tier 1 case emitted unexpected Tier 2 fallback";
+            return false;
+        }
         return true;
     case PathContractKind::Tier1OrTier2:
         if (p.tier1Entries == 0 && p.tier2LiveGenEntries == 0) {
             outErr = "Expected target Tier1Entry or live-gen Tier2Entry, got 0";
             return false;
         }
-        return true;
+        break;
     case PathContractKind::Tier2Required:
         if (p.tier2StaleGenEntries > 0) {
             outErr = "Observed stale-generation Tier2Entry";
@@ -933,22 +1180,102 @@ bool CheckPathContract(PathContractKind contract, const ObservedPath& p, std::st
                                                    : "Expected live-gen Tier2Entry for target function, got 0";
             return false;
         }
-        return true;
+        break;
     case PathContractKind::Tier2SpecHit:
         if (p.tier2StaleGenEntries > 0 || p.tier2LiveGenEntries == 0 || p.specHits == 0) {
             outErr = "Expected live-gen Tier2 entry and SpeculativeHit without stale gen";
             return false;
         }
-        return true;
+        break;
     case PathContractKind::Tier2SpecMiss:
         if (p.tier2StaleGenEntries > 0 || p.tier2LiveGenEntries == 0 || p.specMisses == 0) {
             outErr = "Expected live-gen Tier2 entry and SpeculativeMiss without stale gen";
             return false;
         }
-        return true;
+        break;
+    default:
+        outErr = "Unknown path contract";
+        return false;
     }
-    outErr = "Unknown path contract";
-    return false;
+
+    auto findExpectedBail = [&](const ObservedBailEvent& ev) -> const BailSiteExpectation* {
+        for (const auto& b : exp.expectedBailSites) {
+            if (b.siteId == ev.siteId && b.opcode == ev.opcode && b.reason == ev.reason) {
+                return &b;
+            }
+        }
+        return nullptr;
+    };
+
+    if (exp.fallbackPolicy == FallbackPolicy::Forbidden) {
+        if (!p.bailEvents.empty()) {
+            const auto& ev = p.bailEvents[0];
+            outErr = "Unexpected FallbackBail under FORBIDDEN policy at siteId=" + std::to_string(ev.siteId) +
+                     " opcode=" + std::to_string(ev.opcode) + " reason=" + FallbackReasonName(ev.reason);
+            return false;
+        }
+    } else {
+        for (const auto& ev : p.bailEvents) {
+            if (findExpectedBail(ev) == nullptr) {
+                outErr =
+                    "FallbackBail did not match any declared site/opcode/reason: siteId=" + std::to_string(ev.siteId) +
+                    " opcode=" + std::to_string(ev.opcode) + " reason=" + FallbackReasonName(ev.reason);
+                return false;
+            }
+        }
+        if (exp.fallbackPolicy == FallbackPolicy::Required && exp.kind != PathContractKind::Tier1OrTier2) {
+            bool matchedRequired = false;
+            for (const auto& ev : p.bailEvents) {
+                const auto* b = findExpectedBail(ev);
+                if (b != nullptr && b->requiredOnTakenPath) {
+                    matchedRequired = true;
+                    break;
+                }
+            }
+            if (!matchedRequired) {
+                outErr = "Missing required FallbackBail matching declared site/opcode/reason";
+                return false;
+            }
+        }
+    }
+
+    if (!exp.expectedSpecSites.empty() || !p.specHitEvents.empty() || !p.specMissEvents.empty()) {
+        auto isExpectedSpecSite = [&](const ObservedSpecEvent& ev) -> bool {
+            if (ev.opcode != static_cast<std::uint16_t>(asBC_CALLINTF)) {
+                return false;
+            }
+            for (std::uint32_t s : exp.expectedSpecSites) {
+                if (s == ev.siteId) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (const auto& ev : p.specHitEvents) {
+            if (!isExpectedSpecSite(ev)) {
+                outErr = "SpeculativeHit from unexpected siteId=" + std::to_string(ev.siteId) +
+                         " opcode=" + std::to_string(ev.opcode);
+                return false;
+            }
+        }
+        for (const auto& ev : p.specMissEvents) {
+            if (!isExpectedSpecSite(ev)) {
+                outErr = "SpeculativeMiss from unexpected siteId=" + std::to_string(ev.siteId) +
+                         " opcode=" + std::to_string(ev.opcode);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool CheckPathContract(PathContractKind contract, const ObservedPath& p, std::string& outErr) {
+    ExpectedPathContract exp;
+    exp.populated = true;
+    exp.kind = contract;
+    exp.fallbackPolicy = FallbackPolicy::Forbidden;
+    exp.allowDemotion = false;
+    return CheckPathContract(exp, p, outErr);
 }
 
 int CountLines(const std::string& s) noexcept {
@@ -1713,6 +2040,7 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
     }
 
     ExecutionResult res;
+    out.expectedContract = BuildExpectedPathContract(fc, mode, entryFn);
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     const jit::FunctionJitStateSnapshot statePre = jit.QueryFunctionJitState(entryFn);
     {
@@ -1742,12 +2070,20 @@ RunOutcome ExecuteCase(const FuzzCase& fc, JitMode mode) {
             } else if (ev.kind == jit::JitExecEventKind::SpeculativeHit && ev.func == entryFn &&
                        ev.generation == statePre.codeGeneration) {
                 ++out.path.specHits;
+                out.path.specHitEvents.push_back(ObservedSpecEvent{ev.siteId, ev.opcode});
             } else if (ev.kind == jit::JitExecEventKind::SpeculativeMiss && ev.func == entryFn &&
                        ev.generation == statePre.codeGeneration) {
                 ++out.path.specMisses;
-            } else if (ev.kind == jit::JitExecEventKind::FallbackBail && ev.func == entryFn &&
-                       ev.generation == statePre.codeGeneration) {
-                ++out.path.fallbackBails;
+                out.path.specMissEvents.push_back(ObservedSpecEvent{ev.siteId, ev.opcode});
+            } else if (ev.kind == jit::JitExecEventKind::FallbackBail && ev.func == entryFn) {
+                if (ev.reason == jit::JitFallbackReason::Tier1CompileFallback) {
+                    ++out.path.tier1CompileFallbacks;
+                } else if (ev.generation == statePre.codeGeneration) {
+                    ++out.path.fallbackBails;
+                    out.path.bailEvents.push_back(ObservedBailEvent{ev.siteId, ev.opcode, ev.reason});
+                }
+            } else if (ev.kind == jit::JitExecEventKind::Demotion && ev.func == entryFn) {
+                ++out.path.demotions;
             }
         }
     }
@@ -2126,19 +2462,95 @@ void VerifyParity(ExecLedger& ledger, const FuzzCase& fc, JitMode mode, const Ru
     }
 }
 
+std::string SerializeContractJson(const ExpectedPathContract& c) {
+    std::ostringstream os;
+    os << "{\"pathContract\":\"" << PathContractName(c.kind) << "\",\"fallbackPolicy\":\""
+       << FallbackPolicyName(c.fallbackPolicy) << "\",\"allowDemotion\":" << (c.allowDemotion ? "true" : "false")
+       << ",\"expectedBailSites\":[";
+    for (std::size_t i = 0; i < c.expectedBailSites.size(); ++i) {
+        if (i > 0) {
+            os << ",";
+        }
+        const auto& b = c.expectedBailSites[i];
+        os << "{\"siteId\":" << b.siteId << ",\"opcode\":" << b.opcode << ",\"reason\":\""
+           << FallbackReasonName(b.reason) << "\",\"required\":" << (b.requiredOnTakenPath ? "true" : "false") << "}";
+    }
+    os << "],\"expectedSpecSites\":[";
+    for (std::size_t i = 0; i < c.expectedSpecSites.size(); ++i) {
+        if (i > 0) {
+            os << ",";
+        }
+        os << c.expectedSpecSites[i];
+    }
+    os << "]}";
+    return os.str();
+}
+
+std::string SerializePathEvidenceLine(const FuzzCase& fc, JitMode mode, const RunOutcome& r) {
+    std::ostringstream os;
+    os << "{\"caseIndex\":" << fc.caseIndex << ",\"family\":" << fc.family << ",\"subcase\":" << fc.subcase
+       << ",\"transform\":" << fc.transform << ",\"mode\":\"m" << static_cast<int>(mode)
+       << "\",\"liveGeneration\":" << r.path.liveGeneration << ",\"activeTier\":" << r.path.activeTier
+       << ",\"expected\":" << SerializeContractJson(r.expectedContract)
+       << ",\"observed\":{\"t1\":" << r.path.tier1Entries << ",\"t2live\":" << r.path.tier2LiveGenEntries
+       << ",\"t2stale\":" << r.path.tier2StaleGenEntries << ",\"demotions\":" << r.path.demotions << ",\"bails\":[";
+    for (std::size_t i = 0; i < r.path.bailEvents.size(); ++i) {
+        if (i > 0) {
+            os << ",";
+        }
+        const auto& ev = r.path.bailEvents[i];
+        os << "{\"siteId\":" << ev.siteId << ",\"opcode\":" << ev.opcode << ",\"reason\":\""
+           << FallbackReasonName(ev.reason) << "\"}";
+    }
+    os << "],\"specHits\":[";
+    for (std::size_t i = 0; i < r.path.specHitEvents.size(); ++i) {
+        if (i > 0) {
+            os << ",";
+        }
+        os << "{\"siteId\":" << r.path.specHitEvents[i].siteId << ",\"opcode\":" << r.path.specHitEvents[i].opcode
+           << "}";
+    }
+    os << "],\"specMisses\":[";
+    for (std::size_t i = 0; i < r.path.specMissEvents.size(); ++i) {
+        if (i > 0) {
+            os << ",";
+        }
+        os << "{\"siteId\":" << r.path.specMissEvents[i].siteId << ",\"opcode\":" << r.path.specMissEvents[i].opcode
+           << "}";
+    }
+    os << "]}}";
+    return os.str();
+}
+
 void WriteManifest(const std::string& path, std::uint32_t seed, const std::vector<FuzzCase>& corpus,
-                   const std::string& corpusDigest) {
+                   const std::string& corpusDigest, const std::vector<std::array<ExpectedPathContract, 4>>& contracts) {
     std::ofstream out(path, std::ios::trunc);
     Require(out.is_open(), "Cannot open --export-manifest: " + path);
     out << "{\"type\":\"header\",\"rev\":\"" << kGeneratorRevision << "\",\"seed\":" << seed
         << ",\"count\":" << corpus.size() << ",\"corpusDigest\":\"" << corpusDigest << "\"}\n";
-    for (const auto& fc : corpus) {
+    for (std::size_t idx = 0; idx < corpus.size(); ++idx) {
+        const auto& fc = corpus[idx];
         out << "{\"type\":\"case\",\"caseIndex\":" << fc.caseIndex << ",\"family\":" << fc.family
             << ",\"subcase\":" << fc.subcase << ",\"canonicalId\":\"" << fc.canonicalId << "\",\"inputDigest\":\""
-            << fc.inputDigest << "\",\"eventSeqDigest\":\"" << fc.eventSeqDigest << "\",\"argN\":" << fc.argN
-            << ",\"argF\":" << fc.argF << ",\"expectException\":" << (fc.expectException ? "true" : "false")
-            << ",\"expectedExcCategory\":\"" << ExcCategoryName(fc.expectedExcCategory)
-            << "\",\"expectedExcLine\":" << fc.expectedExcLine
+            << fc.inputDigest << "\",\"eventSeqDigest\":\"" << fc.eventSeqDigest
+            << "\",\"eventSeq\":{\"warmupCalls\":" << fc.warmupCalls
+            << ",\"exerciseReload\":" << (fc.exerciseReload ? "true" : "false")
+            << ",\"exerciseFailedReload\":" << (fc.exerciseFailedReload ? "true" : "false")
+            << ",\"prePromotionOnly\":" << (fc.prePromotionOnly ? "true" : "false") << "},\"expectedContracts\":{";
+        bool firstC = true;
+        for (int mi = 0; mi < 4; ++mi) {
+            if (!contracts[idx][mi].populated) {
+                continue;
+            }
+            if (!firstC) {
+                out << ",";
+            }
+            firstC = false;
+            out << "\"m" << mi << "\":" << SerializeContractJson(contracts[idx][mi]);
+        }
+        out << "},\"argN\":" << fc.argN << ",\"argF\":" << fc.argF
+            << ",\"expectException\":" << (fc.expectException ? "true" : "false") << ",\"expectedExcCategory\":\""
+            << ExcCategoryName(fc.expectedExcCategory) << "\",\"expectedExcLine\":" << fc.expectedExcLine
             << ",\"prePromotionOnly\":" << (fc.prePromotionOnly ? "true" : "false") << ",\"source\":\""
             << JsonEscape(fc.source) << "\"}\n";
     }
@@ -2254,6 +2666,63 @@ void RunSelfTest() {
         warmupOnly.liveGeneration = 1;
         Require(!CheckPathContract(PathContractKind::Tier2Required, warmupOnly, err),
                 "F2 warmup-only control must fail");
+        // Missing required fallback
+        ExpectedPathContract reqBail;
+        reqBail.populated = true;
+        reqBail.kind = PathContractKind::Tier2Required;
+        reqBail.fallbackPolicy = FallbackPolicy::Required;
+        reqBail.expectedBailSites.push_back(BailSiteExpectation{12u, static_cast<std::uint16_t>(asBC_uTOf),
+                                                                jit::JitFallbackReason::RareOpcodeVmBail, true});
+        ObservedPath noBail;
+        noBail.observed = true;
+        noBail.activeTier = 2;
+        noBail.liveGeneration = 1;
+        noBail.tier2Entries = 1;
+        noBail.tier2LiveGenEntries = 1;
+        Require(!CheckPathContract(reqBail, noBail, err), "F2 missing required fallback must fail");
+        // Unexpected fallback under FORBIDDEN
+        ExpectedPathContract forbidBail;
+        forbidBail.populated = true;
+        forbidBail.kind = PathContractKind::Tier2Required;
+        forbidBail.fallbackPolicy = FallbackPolicy::Forbidden;
+        ObservedPath hasBail = noBail;
+        hasBail.fallbackBails = 1;
+        hasBail.bailEvents.push_back(
+            ObservedBailEvent{12u, static_cast<std::uint16_t>(asBC_uTOf), jit::JitFallbackReason::RareOpcodeVmBail});
+        Require(!CheckPathContract(forbidBail, hasBail, err), "F2 unexpected fallback under FORBIDDEN must fail");
+        // Wrong siteId fallback
+        ObservedPath wrongSiteBail = noBail;
+        wrongSiteBail.fallbackBails = 1;
+        wrongSiteBail.bailEvents.push_back(
+            ObservedBailEvent{99u, static_cast<std::uint16_t>(asBC_uTOf), jit::JitFallbackReason::RareOpcodeVmBail});
+        Require(!CheckPathContract(reqBail, wrongSiteBail, err), "F2 wrong siteId fallback must fail");
+        // Wrong opcode or reason fallback
+        ObservedPath wrongOpBail = noBail;
+        wrongOpBail.fallbackBails = 1;
+        wrongOpBail.bailEvents.push_back(
+            ObservedBailEvent{12u, static_cast<std::uint16_t>(asBC_ALLOC), jit::JitFallbackReason::RareOpcodeVmBail});
+        Require(!CheckPathContract(reqBail, wrongOpBail, err), "F2 wrong opcode fallback must fail");
+        ObservedPath wrongReasonBail = noBail;
+        wrongReasonBail.fallbackBails = 1;
+        wrongReasonBail.bailEvents.push_back(ObservedBailEvent{12u, static_cast<std::uint16_t>(asBC_uTOf),
+                                                               jit::JitFallbackReason::SpeculativeGuardColdBail});
+        Require(!CheckPathContract(reqBail, wrongReasonBail, err), "F2 wrong reason fallback must fail");
+        // Valid required fallback passes
+        Require(CheckPathContract(reqBail, hasBail, err), "F2 exact matching required fallback must pass");
+        // Wrong siteId SpeculativeHit
+        ExpectedPathContract specExp;
+        specExp.populated = true;
+        specExp.kind = PathContractKind::Tier2SpecHit;
+        specExp.fallbackPolicy = FallbackPolicy::Forbidden;
+        specExp.expectedSpecSites.push_back(24u);
+        ObservedPath wrongSpec = noBail;
+        wrongSpec.specHits = 1;
+        wrongSpec.specHitEvents.push_back(ObservedSpecEvent{77u, static_cast<std::uint16_t>(asBC_CALLINTF)});
+        Require(!CheckPathContract(specExp, wrongSpec, err), "F2 SpeculativeHit from wrong siteId must fail");
+        // Unexpected adaptive demotion on stable case
+        ObservedPath demoted = noBail;
+        demoted.demotions = 1;
+        Require(!CheckPathContract(forbidBail, demoted, err), "F2 unexpected adaptive demotion must fail");
     }
     // F4 strict trace comparison negative controls + valid OFF/ON match
     {
@@ -2408,6 +2877,7 @@ struct BucketStats {
     int specHits = 0;
     int specMisses = 0;
     int fallbackBails = 0;
+    int demotions = 0;
     int rejected = 0;
 };
 
@@ -2423,6 +2893,7 @@ int main(int argc, char** argv) {
     std::string exportTracesPath;
     std::string compareTracesPath;
     std::string exportManifestPath;
+    std::string pathEvidencePath;
     std::string coverageReportPath;
     std::string modeFilter = "all";
     bool runSelfTest = false;
@@ -2455,6 +2926,9 @@ int main(int argc, char** argv) {
         } else if (arg == "--export-manifest") {
             Require(i + 1 < argc && argv[i + 1][0] != '\0', "Missing value for --export-manifest");
             exportManifestPath = argv[++i];
+        } else if (arg == "--path-evidence") {
+            Require(i + 1 < argc && argv[i + 1][0] != '\0', "Missing value for --path-evidence");
+            pathEvidencePath = argv[++i];
         } else if (arg == "--coverage-report" && i + 1 < argc) {
             coverageReportPath = argv[++i];
         } else if (arg == "--mode" && i + 1 < argc) {
@@ -2486,8 +2960,11 @@ int main(int argc, char** argv) {
     const std::string corpusDigest = ComputeCorpusDigest(corpus);
     const std::string expectedTraceHdr = MakeTraceHeader(seed, count, modeFilter, corpusDigest, BuildPatchTag());
 
-    if (!exportManifestPath.empty()) {
-        WriteManifest(exportManifestPath, seed, corpus, corpusDigest);
+    std::vector<std::array<ExpectedPathContract, 4>> caseContracts(corpus.size());
+    std::ofstream pathEvOut;
+    if (!pathEvidencePath.empty()) {
+        pathEvOut.open(pathEvidencePath, std::ios::trunc);
+        Require(pathEvOut.is_open(), "Cannot open --path-evidence file: " + pathEvidencePath);
     }
 
     std::ofstream exportOut;
@@ -2524,21 +3001,27 @@ int main(int argc, char** argv) {
         b.specHits += static_cast<int>(r.path.specHits > 0 ? 1 : 0);
         b.specMisses += static_cast<int>(r.path.specMisses > 0 ? 1 : 0);
         b.fallbackBails += static_cast<int>(r.path.fallbackBails > 0 ? 1 : 0);
+        b.demotions += static_cast<int>(r.path.demotions > 0 ? 1 : 0);
         if (mode == JitMode::MaxPerf) {
             totalTier2LiveM2 += r.path.tier2LiveGenEntries;
         } else if (mode == JitMode::AdaptiveAuto) {
             totalTier2LiveM3 += r.path.tier2LiveGenEntries;
         }
+        if (pathEvOut.is_open()) {
+            pathEvOut << SerializePathEvidenceLine(fc, mode, r) << "\n";
+        }
         if (checkFastPath) {
             std::string pathErr;
-            const PathContractKind contract = ExpectedPathFor(fc, mode);
-            if (!CheckPathContract(contract, r.path, pathErr)) {
+            if (!CheckPathContract(r.expectedContract, r.path, pathErr)) {
                 Require(false, fc.name + " transform=" + std::to_string(fc.transform) + " mode=" + std::to_string(mi) +
-                                   " contract=" + PathContractName(contract) + " activeTier=" +
-                                   std::to_string(r.path.activeTier) + " t1=" + std::to_string(r.path.tier1Entries) +
-                                   " t2=" + std::to_string(r.path.tier2Entries) +
+                                   " contract=" + PathContractName(r.expectedContract.kind) +
+                                   " fallbackPolicy=" + FallbackPolicyName(r.expectedContract.fallbackPolicy) +
+                                   " activeTier=" + std::to_string(r.path.activeTier) + " t1=" +
+                                   std::to_string(r.path.tier1Entries) + " t2=" + std::to_string(r.path.tier2Entries) +
                                    " t2live=" + std::to_string(r.path.tier2LiveGenEntries) +
                                    " t2stale=" + std::to_string(r.path.tier2StaleGenEntries) +
+                                   " bails=" + std::to_string(r.path.fallbackBails) +
+                                   " demotions=" + std::to_string(r.path.demotions) +
                                    " osrFailed=" + std::to_string(r.path.osrFailed ? 1 : 0) +
                                    " warmup=" + std::to_string(r.path.warmupCallsUsed) + ": " + pathErr);
             }
@@ -2550,6 +3033,7 @@ int main(int argc, char** argv) {
 
     for (const FuzzCase& fc : corpus) {
         const RunOutcome ref = RunMeasuredCase(ledger, fc, JitMode::Off, ExecKind::Base);
+        caseContracts[fc.caseIndex][0] = ref.expectedContract;
         recordPathAndCheck(fc, JitMode::Off, ref);
         VerifyParity(ledger, fc, JitMode::Off, ref, ref, dumpDir);
         const std::string lineM0 = SerializeTraceLine(fc, JitMode::Off, ref);
@@ -2568,6 +3052,7 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 const RunOutcome r = RunMeasuredCase(ledger, fc, m, ExecKind::Base);
+                caseContracts[fc.caseIndex][mi] = r.expectedContract;
                 recordPathAndCheck(fc, m, r);
                 VerifyParity(ledger, fc, m, ref, r, dumpDir);
                 const std::string lineM = SerializeTraceLine(fc, m, r);
@@ -2595,8 +3080,7 @@ int main(int argc, char** argv) {
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                     if (checkFastPath) {
                         std::string pathErr;
-                        const PathContractKind contract = ExpectedPathFor(alignedMeta, m);
-                        if (!CheckPathContract(contract, mr.path, pathErr)) {
+                        if (!CheckPathContract(mr.expectedContract, mr.path, pathErr)) {
                             Require(false, "Metamorphic path check failed on " + alignedMeta.name +
                                                " mode=" + std::to_string(static_cast<int>(m)) + ": " + pathErr);
                         }
@@ -2605,6 +3089,14 @@ int main(int argc, char** argv) {
                 }
             }
         }
+    }
+
+    if (!exportManifestPath.empty()) {
+        WriteManifest(exportManifestPath, seed, corpus, corpusDigest, caseContracts);
+    }
+    if (pathEvOut.is_open()) {
+        pathEvOut.flush();
+        Require(pathEvOut.good(), "Failed flushing --path-evidence stream: " + pathEvidencePath);
     }
 
     if (exportOut.is_open()) {
@@ -2632,8 +3124,8 @@ int main(int argc, char** argv) {
     std::ostringstream tbl;
     tbl << "# Stage 18.8-v3 Observed Execution Coverage (rev=" << kGeneratorRevision << " seed=" << seed
         << " corpus=" << corpusDigest.substr(0, 16) << ")\n"
-        << "| Family | Subcase | M0 exec | M1 exec/t1/t2 | M2 exec/t2live/hit/miss/bail | M3 exec/t1/t2live/hit/miss "
-           "|\n"
+        << "| Family | Subcase | M0 exec | M1 exec/t1/t2 | M2 exec/t2live/hit/miss/bail | M3 "
+           "exec/t1/t2live/hit/miss/bail/demote |\n"
         << "| --- | --- | ---: | ---: | ---: | ---: |\n";
     for (int f = 0; f < kNumFamilies; ++f) {
         for (int s = 0; s < kSubcasesPerFamily; ++s) {
@@ -2644,7 +3136,8 @@ int main(int argc, char** argv) {
             tbl << "| F" << f << " | S" << s << " | " << b0.executed << " | " << b1.executed << "/" << b1.tier1Obs
                 << "/" << b1.tier2LiveObs << " | " << b2.executed << "/" << b2.tier2LiveObs << "/" << b2.specHits << "/"
                 << b2.specMisses << "/" << b2.fallbackBails << " | " << b3.executed << "/" << b3.tier1Obs << "/"
-                << b3.tier2LiveObs << "/" << b3.specHits << "/" << b3.specMisses << " |\n";
+                << b3.tier2LiveObs << "/" << b3.specHits << "/" << b3.specMisses << "/" << b3.fallbackBails << "/"
+                << b3.demotions << " |\n";
             if (checkCoverage && count >= kNumFamilies * kSubcasesPerFamily) {
                 Require(b0.executed > 0, "Missing M0 bucket F" + std::to_string(f) + "S" + std::to_string(s));
                 if (runAll) {

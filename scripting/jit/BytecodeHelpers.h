@@ -10,6 +10,66 @@ class asCScriptFunction;
 
 namespace hl::scripting::jit {
 
+constexpr bool IsTier2RareVmBailOpcode(asEBCInstr op) noexcept {
+    switch (op) {
+    case asBC_ALLOC:
+    case asBC_AllocMem:
+    case asBC_SetListSize:
+    case asBC_PshListElmnt:
+    case asBC_SetListType:
+    case asBC_Cast:
+    case asBC_CallPtr:
+    case asBC_INCf:
+    case asBC_DECf:
+    case asBC_INCd:
+    case asBC_DECd:
+    case asBC_uTOf:
+    case asBC_fTOu:
+    case asBC_uTOd:
+    case asBC_dTOu:
+    case asBC_i64TOi:
+    case asBC_uTOi64:
+    case asBC_iTOi64:
+    case asBC_fTOi64:
+    case asBC_dTOi64:
+    case asBC_fTOu64:
+    case asBC_dTOu64:
+    case asBC_i64TOf:
+    case asBC_u64TOf:
+    case asBC_i64TOd:
+    case asBC_u64TOd:
+    case asBC_NEGi64:
+    case asBC_INCi64:
+    case asBC_DECi64:
+    case asBC_BNOT64:
+    case asBC_ADDi64:
+    case asBC_SUBi64:
+    case asBC_MULi64:
+    case asBC_DIVi64:
+    case asBC_MODi64:
+    case asBC_DIVu64:
+    case asBC_MODu64:
+    case asBC_BAND64:
+    case asBC_BOR64:
+    case asBC_BXOR64:
+    case asBC_BSLL64:
+    case asBC_BSRL64:
+    case asBC_BSRA64:
+    case asBC_CMPi64:
+    case asBC_CMPu64:
+    case asBC_POWi:
+    case asBC_POWu:
+    case asBC_POWf:
+    case asBC_POWd:
+    case asBC_POWdi:
+    case asBC_POWi64:
+    case asBC_POWu64:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void SetPollStepsCallback(PollStepsCallback cb) noexcept;
 PollStepsCallback GetPollStepsCallback() noexcept;
 

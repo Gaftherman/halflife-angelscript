@@ -440,3 +440,21 @@ Pre-freeze alternating paired runs (`bench_alternating_paired.py`: 11 balanced r
 
 - **F6 resolution (`win32_off` `stressB_ray_aabb` and `win32_on` `stressC_client_frame`):** Prior `82.8%`/`77.4%` readings were transient host load. Under idle alternating paired runs, `win32_off` `stressB` `M3/M2` is `94.7%`/`94.5%` (vs `f63bac3` `96.7%`/`94.6%`, `WITHIN_NOISE`) and `win32_on` `stressC` `M3/M2` is `100.0%`/`98.8%` (vs `f63bac3` `101.2%`/`99.7%`, `WITHIN_NOISE`).
 - **Non-JIT `win64_on` layout shift note:** In `win64_on` and `win64_on_repeat`, pure AngelScript VM `stressA_het_ent | m0` shifted `+12.17%`/`+13.17%` (`162.06` -> `184.78ns`) and pure C++ `stressD_think_500 | cpp_equiv` showed a quantized 1-cycle flip (`0.840` <-> `1.048ns`) that flipped in the opposite direction on `win32_on` and `win64_off` (`-19.69%` to `-20.04%`). Verified zero content diff in staged AngelScript sources (`git diff --no-index --ignore-cr-at-eol` exit `0`, identical patch SHA-256 `b8ba3826...`). Base clone checked out `angelscript.h` with CRLF (`76939` bytes) vs candidate LF (`74894` bytes), shifting the embedded staging hash directory string and MSVC binary layout. All JIT `M1`/`M2`/`M3` rows remain `WITHIN_NOISE`.
+
+## Stage 18.8 F6 Closure: Historical Paired Benchmarks (`f63bac3` vs Candidate)
+
+Paired alternating runs (`halflife-angelscript-stage18-8-evidence/scripts/bench_historical_paired.py`: 11 balanced randomized `AB`/`BA` pairs, 3 A/A pairs per config, idle CPU, frozen noise margin `max(5.0%, 3.0 * paired_delta_iqr_pct)`, C++/VM/JIT separated) covering all five historical targets with zero platform exclusions: `stage7_weapon_perf_tests --bench`, `stage8_universal_api_bench`, `stage9_jit009_bench`, `stage11_client_tests`, and `stage16_entity_jit_tests --bench`. Raw logs and JSON summaries stored under `halflife-angelscript-stage18-8-evidence/working-f2-f6/historical_benchmarks/`.
+
+| Run (seed) | `stage7` `jit_maxperf` | `stage8` `as_jit_maxperf` | `stage9` `as_jit_maxperf` / `as_think_fast` | `stage11` `as_jit_maxperf` | `stage16` `mode2` | JIT Regressions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `win32_off` (`188061`) | `+1.55%` | `+0.00%` | `+4.49%` / `-1.26%` | `-0.96%` | `-0.28%` | `0` |
+| `win32_off_repeat` (`188062`) | `+0.50%` | `+0.00%` | `+3.08%` / `-0.29%` | `+1.45%` | `+2.85%` | `0` |
+| `win32_on` (`188063`) | `+3.71%` | `+0.00%` | `+2.22%` / `+0.84%` | `+0.44%` | `+0.90%` | `0` |
+| `win32_on_repeat` (`188064`) | `-0.44%` | `+1.14%` | `+3.38%` / `+3.12%` | `-0.23%` | `-0.95%` | `0` |
+| `win64_off` (`188065`) | `-1.15%` | `-1.62%` | `+0.54%` / `-4.42%` | `-1.01%` | `+0.33%` | `0` |
+| `win64_on` (`188066`) | `+0.44%` | `+3.06%` | `+0.28%` / `-5.14%` | `+0.37%` | `+0.00%` | `0` |
+| `lx86_off` (`188067`) | `-1.13%` | `+1.93%` | `-0.05%` / `-0.32%` | `+5.07%` | `-2.06%` | `0` |
+| `lx86_on` (`188068`) | `-1.13%` | `-2.21%` | `+0.00%` / `-2.25%` | `-0.07%` | `-0.85%` | `0` |
+
+- Across all 8 runs (`6` Release configs + `2` Win32 fresh-process repeats), **0 material JIT regressions** occurred (`stage9.as_think_fast` on `win64_on` improved `-5.14%`).
+- On `win64_on`, pure AngelScript VM `stage16.vm` shifted `+9.37%` (`300.98` -> `327.57ns`, margin `6.52%`), whereas on `win64_off` `stage16.vm` improved `-3.87%` (`307.60` -> `297.04ns`) and `stage11.as_vm` improved `-5.55%` (`6750.30` -> `6367.35ns`), consistent with the CRLF/LF staging-path MSVC layout shift noted above.

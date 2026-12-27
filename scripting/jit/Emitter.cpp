@@ -198,13 +198,14 @@ bool JitEmitter::Emit() {
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     {
         asmjit::InvokeNode* obsCall = nullptr;
-        m_cc.invoke(
-            asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
-            asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t>());
+        m_cc.invoke(asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+                    asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t,
+                                                 std::uint32_t>());
         obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier1Entry)));
         obsCall->set_arg(1, asmjit::imm(m_func));
         obsCall->set_arg(2, asmjit::imm(0u));
         obsCall->set_arg(3, asmjit::imm(0u));
+        obsCall->set_arg(4, asmjit::imm(0u));
     }
 #endif
 
@@ -257,13 +258,14 @@ bool JitEmitter::Emit() {
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     {
         asmjit::InvokeNode* obsCall = nullptr;
-        m_cc.invoke(
-            asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
-            asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t>());
+        m_cc.invoke(asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+                    asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t,
+                                                 std::uint32_t>());
         obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier1Exit)));
         obsCall->set_arg(1, asmjit::imm(m_func));
         obsCall->set_arg(2, asmjit::imm(0u));
         obsCall->set_arg(3, asmjit::imm(0u));
+        obsCall->set_arg(4, asmjit::imm(0u));
     }
 #endif
     m_cc.end_func();

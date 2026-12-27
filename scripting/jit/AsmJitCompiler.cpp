@@ -187,7 +187,7 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     ++m_stats.autoDemotions;
     m_codeEpoch.fetch_add(1, std::memory_order_release);
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
-    RecordExecEvent(JitExecEventKind::Demotion, func, st.codeGeneration, 0u);
+    RecordExecEvent(JitExecEventKind::Demotion, func, st.codeGeneration, 0u, 0u, JitFallbackReason::AdaptiveDemotion);
 #endif
 }
 
@@ -794,6 +794,10 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 std::atomic_ref<std::int32_t> hotRef(slot->hotCounter);
                 hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
                 failedRef.store(1, std::memory_order_release);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                RecordExecEvent(JitExecEventKind::FallbackBail, slot->func, 0u, 0u, 0u,
+                                JitFallbackReason::Tier1CompileFallback);
+#endif
                 return 0u;
             }
         }
