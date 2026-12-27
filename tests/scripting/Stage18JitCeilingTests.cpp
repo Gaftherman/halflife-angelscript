@@ -1113,6 +1113,278 @@ void TestAdaptiveGuardMissProductionWiring() {
               << " demotos=" << afterRecovery.autoDemotions << ")\n";
 }
 
+void TestAdaptiveInlineDependentRecovery() {
+    using namespace hl::scripting::jit;
+    CeilingHost host;
+    ScriptEngine engine;
+    ScriptContextPool pool;
+    ScriptJitManager jit;
+    std::string err;
+    Require(engine.Initialize(ScriptEngineConfig{}, err), "f3 init failed");
+    JitOptions opts = ScriptJitManager::MakePreset(JitMode::AdaptiveAuto);
+    opts.adaptiveGuardMissThreshold = 4;
+    opts.adaptiveGuardWindowFrames = 8;
+    opts.adaptiveCooldownFrames = 6;
+    opts.tier2EntryThreshold = 4;
+    opts.tier2BackedgeThreshold = 16;
+    Require(jit.Attach(engine.Ref(), opts, err, nullptr), "f3 jit attach failed");
+    BudgetConfig bc{500, 5000000ULL, 16, 16};
+    Require(pool.Attach(engine.Ref(), host, bc, err), "f3 pool attach failed");
+    pool.SetFastJitPolicy(true, true);
+    pool.SetAdaptiveFaultCallback(&jit, &ScriptJitManager::AdaptiveFaultTrampoline);
+
+    const char* kCode = R"(
+        int g_side = 0;
+        class WBase {
+            int val;
+            int Inner(int x) { return x + 1; }
+        }
+        class W1 : WBase { int Inner(int x) override { return val + x + 1; } }
+        class W2 : WBase { int Inner(int x) override { return val + x + 2; } }
+        class W3 : WBase { int Inner(int x) override { return val + x + 3; } }
+        class W4 : WBase { int Inner(int x) override { return val + x + 4; } }
+        class W5 : WBase { int Inner(int x) override { return val + x + 5; } }
+        int LeafB(int x) { g_side += 1; return x + 2; }
+        int MidA(int x) { return LeafB(x) + 3; }
+        int OuterChain(int x) { return MidA(x) + 5; }
+        int PolyB(WBase@ w) { return w.Inner(7); }
+        int PolyCallerA(WBase@ w) { return PolyB(w) + 3; }
+        int UnrelatedC(int x) { return x * 3 + 1; }
+    )";
+    asIScriptModule* mod = engine.Ref().GetModule("f3_mod", asGM_ALWAYS_CREATE);
+    Require(mod != nullptr && mod->AddScriptSection("f3", kCode) >= 0 && mod->Build() >= 0, "f3 build failed");
+    Require(pool.ResetGlobalVars(*mod, 1, false).status == ExecutionStatus::Ok, "f3 reset globals failed");
+    asIScriptFunction* fB = mod->GetFunctionByName("LeafB");
+    asIScriptFunction* fA = mod->GetFunctionByName("MidA");
+    asIScriptFunction* fOuter = mod->GetFunctionByName("OuterChain");
+    asIScriptFunction* fPolyB = mod->GetFunctionByName("PolyB");
+    asIScriptFunction* fPolyA = mod->GetFunctionByName("PolyCallerA");
+    asIScriptFunction* fC = mod->GetFunctionByName("UnrelatedC");
+    auto* w1 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(mod->GetTypeInfoByName("W1")));
+    auto* w5 = static_cast<asIScriptObject*>(engine.Ref().CreateScriptObject(mod->GetTypeInfoByName("W5")));
+
+    auto callInt = [&](asIScriptFunction* fn, int arg) -> int {
+        int outVal = 0;
+        Require(pool.ExecuteFunction(
+                        *fn, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(arg)); },
+                        [&](asIScriptContext& c) { outVal = static_cast<int>(c.GetReturnDWord()); })
+                        .status == ExecutionStatus::Ok,
+                "f3 int call failed");
+        return outVal;
+    };
+    auto callObj = [&](asIScriptFunction* fn, asIScriptObject* obj) -> int {
+        int outVal = 0;
+        Require(pool.ExecuteFunction(
+                        *fn, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, obj); },
+                        [&](asIScriptContext& c) { outVal = static_cast<int>(c.GetReturnDWord()); })
+                        .status == ExecutionStatus::Ok,
+                "f3 obj call failed");
+        return outVal;
+    };
+    auto promoteInt = [&](asIScriptFunction* fn, int arg) {
+        for (int i = 0; i < 40; ++i) {
+            (void)callInt(fn, arg);
+            jit.NotifyFrameBoundary();
+            if (jit.QueryFunctionJitState(fn).activeTier == 2) {
+                return;
+            }
+        }
+        Require(false, "Function failed to promote to Tier 2 within budget");
+    };
+    auto promoteObj = [&](asIScriptFunction* fn, asIScriptObject* obj) {
+        for (int i = 0; i < 40; ++i) {
+            (void)callObj(fn, obj);
+            jit.NotifyFrameBoundary();
+            if (jit.QueryFunctionJitState(fn).activeTier == 2) {
+                return;
+            }
+        }
+        Require(false, "Object function failed to promote to Tier 2 within budget");
+    };
+
+    promoteInt(fB, 10);
+    promoteInt(fA, 10);
+    promoteInt(fOuter, 10);
+    promoteObj(fPolyB, w1);
+    promoteObj(fPolyA, w1);
+    promoteInt(fC, 10);
+
+    const auto cInit = jit.QueryFunctionJitState(fC);
+    Require(cInit.activeTier == 2, "Unrelated C must be Tier 2");
+    Require(callInt(fOuter, 10) == 20, "OuterChain semantic mismatch");
+    Require(callObj(fPolyA, w1) == 11, "PolyCallerA semantic mismatch");
+
+    // Multiple transient invalidation -> cooldown -> recovery cycles on Outer -> A -> B
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        const auto bBefore = jit.QueryFunctionJitState(fB);
+        const auto aBefore = jit.QueryFunctionJitState(fA);
+        const auto oBefore = jit.QueryFunctionJitState(fOuter);
+        Require(bBefore.activeTier == 2 && aBefore.activeTier == 2 && oBefore.activeTier == 2,
+                "Chain must start promoted in Tier 2 before cycle demotion");
+
+        ScopedExecObserver obs;
+        jit.NotifyAdaptiveFault(fB);
+        bool sawInvA = false;
+        bool sawInvO = false;
+        for (const auto& ev : obs.Events()) {
+            if (ev.kind == JitExecEventKind::InlineInvalidation && ev.func == fA) {
+                sawInvA = true;
+            } else if (ev.kind == JitExecEventKind::InlineInvalidation && ev.func == fOuter) {
+                sawInvO = true;
+            }
+        }
+        Require(sawInvA && sawInvO, "Transient demotion of LeafB must emit InlineInvalidation for MidA and OuterChain");
+
+        const auto bDem = jit.QueryFunctionJitState(fB);
+        const auto aDem = jit.QueryFunctionJitState(fA);
+        const auto oDem = jit.QueryFunctionJitState(fOuter);
+        Require(bDem.activeTier == 1 && !bDem.osrFailed && bDem.codeGeneration > bBefore.codeGeneration,
+                "LeafB must demote to Tier 1 with osrFailed=false");
+        Require(aDem.activeTier == 1 && !aDem.osrFailed && aDem.codeGeneration > aBefore.codeGeneration,
+                "MidA must fall back to Tier 1 and stay re-armable after transient LeafB demotion");
+        Require(oDem.activeTier == 1 && !oDem.osrFailed && oDem.codeGeneration > oBefore.codeGeneration,
+                "OuterChain must fall back to Tier 1 and stay re-armable after transitive LeafB demotion");
+
+        const auto cAfter = jit.QueryFunctionJitState(fC);
+        Require(cAfter.activeTier == 2 && cAfter.codeGeneration == cInit.codeGeneration,
+                "Unrelated C must remain unaffected in Tier 2");
+
+        jit.ReclaimRetiredCode();
+        jit.NotifyFrameBoundary();
+        Require(jit.GetStats().retiredCodeBytes == 0, "Retired bytes must reclaim to 0 at safe point");
+
+        // During cooldown, calls remain exact and do not promote
+        int* sidePtr = static_cast<int*>(mod->GetAddressOfGlobalVar(mod->GetGlobalVarIndexByName("g_side")));
+        const int sideBefore = *sidePtr;
+        Require(callInt(fOuter, 10) == 20, "OuterChain during cooldown mismatch");
+        Require(*sidePtr == sideBefore + 1, "OuterChain side effect must execute exactly once");
+        Require(jit.QueryFunctionJitState(fA).activeTier == 1 && jit.QueryFunctionJitState(fOuter).activeTier == 1,
+                "Dependent callers must respect cooldown before re-promoting");
+
+        // Advance past cooldown and confirm full recovery of B, A, and OuterChain
+        for (int f = 0; f < 10; ++f) {
+            jit.NotifyFrameBoundary();
+        }
+        promoteInt(fB, 10);
+        promoteInt(fA, 10);
+        promoteInt(fOuter, 10);
+        const auto bRec = jit.QueryFunctionJitState(fB);
+        const auto aRec = jit.QueryFunctionJitState(fA);
+        const auto oRec = jit.QueryFunctionJitState(fOuter);
+        Require(bRec.activeTier == 2 && bRec.codeGeneration > bDem.codeGeneration, "LeafB failed to recover");
+        Require(aRec.activeTier == 2 && aRec.codeGeneration > aDem.codeGeneration, "MidA failed to recover");
+        Require(oRec.activeTier == 2 && oRec.codeGeneration > oDem.codeGeneration, "OuterChain failed to recover");
+    }
+
+    // Real generated guard-miss recovery on PolyCallerA -> PolyB
+    {
+        const auto pbBefore = jit.QueryFunctionJitState(fPolyB);
+        const auto paBefore = jit.QueryFunctionJitState(fPolyA);
+        for (int m = 0; m < 4; ++m) {
+            Require(callObj(fPolyB, w5) == 12, "PolyB W5 miss mismatch");
+        }
+        const auto pbDem = jit.QueryFunctionJitState(fPolyB);
+        const auto paDem = jit.QueryFunctionJitState(fPolyA);
+        Require(pbDem.activeTier == 1 && !pbDem.osrFailed, "PolyB must demote cleanly on real W5 guard misses");
+        Require(paDem.activeTier == 1 && !paDem.osrFailed, "PolyCallerA must fall back cleanly and remain re-armable");
+        jit.ReclaimRetiredCode();
+        jit.NotifyFrameBoundary();
+        for (int f = 0; f < 10; ++f) {
+            jit.NotifyFrameBoundary();
+        }
+        promoteObj(fPolyB, w1);
+        promoteObj(fPolyA, w1);
+        Require(jit.QueryFunctionJitState(fPolyB).activeTier == 2 &&
+                    jit.QueryFunctionJitState(fPolyB).codeGeneration > pbBefore.codeGeneration,
+                "PolyB failed real guard-miss recovery");
+        Require(jit.QueryFunctionJitState(fPolyA).activeTier == 2 &&
+                    jit.QueryFunctionJitState(fPolyA).codeGeneration > paBefore.codeGeneration,
+                "PolyCallerA failed real guard-miss recovery");
+        Require(callObj(fPolyA, w1) == 11, "PolyCallerA post-recovery mismatch");
+    }
+
+    // Failed staging reload must keep Outer/A/B promoted
+    {
+        asIScriptModule* badMod = engine.Ref().GetModule("f3_bad", asGM_ALWAYS_CREATE);
+        badMod->AddScriptSection("bad", "int broken( @@@");
+        Require(badMod->Build() < 0, "Bad reload must fail build");
+        engine.Ref().DiscardModule("f3_bad");
+        Require(jit.QueryFunctionJitState(fOuter).activeTier == 2 && jit.QueryFunctionJitState(fA).activeTier == 2,
+                "Failed reload must preserve promoted inline chain");
+    }
+
+    // Hard compile failure must never be cleared by transient invalidation
+    {
+        jit.MarkHardCompileFailedForTest(fA);
+        const auto aHardPre = jit.QueryFunctionJitState(fA);
+        Require(aHardPre.hardCompileFailed && aHardPre.osrFailed, "Hard compile failure marker must be set");
+        jit.NotifyAdaptiveFault(fB);
+        const auto aHardPost = jit.QueryFunctionJitState(fA);
+        Require(aHardPost.hardCompileFailed && aHardPost.osrFailed,
+                "Transient adaptive invalidation must never clear hardCompileFailed/osrFailed");
+        jit.ReclaimRetiredCode();
+        jit.NotifyFrameBoundary();
+    }
+
+    // Unload + function ID reuse negative control
+    w1->Release();
+    w5->Release();
+    pool.DiscardModuleBounded("f3_mod");
+    jit.ReclaimRetiredCode();
+    jit.NotifyFrameBoundary();
+    Require(jit.GetStats().retiredCodeBytes == 0, "Module unload must leave 0 retired bytes");
+
+    mod = engine.Ref().GetModule("f3_mod", asGM_ALWAYS_CREATE);
+    Require(mod != nullptr && mod->AddScriptSection("f3_r2", kCode) >= 0 && mod->Build() >= 0, "f3 rebuild failed");
+    Require(pool.ResetGlobalVars(*mod, 2, false).status == ExecutionStatus::Ok, "f3 rebuild reset globals failed");
+    asIScriptFunction* fB2 = mod->GetFunctionByName("LeafB");
+    const auto b2Pre = jit.QueryFunctionJitState(fB2);
+    jit.NotifyAdaptiveGuardMiss(fB2, 999u);
+    Require(jit.QueryFunctionJitState(fB2).guardMissCount == b2Pre.guardMissCount,
+            "Stale generation miss after rebuild must be ignored");
+    pool.DiscardModuleBounded("f3_mod");
+    pool.EnterShutdownMode();
+    pool.DrainAndRelease();
+    jit.SetSuppressPromotion(true);
+    const int rem = engine.Shutdown();
+    jit.ResetAfterEngineShutdown();
+    pool.ResetAfterEngineShutdown();
+    Require(rem == 0, "f3 recovery engine leaked references");
+
+    // Verify M1/M2 semantics unchanged on the same chain
+    for (JitMode mode : {JitMode::SafeFast, JitMode::MaxPerf}) {
+        CeilingHost mh;
+        ScriptEngine me;
+        ScriptContextPool mp;
+        ScriptJitManager mj;
+        std::string merr;
+        Require(me.Initialize(ScriptEngineConfig{}, merr), "f3 m init failed");
+        Require(mj.Attach(me.Ref(), ScriptJitManager::MakePreset(mode), merr, nullptr), "f3 m jit attach failed");
+        Require(mp.Attach(me.Ref(), mh, bc, merr), "f3 m pool attach failed");
+        mp.SetFastJitPolicy(true, mode == JitMode::SafeFast);
+        asIScriptModule* mm = me.Ref().GetModule("f3_m", asGM_ALWAYS_CREATE);
+        Require(mm != nullptr && mm->AddScriptSection("f3m", kCode) >= 0 && mm->Build() >= 0, "f3 m build failed");
+        asIScriptFunction* mOuter = mm->GetFunctionByName("OuterChain");
+        int res = 0;
+        Require(mp.ExecuteFunction(
+                      *mOuter, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+                      [&](asIScriptContext& c) {
+                          res = static_cast<int>(c.GetReturnDWord());
+                      }).status == ExecutionStatus::Ok &&
+                    res == 20,
+                "M1/M2 chain semantics mismatch");
+        mp.DiscardModuleBounded("f3_m");
+        mp.EnterShutdownMode();
+        mp.DrainAndRelease();
+        const int mrem = me.Shutdown();
+        mj.ResetAfterEngineShutdown();
+        mp.ResetAfterEngineShutdown();
+        Require(mrem == 0, "M1/M2 chain engine leaked references");
+    }
+
+    std::cout << "[stage18_ceiling] TestAdaptiveInlineDependentRecovery PASS\n";
+}
+
 } // namespace hl::scripting::tests::stage18_ceiling
 
 int main(int argc, char** argv) {
@@ -1127,6 +1399,7 @@ int main(int argc, char** argv) {
     }
     TestAdaptiveAutoLifecycleAndCooldown();
     TestAdaptiveGuardMissProductionWiring();
+    TestAdaptiveInlineDependentRecovery();
     TestMode3SuspendAfterZeroBookkeepingNative();
     TestPromotedInfiniteLoopIsolated(argv[0]);
     TestWeakHandlesAndDtorOrderParity();

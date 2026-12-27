@@ -164,7 +164,7 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
         RetireEntryLocked(func, activeTier2);
     }
     ClearPicRefsLocked(func, activeTier2);
-    InvalidateInlineDependentsLocked(func);
+    InvalidateInlineDependentsLocked(func, InlineInvalidationKind::TransientAdaptive);
     m_thinVoidByFunc.erase(func);
     if (impl->scriptData != nullptr) {
         impl->scriptData->jitFunction = fallbackTier1;
@@ -175,15 +175,19 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     }
     if (osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
         osrIt->second->tier2Fn = nullptr;
-        osrIt->second->hotCounter =
-            static_cast<std::int32_t>(m_config.tier2BackedgeThreshold > 0 ? m_config.tier2BackedgeThreshold : 64);
-        std::atomic_ref<std::int32_t> failedRef(osrIt->second->failed);
-        failedRef.store(0, std::memory_order_release);
+        if (!osrIt->second->hardCompileFailed) {
+            osrIt->second->hotCounter = osrIt->second->resetThreshold;
+            std::atomic_ref<std::int32_t> failedRef(osrIt->second->failed);
+            failedRef.store(0, std::memory_order_release);
+        }
     }
     ++st.codeGeneration;
     st.promoted = false;
     ++m_stats.autoDemotions;
     m_codeEpoch.fetch_add(1, std::memory_order_release);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    RecordExecEvent(JitExecEventKind::Demotion, func, st.codeGeneration, 0u);
+#endif
 }
 
 void AsmJitCompiler::NotifyAdaptiveFault(asIScriptFunction* func) noexcept {
@@ -380,7 +384,7 @@ void AsmJitCompiler::ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunc
     }
 }
 
-void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc) {
+void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc, InlineInvalidationKind kind) {
     if (calleeFunc == nullptr) {
         return;
     }
@@ -427,16 +431,37 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
             invalidatedAny = true;
             if (auto osrIt = m_osrSlots.find(caller); osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
                 osrIt->second->tier2Fn = nullptr;
-                std::atomic_ref<std::int32_t> hotRef(osrIt->second->hotCounter);
-                hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
-                std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
-                failRef.store(1, std::memory_order_release);
+                if (kind == InlineInvalidationKind::TransientAdaptive && !osrIt->second->hardCompileFailed) {
+                    std::atomic_ref<std::int32_t> hotRef(osrIt->second->hotCounter);
+                    hotRef.store(osrIt->second->resetThreshold, std::memory_order_relaxed);
+                    std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
+                    failRef.store(0, std::memory_order_release);
+                } else {
+                    std::atomic_ref<std::int32_t> hotRef(osrIt->second->hotCounter);
+                    hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
+                    std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
+                    failRef.store(1, std::memory_order_release);
+                }
             }
+            std::uint32_t newGen = 0u;
             if (auto aIt = m_adaptiveState.find(caller); aIt != m_adaptiveState.end()) {
                 aIt->second.promoted = false;
                 aIt->second.guardMissCount = 0u;
+                aIt->second.guardWindowStartFrame = m_frameIndex;
                 ++aIt->second.codeGeneration;
+                if (kind == InlineInvalidationKind::TransientAdaptive) {
+                    const std::uint64_t cdUntil = m_frameIndex + m_config.adaptiveCooldownFrames;
+                    if (cdUntil > aIt->second.cooldownUntilFrame) {
+                        aIt->second.cooldownUntilFrame = cdUntil;
+                    }
+                }
+                newGen = aIt->second.codeGeneration;
             }
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+            RecordExecEvent(JitExecEventKind::InlineInvalidation, caller, newGen, static_cast<std::uint32_t>(kind));
+#else
+            (void)newGen;
+#endif
         }
     }
     if (invalidatedAny) {
@@ -491,7 +516,7 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
                 }
             }
         }
-        InvalidateInlineDependentsLocked(caller);
+        InvalidateInlineDependentsLocked(caller, InlineInvalidationKind::PermanentUnload);
     }
     if (invalidatedAny) {
         m_codeEpoch.fetch_add(1, std::memory_order_release);
@@ -750,6 +775,9 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                     ++m_promotionsThisFrame;
                     ++m_stats.autoPromotions;
                 }
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                RecordExecEvent(JitExecEventKind::OsrUpgrade, slot->func, promoGen, 0u);
+#endif
                 m_stats.totalCodeBytes += codeSize;
                 m_stats.activeCodeBytes += codeSize;
                 slot->tier2Fn = tier2;
@@ -763,6 +791,7 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                 }
                 m_codeEpoch.fetch_add(1, std::memory_order_release);
             } else {
+                slot->hardCompileFailed = true;
                 std::atomic_ref<std::int32_t> hotRef(slot->hotCounter);
                 hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
                 failedRef.store(1, std::memory_order_release);
@@ -815,8 +844,9 @@ void AsmJitCompiler::LazyCompileTrampoline(asSVMRegisters* regs, asPWORD jitArg)
                 osrSlot = new Tier1OsrSlot();
                 osrSlot->owner = owner;
                 osrSlot->func = func;
-                osrSlot->hotCounter = static_cast<std::int32_t>(
+                osrSlot->resetThreshold = static_cast<std::int32_t>(
                     owner->m_config.tier2EntryThreshold > 0 ? owner->m_config.tier2EntryThreshold : 16);
+                osrSlot->hotCounter = osrSlot->resetThreshold;
                 owner->m_osrSlots[func] = osrSlot;
             }
             std::size_t codeSize = 0;
@@ -928,7 +958,8 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
             osrSlot->func = scriptFunc;
             const std::size_t thresh =
                 analysis.hasBackedges ? m_config.tier2BackedgeThreshold : m_config.tier2EntryThreshold;
-            osrSlot->hotCounter = static_cast<std::int32_t>(thresh > 0 ? thresh : 64);
+            osrSlot->resetThreshold = static_cast<std::int32_t>(thresh > 0 ? thresh : 64);
+            osrSlot->hotCounter = osrSlot->resetThreshold;
             m_osrSlots[scriptFunc] = osrSlot;
         }
         std::size_t codeSize = 0;
@@ -1037,7 +1068,7 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
 #endif
     asIScriptModule* depMod = (scriptFunc != nullptr) ? scriptFunc->GetModule() : nullptr;
     ClearPicRefsLocked(scriptFunc, jitFunc);
-    InvalidateInlineDependentsLocked(scriptFunc);
+    InvalidateInlineDependentsLocked(scriptFunc, InlineInvalidationKind::PermanentUnload);
     InvalidateInlineModuleDependentsLocked(depMod);
     for (auto& kv : m_inlineDependents) {
         auto& vec = kv.second;
@@ -1117,5 +1148,51 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
         ReleaseEntryLocked(jitFunc);
     }
 }
+
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+FunctionJitStateSnapshot AsmJitCompiler::QueryFunctionJitState(asIScriptFunction* func) const noexcept {
+    FunctionJitStateSnapshot snap;
+    if (func == nullptr) {
+        return snap;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto* impl = static_cast<asCScriptFunction*>(func);
+    if (impl->scriptData != nullptr && impl->scriptData->jitFunction != nullptr &&
+        impl->scriptData->jitFunction != &LazyCompileTrampoline) {
+        auto eIt = m_entries.find(impl->scriptData->jitFunction);
+        if (eIt != m_entries.end()) {
+            snap.activeTier = eIt->second.isTier2 ? 2 : 1;
+        }
+    }
+    if (auto aIt = m_adaptiveState.find(func); aIt != m_adaptiveState.end()) {
+        snap.codeGeneration = aIt->second.codeGeneration;
+        snap.promoted = aIt->second.promoted;
+        snap.cooldownUntilFrame = aIt->second.cooldownUntilFrame;
+        snap.guardMissCount = aIt->second.guardMissCount;
+        snap.instabilityCount = aIt->second.instabilityCount;
+    }
+    if (auto osrIt = m_osrSlots.find(func); osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
+        std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
+        snap.osrFailed = (failRef.load(std::memory_order_acquire) != 0);
+        snap.hardCompileFailed = osrIt->second->hardCompileFailed;
+    }
+    snap.hasThinEntry = (m_thinVoidByFunc.find(func) != m_thinVoidByFunc.end());
+    return snap;
+}
+
+void AsmJitCompiler::MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept {
+    if (func == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (auto osrIt = m_osrSlots.find(func); osrIt != m_osrSlots.end() && osrIt->second != nullptr) {
+        osrIt->second->hardCompileFailed = true;
+        std::atomic_ref<std::int32_t> hotRef(osrIt->second->hotCounter);
+        hotRef.store(INT_MAX / 2, std::memory_order_relaxed);
+        std::atomic_ref<std::int32_t> failRef(osrIt->second->failed);
+        failRef.store(1, std::memory_order_release);
+    }
+}
+#endif
 
 } // namespace hl::scripting::jit

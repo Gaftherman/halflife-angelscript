@@ -14,6 +14,7 @@
 #include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/JitConfig.h"
 #include "scripting/jit/JitCpuFeatures.h"
+#include "scripting/jit/JitExecObserver.h"
 
 namespace hl::scripting::jit {
 
@@ -24,6 +25,8 @@ struct Tier1OsrSlot {
     asIScriptFunction* func = nullptr;
     std::int32_t hotCounter = 0;
     std::int32_t failed = 0;
+    std::int32_t resetThreshold = 64;
+    bool hardCompileFailed = false;
     asJITFunction tier2Fn = nullptr;
 };
 
@@ -56,6 +59,10 @@ public:
     void NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept;
     void NotifyAdaptiveGuardMiss(asIScriptFunction* func, std::uint32_t generation) noexcept;
     void ReclaimRetiredCode() noexcept;
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    FunctionJitStateSnapshot QueryFunctionJitState(asIScriptFunction* func) const noexcept;
+    void MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept;
+#endif
     FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
     void RecordThinEntry() noexcept {
         // Single-threaded engine execution invariant avoids locked RMW on hot thin calls.
@@ -118,8 +125,12 @@ private:
     static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
     static void RegisterInlineModuleDepThunk(void* userData, asIScriptModule* depModule, asIScriptFunction* caller);
     static JitInlineCacheSlot* AllocPicSlotThunk(void* userData, asIScriptFunction* caller);
+    enum class InlineInvalidationKind : std::uint8_t {
+        PermanentUnload = 0,
+        TransientAdaptive = 1,
+    };
     void ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunction targetJit) noexcept;
-    void InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc);
+    void InvalidateInlineDependentsLocked(asIScriptFunction* calleeFunc, InlineInvalidationKind kind);
     void InvalidateInlineModuleDependentsLocked(asIScriptModule* depModule);
 
     JitConfig m_config;

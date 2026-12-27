@@ -242,6 +242,9 @@ if(HL_BUILD_STAGE4_TESTS)
     set_target_properties(stage17_stress_bench PROPERTIES
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
+    target_link_options(stage17_stress_bench PRIVATE "/MAP:${CMAKE_BINARY_DIR}/tests/scripting/stage17_stress_bench.map")
+  elseif(UNIX AND NOT APPLE)
+    target_link_options(stage17_stress_bench PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage17_stress_bench.map")
   endif()
   if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage17_stress_bench PRIVATE
@@ -257,10 +260,77 @@ if(HL_BUILD_STAGE4_TESTS)
   endif()
   add_test(NAME stage17_stress_bench COMMAND stage17_stress_bench)
 
+  add_library(hl_as_jit_obs STATIC
+    ${HL_AS_JIT_SOURCES}
+    "${CMAKE_SOURCE_DIR}/scripting/jit/JitExecObserver.cpp"
+  )
+  target_compile_features(hl_as_jit_obs PUBLIC cxx_std_20)
+  target_compile_definitions(hl_as_jit_obs PUBLIC HL_JIT_TEST_OBSERVER=1)
+  target_include_directories(hl_as_jit_obs
+    PUBLIC "${CMAKE_SOURCE_DIR}"
+    PRIVATE "${HL_AS_SDK_DIR}/angelscript/source"
+  )
+  target_link_libraries(hl_as_jit_obs PUBLIC angelscript asmjit::asmjit)
+  set_target_properties(hl_as_jit_obs PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+  )
+  if(MSVC)
+    target_compile_definitions(hl_as_jit_obs PRIVATE NOMINMAX)
+    set_target_properties(hl_as_jit_obs PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_options(hl_as_jit_obs PRIVATE /W3 /GR)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+      target_compile_options(hl_as_jit_obs PRIVATE /arch:SSE2)
+    endif()
+  elseif(UNIX AND NOT APPLE)
+    set_target_properties(hl_as_jit_obs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(hl_as_jit_obs PRIVATE -fno-strict-aliasing)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+      target_compile_options(hl_as_jit_obs PRIVATE -msse2 -mfpmath=sse)
+    endif()
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(hl_as_jit_obs PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+
+  add_library(hl_script_core_obs STATIC
+    "${CMAKE_SOURCE_DIR}/scripting/core/ScriptContextPool.cpp"
+    "${CMAKE_SOURCE_DIR}/scripting/core/ScriptJitManager.cpp"
+    "${CMAKE_SOURCE_DIR}/scripting/core/ScriptMathBindings.cpp"
+  )
+  target_compile_features(hl_script_core_obs PUBLIC cxx_std_20)
+  target_compile_definitions(hl_script_core_obs PUBLIC HL_ENABLE_JIT=1 HL_JIT_TEST_OBSERVER=1)
+  target_include_directories(hl_script_core_obs PUBLIC "${CMAKE_SOURCE_DIR}")
+  target_link_libraries(hl_script_core_obs PUBLIC hl_script_engine hl_asbind20 hl_as_jit_obs)
+  set_target_properties(hl_script_core_obs PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+  )
+  if(MSVC)
+    set_target_properties(hl_script_core_obs PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+  elseif(UNIX AND NOT APPLE)
+    set_target_properties(hl_script_core_obs PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(hl_script_core_obs PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+
   add_executable(stage18_diff_fuzzer "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18DiffFuzzer.cpp")
   target_include_directories(stage18_diff_fuzzer PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
   target_compile_features(stage18_diff_fuzzer PRIVATE cxx_std_20)
-  target_link_libraries(stage18_diff_fuzzer PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
+  target_link_libraries(stage18_diff_fuzzer PRIVATE hl_script_core_obs hl_script_addons angelscript)
   target_sources(stage18_diff_fuzzer PRIVATE "${HL_AS_ADDON_DIR}/weakref/weakref.cpp")
   set_target_properties(stage18_diff_fuzzer PROPERTIES
     CXX_STANDARD 20
@@ -272,6 +342,9 @@ if(HL_BUILD_STAGE4_TESTS)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
     target_compile_options(stage18_diff_fuzzer PRIVATE /W3 /GR)
+    target_link_options(stage18_diff_fuzzer PRIVATE "/MAP:${CMAKE_BINARY_DIR}/tests/scripting/stage18_diff_fuzzer.map")
+  elseif(UNIX AND NOT APPLE)
+    target_link_options(stage18_diff_fuzzer PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage18_diff_fuzzer.map")
   endif()
   if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage18_diff_fuzzer PRIVATE
@@ -287,10 +360,51 @@ if(HL_BUILD_STAGE4_TESTS)
   endif()
   add_test(NAME stage18_diff_fuzzer COMMAND stage18_diff_fuzzer --self-test --timeout-lane --count 64)
 
+  add_executable(stage18_diff_fuzzer_prod "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18DiffFuzzer.cpp")
+  target_include_directories(stage18_diff_fuzzer_prod PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
+  target_compile_features(stage18_diff_fuzzer_prod PRIVATE cxx_std_20)
+  target_compile_definitions(stage18_diff_fuzzer_prod PRIVATE HL_JIT_TEST_OBSERVER=0)
+  target_link_libraries(stage18_diff_fuzzer_prod PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
+  target_sources(stage18_diff_fuzzer_prod PRIVATE "${HL_AS_ADDON_DIR}/weakref/weakref.cpp")
+  set_target_properties(stage18_diff_fuzzer_prod PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage18_diff_fuzzer_prod PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_options(stage18_diff_fuzzer_prod PRIVATE /W3 /GR)
+    target_link_options(stage18_diff_fuzzer_prod PRIVATE "/MAP:${CMAKE_BINARY_DIR}/tests/scripting/stage18_diff_fuzzer_prod.map")
+  elseif(UNIX AND NOT APPLE)
+    target_link_options(stage18_diff_fuzzer_prod PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage18_diff_fuzzer_prod.map")
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage18_diff_fuzzer_prod PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage18_diff_fuzzer_prod PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(
+    NAME stage18_diff_fuzzer_prod_parity
+    COMMAND "${CMAKE_COMMAND}"
+      "-DOBS_EXE=$<TARGET_FILE:stage18_diff_fuzzer>"
+      "-DPROD_EXE=$<TARGET_FILE:stage18_diff_fuzzer_prod>"
+      "-DSCRATCH_DIR=${CMAKE_BINARY_DIR}/fuzzer_prod_parity_runs"
+      -P "${CMAKE_SOURCE_DIR}/cmake/RunFuzzerProdParity.cmake"
+  )
+
   add_executable(stage18_jit_ceiling_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage18JitCeilingTests.cpp")
   target_include_directories(stage18_jit_ceiling_tests PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
   target_compile_features(stage18_jit_ceiling_tests PRIVATE cxx_std_20)
-  target_link_libraries(stage18_jit_ceiling_tests PRIVATE hl_script_runtime hl_as_jit hl_script_addons angelscript)
+  target_link_libraries(stage18_jit_ceiling_tests PRIVATE hl_script_core_obs hl_script_addons angelscript)
   target_sources(stage18_jit_ceiling_tests PRIVATE "${HL_AS_ADDON_DIR}/weakref/weakref.cpp")
   set_target_properties(stage18_jit_ceiling_tests PROPERTIES
     CXX_STANDARD 20
@@ -302,6 +416,9 @@ if(HL_BUILD_STAGE4_TESTS)
       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
     target_compile_options(stage18_jit_ceiling_tests PRIVATE /W3 /GR)
+    target_link_options(stage18_jit_ceiling_tests PRIVATE "/MAP:${CMAKE_BINARY_DIR}/tests/scripting/stage18_jit_ceiling_tests.map")
+  elseif(UNIX AND NOT APPLE)
+    target_link_options(stage18_jit_ceiling_tests PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/tests/scripting/stage18_jit_ceiling_tests.map")
   endif()
   if(HL_SCRIPT_SANITIZERS)
     target_compile_options(stage18_jit_ceiling_tests PRIVATE
@@ -407,7 +524,7 @@ if(HL_BUILD_STAGE4_TESTS)
   )
 
   if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer stage18_jit_ceiling_tests test_feature_jit PROPERTIES
+    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer stage18_diff_fuzzer_prod_parity stage18_jit_ceiling_tests test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

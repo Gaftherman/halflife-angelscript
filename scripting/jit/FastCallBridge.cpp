@@ -12,6 +12,7 @@
 #include <as_thread.h>
 
 #include "scripting/jit/AsmJitCompiler.h"
+#include "scripting/jit/JitExecObserver.h"
 
 namespace hl::scripting::jit {
 
@@ -387,6 +388,12 @@ bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepar
         }
     }
     compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    {
+        const FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
+        RecordExecEvent(JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+    }
+#endif
     ++fast_bridge_detail::g_fastEntryCount;
     prepared.thinVoidFn(obj);
     return true;

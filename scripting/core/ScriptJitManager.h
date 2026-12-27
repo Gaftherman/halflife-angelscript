@@ -10,6 +10,7 @@
 #include <angelscript.h>
 
 #include "scripting/jit/JitConfig.h"
+#include "scripting/jit/JitExecObserver.h"
 
 namespace hl::scripting {
 
@@ -120,6 +121,10 @@ public:
     void NotifyAdaptiveGuardMiss(asIScriptFunction* func) noexcept;
     void NotifyAdaptiveGuardMiss(asIScriptFunction* func, std::uint32_t generation) noexcept;
     void ReclaimRetiredCode() noexcept;
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    jit::FunctionJitStateSnapshot QueryFunctionJitState(asIScriptFunction* func) const noexcept;
+    void MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept;
+#endif
     static void AdaptiveFaultTrampoline(void* userData, asIScriptFunction* func) noexcept;
 
     std::string FormatStatus() const;

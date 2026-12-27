@@ -511,6 +511,21 @@ void ScriptJitManager::ReclaimRetiredCode() noexcept {
 #endif
 }
 
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+jit::FunctionJitStateSnapshot ScriptJitManager::QueryFunctionJitState(asIScriptFunction* func) const noexcept {
+    if (m_jitHandle != nullptr) {
+        return static_cast<jit::AsmJitCompiler*>(m_jitHandle)->QueryFunctionJitState(func);
+    }
+    return {};
+}
+
+void ScriptJitManager::MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept {
+    if (m_jitHandle != nullptr) {
+        static_cast<jit::AsmJitCompiler*>(m_jitHandle)->MarkHardCompileFailedForTest(func);
+    }
+}
+#endif
+
 void ScriptJitManager::AdaptiveFaultTrampoline(void* userData, asIScriptFunction* func) noexcept {
     if (userData != nullptr) {
         static_cast<ScriptJitManager*>(userData)->NotifyAdaptiveFault(func);

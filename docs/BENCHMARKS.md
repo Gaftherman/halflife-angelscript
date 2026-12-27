@@ -420,3 +420,23 @@ The patch remains opt-in (`OFF` default). It delivers a lock-free `jitThinFuncti
 
 - In `scripting/jit/EmitTier2.cpp`, `notifyAdaptiveGuardMiss` is placed solely inside the cold `typeMissFallback` block after every arm `cmp`/`je` check in both poly-inline and mono-inline `EmitCallIntfPic`, adding zero instructions to the speculative hit fast path (recorded in `halflife-angelscript-stage18-8-evidence/working/req2-hit-path-proof.txt`).
 - Full 11-round paired randomized benchmarks plus fresh-process repeat comparing the frozen Stage 18.8 candidate against published Stage 18 (`f63bac3cd4cddc7ada9c65571127401f9140a167`) are executed by the independent Helium High verifier on the frozen SHA and stored in `halflife-angelscript-stage18-8-evidence/<sha>/pass1/`.
+
+## Stage 18.8 Final Review: Alternating Paired Release Benchmarks (`f63bac3` vs Candidate)
+
+Pre-freeze alternating paired runs (`bench_alternating_paired.py`: 11 balanced randomized `AB`/`BA` pairs, `inner_rounds=3`, fresh A/A controls, idle CPU, frozen noise margin `max(5.0%, 3.0 * IQR)`) stored under `halflife-angelscript-stage18-8-evidence/working-final-review/benchmarks/`. Windows host: `12th Gen Intel(R) Core(TM) i7-12700KF`, power plan `Balanced (381b4222-f694-41f0-9685-ff5bb260df2e)`. Linux x86-32: GCC 13.3 `-m32` Release inside `hl-as-stage3-toolchain:ubuntu24.04-gcc13-clang18`.
+
+| Run | `stressA` M2 / M3 (paired %, M3/M2) | `stressB` M2 / M3 (paired %, M3/M2) | `stressC` M2 / M3 (paired %, M3/M2) | `stressD` M2 / M3 (paired %, M3/M2) | JIT Verdict |
+| --- | --- | --- | --- | --- | --- |
+| `win32_off` | `-1.64%` / `-0.75%` (`98.3%`) | `-3.47%` / `+0.50%` (`94.7%`) | `+0.29%` / `+0.59%` (`103.0%`) | `+0.14%` / `+2.19%` (`96.2%`) | All `WITHIN_NOISE` |
+| `win32_off_repeat` | `-1.39%` / `-2.45%` (`99.6%`) | `-2.19%` / `-1.34%` (`94.5%`) | `-0.29%` / `-0.29%` (`100.6%`) | `-0.93%` / `+0.96%` (`93.3%`) | All `WITHIN_NOISE` |
+| `win32_on` | `-1.05%` / `-0.35%` (`99.2%`) | `-2.83%` / `-1.78%` (`95.0%`) | `-1.14%` / `+0.30%` (`100.0%`) | `-0.73%` / `-0.26%` (`100.4%`) | All `WITHIN_NOISE` |
+| `win32_on_repeat` | `+1.85%` / `-0.47%` (`102.1%`) | `-1.39%` / `-1.50%` (`96.3%`) | `-0.87%` / `-0.29%` (`98.8%`) | `+1.62%` / `+0.58%` (`100.3%`) | All `WITHIN_NOISE` |
+| `win64_off` | `-0.86%` / `+0.09%` (`100.5%`) | `-0.45%` / `-1.04%` (`98.1%`) | `-9.05%` / `-9.63%` (`100.5%`) | `-2.61%` / `-1.97%` (`98.3%`) | All `WITHIN_NOISE` / `IMPROVEMENT` |
+| `win64_off_repeat` | `+0.14%` / `-1.04%` (`100.6%`) | `-0.40%` / `-1.29%` (`98.8%`) | `-7.34%` / `-8.33%` (`98.0%`) | `-2.38%` / `-2.90%` (`100.0%`) | All `WITHIN_NOISE` / `IMPROVEMENT` |
+| `win64_on` | `+0.32%` / `+0.04%` (`99.5%`) | `+0.91%` / `-0.43%` (`99.3%`) | `+7.21%` / `+8.13%` (`100.4%`) | `+4.32%` / `+3.71%` (`96.5%`) | All `WITHIN_NOISE` (see note) |
+| `win64_on_repeat` | `-0.37%` / `+1.19%` (`98.9%`) | `+0.39%` / `-0.57%` (`99.6%`) | `+8.37%` / `+5.63%` (`98.2%`) | `+4.86%` / `+4.27%` (`97.7%`) | All `WITHIN_NOISE` (see note) |
+| `linux_x86_off` | `+1.15%` / `+0.66%` (`98.5%`) | `-0.57%` / `+1.03%` (`96.2%`) | `+0.07%` / `+0.76%` (`97.5%`) | `+0.54%` / `-1.63%` (`97.7%`) | All `WITHIN_NOISE` |
+| `linux_x86_on` | `+1.03%` / `+1.15%` (`100.1%`) | `-0.47%` / `+0.98%` (`96.5%`) | `+1.27%` / `+0.21%` (`99.8%`) | `-0.60%` / `+0.30%` (`98.8%`) | All `WITHIN_NOISE` |
+
+- **F6 resolution (`win32_off` `stressB_ray_aabb` and `win32_on` `stressC_client_frame`):** Prior `82.8%`/`77.4%` readings were transient host load. Under idle alternating paired runs, `win32_off` `stressB` `M3/M2` is `94.7%`/`94.5%` (vs `f63bac3` `96.7%`/`94.6%`, `WITHIN_NOISE`) and `win32_on` `stressC` `M3/M2` is `100.0%`/`98.8%` (vs `f63bac3` `101.2%`/`99.7%`, `WITHIN_NOISE`).
+- **Non-JIT `win64_on` layout shift note:** In `win64_on` and `win64_on_repeat`, pure AngelScript VM `stressA_het_ent | m0` shifted `+12.17%`/`+13.17%` (`162.06` -> `184.78ns`) and pure C++ `stressD_think_500 | cpp_equiv` showed a quantized 1-cycle flip (`0.840` <-> `1.048ns`) that flipped in the opposite direction on `win32_on` and `win64_off` (`-19.69%` to `-20.04%`). Verified zero content diff in staged AngelScript sources (`git diff --no-index --ignore-cr-at-eol` exit `0`, identical patch SHA-256 `b8ba3826...`). Base clone checked out `angelscript.h` with CRLF (`76939` bytes) vs candidate LF (`74894` bytes), shifting the embedded staging hash directory string and MSVC binary layout. All JIT `M1`/`M2`/`M3` rows remain `WITHIN_NOISE`.

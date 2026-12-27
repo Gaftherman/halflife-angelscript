@@ -395,3 +395,14 @@ Stage 18 adds `option(HL_AS_JIT_OPT_PATCH "Apply optional AngelScript 2.39.0 JIT
 - `JitOptions` exposes configurable `AdaptiveAuto` guard-miss parameters (`adaptiveGuardMissThreshold=16`, `adaptiveGuardWindowFrames=16`, `adaptiveCooldownFrames=60`) and `JitStats` / `FormatStatus()` add `retired_funcs` and `retired_bytes`.
 - Headless Linux HLDS runs require `-nomaster` or `+sv_lan 1` (single-variable isolation across Stage 0, Stage 17, Stage 18, and Stage 18.8 proved omitting both triggers Valve's offline `steamengine.cpp (3319)` teardown assertion on all four binaries).
 - Full updated CTest inventory verified across all four platforms (`OFF` and `ON`): `23/23` on `server-stage4-win32`, `26/26` on `stage4-win64-jit`, `23/23` on `server-stage4-linux-x86`, and `26/26` on `stage4-linux-x64-jit-sanitizers`.
+
+## Stage 18.8 Final Review. Observer Target Isolation
+
+To keep shipping binaries and timed benchmarks completely free of execution-observer instrumentation, `cmake/Stage4Jit.cmake` splits the observer build into dedicated static libraries:
+
+- **Production targets (`HL_JIT_TEST_OBSERVER=0`):** `hl_as_jit`, `hl_script_runtime`, `hl_client_script_runtime`, `hl_script_bridge`, `hl.dll`/`hl.so`, `client.dll`/`client.so`, `stage17_stress_bench`, `stage18_diff_fuzzer_prod`, and `test_feature_jit`.
+- **Observer-only test targets (`HL_JIT_TEST_OBSERVER=1`):** `hl_as_jit_obs` (adds `scripting/jit/JitExecObserver.cpp`), `hl_script_core_obs`, `stage18_diff_fuzzer`, and `stage18_jit_ceiling_tests`.
+- **New CTest target:** `stage18_diff_fuzzer_prod_parity` (via `cmake/RunFuzzerProdParity.cmake`) runs `stage18_diff_fuzzer` to generate a verified manifest and trace file, then runs `stage18_diff_fuzzer_prod --compare-traces` to verify observer-vs-production semantic parity.
+- **Linker maps:** MSVC (`/MAP`) and GNU ld (`-Wl,-Map=...`) emit `.map` files for `stage18_diff_fuzzer`, `stage18_jit_ceiling_tests`, `stage18_diff_fuzzer_prod`, and `stage17_stress_bench` so zero cross-linking is auditable on every build.
+- **Standalone manifest verifier:** `tools/verify_fuzz_manifest.py` independently recomputes structural canonicalization and SHA-256 corpus digests from exported JSONL manifests.
+- **Dynamic CTest inventory:** With `stage18_diff_fuzzer_prod_parity` added, the registered inventory grows by `+1` over the historical `23/26/23/26` counts (`24` on `server-stage4-win32`/`server-stage4-linux-x86`, `27` on `stage4-win64-jit`/`stage4-linux-x64-jit-sanitizers`). Always verify all registered tests by name.

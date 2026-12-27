@@ -6,6 +6,7 @@
 #include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/ContextLayout.h"
+#include "scripting/jit/JitExecObserver.h"
 
 namespace hl::scripting::jit {
 
@@ -194,6 +195,19 @@ bool JitEmitter::Emit() {
     m_cc.mov(m_fpPtr, RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)));
     m_cc.mov(m_spPtr, RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)));
 
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    {
+        asmjit::InvokeNode* obsCall = nullptr;
+        m_cc.invoke(
+            asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+            asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t>());
+        obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier1Entry)));
+        obsCall->set_arg(1, asmjit::imm(m_func));
+        obsCall->set_arg(2, asmjit::imm(0u));
+        obsCall->set_arg(3, asmjit::imm(0u));
+    }
+#endif
+
     if (!m_config.ignoreSuspend && m_config.backedgeSuspendPoll && m_analysis.hasBackedges) {
         m_pollCounter = m_cc.new_gp32("poll_cnt");
         m_cc.mov(m_pollCounter, asmjit::imm(m_config.backedgePollStride));
@@ -240,6 +254,18 @@ bool JitEmitter::Emit() {
     }
 
     m_cc.bind(m_exitLabel);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    {
+        asmjit::InvokeNode* obsCall = nullptr;
+        m_cc.invoke(
+            asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+            asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t>());
+        obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier1Exit)));
+        obsCall->set_arg(1, asmjit::imm(m_func));
+        obsCall->set_arg(2, asmjit::imm(0u));
+        obsCall->set_arg(3, asmjit::imm(0u));
+    }
+#endif
     m_cc.end_func();
     return true;
 }
