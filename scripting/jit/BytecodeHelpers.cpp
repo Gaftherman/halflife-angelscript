@@ -405,7 +405,7 @@ void JitReleaseObject(asSVMRegisters* regs, void* obj, asPWORD objTypePtr) {
 asDWORD JitExecRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
     auto* objType = reinterpret_cast<asCObjectType*>(objTypePtr);
-    void** d = nullptr;
+    void* d = nullptr;
     std::memcpy(&d, regs->stackPointer, sizeof(d));
     regs->stackPointer += AS_PTR_SIZE;
     void* s = nullptr;
@@ -415,52 +415,56 @@ asDWORD JitExecRefCpy(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr) 
         ctx->SetInternalException(TXT_NULL_POINTER_ACCESS);
         return 1u;
     }
+    void* old = nullptr;
+    std::memcpy(&old, d, sizeof(old));
     if (objType != nullptr && !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE))) {
         asSTypeBehaviour* beh = &objType->beh;
-        if (*d != s) {
+        if (old != s) {
             if (s != nullptr && beh->addref) {
                 ctx->m_engine->CallObjectMethod(s, beh->addref);
                 if (ctx->m_status != asEXECUTION_ACTIVE) {
                     return 1u;
                 }
             }
-            void* old = *d;
-            *d = s;
+            std::memcpy(&old, d, sizeof(old));
+            std::memcpy(d, &s, sizeof(s));
             if (old != nullptr && beh->release) {
                 ctx->m_engine->CallObjectMethod(old, beh->release);
             }
             return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
         }
     }
-    *d = s;
+    std::memcpy(d, &s, sizeof(s));
     return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
 }
 
 asDWORD JitExecRefCpyV(asSVMRegisters* regs, asDWORD* curIp, asPWORD objTypePtr, short varOffset) {
     asCContext* ctx = jit_helpers_detail::AsCtx(regs);
     auto* objType = reinterpret_cast<asCObjectType*>(objTypePtr);
-    void** d = reinterpret_cast<void**>(regs->stackFramePointer - varOffset);
+    void* d = regs->stackFramePointer - varOffset;
     void* s = nullptr;
     std::memcpy(&s, regs->stackPointer, sizeof(s));
     regs->programPointer = curIp;
+    void* old = nullptr;
+    std::memcpy(&old, d, sizeof(old));
     if (objType != nullptr && !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE))) {
         asSTypeBehaviour* beh = &objType->beh;
-        if (*d != s) {
+        if (old != s) {
             if (s != nullptr && beh->addref) {
                 ctx->m_engine->CallObjectMethod(s, beh->addref);
                 if (ctx->m_status != asEXECUTION_ACTIVE) {
                     return 1u;
                 }
             }
-            void* old = *d;
-            *d = s;
+            std::memcpy(&old, d, sizeof(old));
+            std::memcpy(d, &s, sizeof(s));
             if (old != nullptr && beh->release) {
                 ctx->m_engine->CallObjectMethod(old, beh->release);
             }
             return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
         }
     }
-    *d = s;
+    std::memcpy(d, &s, sizeof(s));
     return (ctx->m_status == asEXECUTION_ACTIVE) ? 0u : 1u;
 }
 

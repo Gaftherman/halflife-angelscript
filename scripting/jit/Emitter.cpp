@@ -109,8 +109,8 @@ void JitEmitter::EmitBackedgePoll(const asDWORD* nextIp, asPWORD osrTargetJitArg
         m_cc.cmp(asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, failed))),
                  asmjit::imm(0));
         m_cc.jne(skipOsr);
-        m_cc.lock().sub(asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, hotCounter))),
-                        asmjit::imm(1));
+        m_cc.sub(asmjit::x86::dword_ptr(slotReg, static_cast<std::int32_t>(offsetof(Tier1OsrSlot, hotCounter))),
+                 asmjit::imm(1));
         m_cc.jg(skipOsr);
         EmitFlushSp();
         asmjit::x86::Gp osrStop = m_cc.new_gp32("osr_stop");

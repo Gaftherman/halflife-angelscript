@@ -526,7 +526,10 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
         const auto* fArgs = static_cast<const jit::FastJitArg*>(fastArgs);
         auto* fRet = static_cast<jit::FastJitReturn*>(fastRet);
         const jit::FastJitRetKind retKind = (fRet != nullptr) ? fRet->kind : jit::FastJitRetKind::Void;
-        const std::size_t idx = (reinterpret_cast<std::uintptr_t>(&function) >> 4) & kFastCacheMask;
+        const void* ot = (obj != nullptr) ? obj->GetObjectType() : nullptr;
+        const std::size_t idx =
+            ((reinterpret_cast<std::uintptr_t>(&function) >> 4) ^ (reinterpret_cast<std::uintptr_t>(ot) >> 5)) &
+            kFastCacheMask;
         FastCacheSlot& slot = m_fastCallCache[idx];
         auto matchesSig = [&](const jit::PreparedFastCall& p) noexcept {
             if (!p.valid || p.argCount != argCount || p.retKind != retKind) {
@@ -539,8 +542,9 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
             }
             return true;
         };
-        if (slot.func == &function && matchesSig(slot.prepared) && m_cachedCompilerOwner != nullptr &&
-            slot.prepared.compilerOwner == m_cachedCompilerOwner && m_cachedCodeEpochPtr != nullptr &&
+        if (slot.func == &function && slot.objType == ot && matchesSig(slot.prepared) &&
+            m_cachedCompilerOwner != nullptr && slot.prepared.compilerOwner == m_cachedCompilerOwner &&
+            m_cachedCodeEpochPtr != nullptr &&
             m_cachedCodeEpochPtr->load(std::memory_order_acquire) == slot.prepared.codeEpoch) {
             const auto& p = slot.prepared;
             if (p.thinVoidFn != nullptr && argCount == 0 && retKind == jit::FastJitRetKind::Void &&
@@ -589,6 +593,7 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 return pst;
             }
             slot.func = nullptr;
+            slot.objType = nullptr;
             slot.prepared.Clear();
         } else {
             if (m_cachedCompilerOwner == nullptr) {
@@ -607,12 +612,14 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
             jit::PreparedFastCall np;
             if (okKinds && jit::PrepareFastJitCall(&function, kinds, argCount, retKind, np, obj)) {
                 slot.func = &function;
+                slot.objType = ot;
                 slot.prepared = np;
                 const ExecutionStatus pst = ExecutePreparedFastCall(slot.prepared, obj, moduleId, fArgs, fRet);
                 if (pst != ExecutionStatus::EngineError) {
                     return pst;
                 }
                 slot.func = nullptr;
+                slot.objType = nullptr;
                 slot.prepared.Clear();
             }
         }
@@ -836,10 +843,13 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                                                         std::uint64_t moduleId) {
 #ifdef HL_ENABLE_JIT
     if ((m_fastGateMask & kThinBlockedMask) == 0) {
-        const std::size_t idx = (reinterpret_cast<std::uintptr_t>(&function) >> 4) & kFastCacheMask;
+        const void* ot = (obj != nullptr) ? obj->GetObjectType() : nullptr;
+        const std::size_t idx =
+            ((reinterpret_cast<std::uintptr_t>(&function) >> 4) ^ (reinterpret_cast<std::uintptr_t>(ot) >> 5)) &
+            kFastCacheMask;
         FastCacheSlot& slot = m_voidFastCache[idx];
         const auto& p = slot.prepared;
-        if (slot.func == &function && p.valid && m_cachedCompilerOwner != nullptr &&
+        if (slot.func == &function && slot.objType == ot && p.valid && m_cachedCompilerOwner != nullptr &&
             p.compilerOwner == m_cachedCompilerOwner && m_cachedCodeEpochPtr != nullptr &&
             m_cachedCodeEpochPtr->load(std::memory_order_acquire) == p.codeEpoch) {
             if (p.thinVoidFn != nullptr &&
@@ -859,6 +869,7 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                 return st;
             }
             slot.func = nullptr;
+            slot.objType = nullptr;
             slot.prepared.Clear();
         }
         if (m_cachedCompilerOwner == nullptr) {
@@ -867,12 +878,14 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
         jit::PreparedFastCall np;
         if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, np, obj)) {
             slot.func = &function;
+            slot.objType = ot;
             slot.prepared = np;
             const ExecutionStatus st = ExecutePreparedFastCall(slot.prepared, obj, moduleId, nullptr, nullptr);
             if (st != ExecutionStatus::EngineError) {
                 return st;
             }
             slot.func = nullptr;
+            slot.objType = nullptr;
             slot.prepared.Clear();
         }
     }

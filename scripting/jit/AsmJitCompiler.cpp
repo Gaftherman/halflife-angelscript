@@ -45,22 +45,41 @@ extern "C" asDWORD JitTriggerTier2Osr(asSVMRegisters* regs, asPWORD slotPtr, asP
     return slot->owner->HandleTier2Osr(regs, slot, targetJitArg);
 }
 
+namespace runtime_detail {
+const asmjit::JitAllocator::CreateParams* GetRuntimeParams() noexcept {
+    static const asmjit::JitAllocator::CreateParams kParams = []() {
+        asmjit::JitAllocator::CreateParams params;
+        params.options = asmjit::JitAllocatorOptions::kUseMultiplePools;
+#if defined(__x86_64__) || defined(_M_X64)
+        params.near_address = reinterpret_cast<std::uintptr_t>(&JitTriggerTier2Osr);
+#endif
+        return params;
+    }();
+    return &kParams;
+}
+} // namespace runtime_detail
+
 AsmJitCompiler::AsmJitCompiler(const JitConfig& config, asIScriptEngine& engine)
-    : m_config(config), m_engine(engine), m_caps(DetectCpuCapabilities()) {}
+    : m_config(config), m_engine(engine), m_caps(DetectCpuCapabilities()),
+      m_tier1Runtime(runtime_detail::GetRuntimeParams()), m_hotRuntime(runtime_detail::GetRuntimeParams()) {}
 
 AsmJitCompiler::~AsmJitCompiler() {
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto& kv : m_entries) {
         if (kv.second.code != nullptr) {
-            m_runtime.release(kv.second.code);
+            (kv.second.isTier2 ? m_hotRuntime : m_tier1Runtime).release(kv.second.code);
             ++m_stats.releasedFunctions;
         }
         if (kv.second.thinVoidFn != nullptr) {
-            m_runtime.release(kv.second.thinVoidFn);
+            m_hotRuntime.release(kv.second.thinVoidFn);
+        }
+        if (kv.second.thinCallFn != nullptr) {
+            m_hotRuntime.release(kv.second.thinCallFn);
         }
     }
     m_entries.clear();
     m_thinVoidByFunc.clear();
+    m_thinCallByFunc.clear();
     m_retiredByFunc.clear();
     for (auto& kv : m_lazySlots) {
         delete kv.second;
@@ -188,6 +207,7 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     ClearPicRefsLocked(func, activeTier2);
     InvalidateInlineDependentsLocked(func, InlineInvalidationKind::TransientAdaptive);
     m_thinVoidByFunc.erase(func);
+    m_thinCallByFunc.erase(func);
     if (impl->scriptData != nullptr) {
         impl->scriptData->jitFunction = fallbackTier1;
 #if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
@@ -323,7 +343,7 @@ asJITFunction AsmJitCompiler::CompileTier1Locked(asIScriptFunction* scriptFunc, 
     }
 
     asmjit::CodeHolder code;
-    if (code.init(m_runtime.environment(), m_runtime.cpu_features()) != asmjit::Error::kOk) {
+    if (code.init(m_tier1Runtime.environment(), m_tier1Runtime.cpu_features()) != asmjit::Error::kOk) {
         return nullptr;
     }
 
@@ -337,7 +357,7 @@ asJITFunction AsmJitCompiler::CompileTier1Locked(asIScriptFunction* scriptFunc, 
     }
 
     asJITFunction nativeFn = nullptr;
-    const asmjit::Error err = m_runtime.add(&nativeFn, &code);
+    const asmjit::Error err = m_tier1Runtime.add(&nativeFn, &code);
     if (err != asmjit::Error::kOk || nativeFn == nullptr) {
         return nullptr;
     }
@@ -573,7 +593,7 @@ FastThinVoidFn AsmJitCompiler::CompileThinVoidLocked(asIScriptFunction* scriptFu
     }
     const auto tStart = std::chrono::steady_clock::now();
     asmjit::CodeHolder code;
-    if (code.init(m_runtime.environment(), m_runtime.cpu_features()) != asmjit::Error::kOk) {
+    if (code.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) != asmjit::Error::kOk) {
         return nullptr;
     }
 #if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
@@ -592,7 +612,7 @@ FastThinVoidFn AsmJitCompiler::CompileThinVoidLocked(asIScriptFunction* scriptFu
     diag_dump_detail::DumpCodeHolder("thin", scriptFunc, code, diagLogger);
 #endif
     FastThinVoidFn thinFn = nullptr;
-    const asmjit::Error err = m_runtime.add(&thinFn, &code);
+    const asmjit::Error err = m_hotRuntime.add(&thinFn, &code);
     if (err != asmjit::Error::kOk || thinFn == nullptr) {
         return nullptr;
     }
@@ -621,7 +641,7 @@ FastThinCallFn AsmJitCompiler::CompileThinCallLocked(asIScriptFunction* scriptFu
     }
     const auto tStart = std::chrono::steady_clock::now();
     asmjit::CodeHolder code;
-    if (code.init(m_runtime.environment(), m_runtime.cpu_features()) != asmjit::Error::kOk) {
+    if (code.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) != asmjit::Error::kOk) {
         return nullptr;
     }
 #if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
@@ -640,7 +660,7 @@ FastThinCallFn AsmJitCompiler::CompileThinCallLocked(asIScriptFunction* scriptFu
     diag_dump_detail::DumpCodeHolder("thin_typed", scriptFunc, code, diagLogger);
 #endif
     FastThinCallFn thinFn = nullptr;
-    const asmjit::Error err = m_runtime.add(&thinFn, &code);
+    const asmjit::Error err = m_hotRuntime.add(&thinFn, &code);
     if (err != asmjit::Error::kOk || thinFn == nullptr) {
         return nullptr;
     }
@@ -676,7 +696,7 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
     }
 
     asmjit::CodeHolder code;
-    if (code.init(m_runtime.environment(), m_runtime.cpu_features()) != asmjit::Error::kOk) {
+    if (code.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) != asmjit::Error::kOk) {
         return nullptr;
     }
 
@@ -762,7 +782,7 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
 #endif
 
     asJITFunction nativeFn = nullptr;
-    const asmjit::Error err = m_runtime.add(&nativeFn, &code);
+    const asmjit::Error err = m_hotRuntime.add(&nativeFn, &code);
     if (err != asmjit::Error::kOk || nativeFn == nullptr) {
         rollbackPartial();
         return nullptr;
@@ -1154,7 +1174,7 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
         } else {
             m_stats.activeCodeBytes = 0;
         }
-        m_runtime.release(it->second.thinVoidFn);
+        m_hotRuntime.release(it->second.thinVoidFn);
         if (it->second.func != nullptr) {
             auto tfIt = m_thinVoidByFunc.find(it->second.func);
             if (tfIt != m_thinVoidByFunc.end() && tfIt->second == it->second.thinVoidFn) {
@@ -1168,7 +1188,7 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
         } else {
             m_stats.activeCodeBytes = 0;
         }
-        m_runtime.release(it->second.thinCallFn);
+        m_hotRuntime.release(it->second.thinCallFn);
         if (it->second.func != nullptr) {
             auto tcIt = m_thinCallByFunc.find(it->second.func);
             if (tcIt != m_thinCallByFunc.end() && tcIt->second == it->second.thinCallFn) {
@@ -1182,7 +1202,7 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
         } else {
             m_stats.activeCodeBytes = 0;
         }
-        m_runtime.release(it->second.code);
+        (it->second.isTier2 ? m_hotRuntime : m_tier1Runtime).release(it->second.code);
         ++m_stats.releasedFunctions;
     }
     if (!it->second.ownedPicSlots.empty() && it->second.func != nullptr) {

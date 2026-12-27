@@ -239,15 +239,10 @@ bool IsLeafPureBytecode(const asDWORD* bc, asUINT bcLen, const asCScriptEngine* 
     return isPure;
 }
 
-bool HasOnlyTrivialPodObjectVars(const asCScriptFunction* fn) noexcept {
-    if (fn == nullptr || fn->scriptData == nullptr) {
+bool AnalyzeFastCallLocalVars(const asCScriptFunction* fn, int* outZeroOffsets, std::uint8_t& outZeroCount) noexcept {
+    outZeroCount = 0;
+    if (fn == nullptr || fn->scriptData == nullptr || outZeroOffsets == nullptr) {
         return false;
-    }
-    for (asUINT n = 0; n < fn->scriptData->objVariableInfo.GetLength(); ++n) {
-        const asEObjVarInfoOption opt = fn->scriptData->objVariableInfo[n].option;
-        if (opt == asOBJ_INIT || opt == asOBJ_UNINIT) {
-            return false;
-        }
     }
     for (asUINT n = 0; n < fn->scriptData->variables.GetLength(); ++n) {
         const asSScriptVariable* var = fn->scriptData->variables[n];
@@ -255,7 +250,23 @@ bool HasOnlyTrivialPodObjectVars(const asCScriptFunction* fn) noexcept {
             continue;
         }
         if (var->onHeap && (var->type.IsObject() || var->type.IsFuncdef())) {
-            return false;
+            if (var->stackOffset <= 0) {
+                return false;
+            }
+            bool duplicate = false;
+            for (std::uint8_t k = 0; k < outZeroCount; ++k) {
+                if (outZeroOffsets[k] == var->stackOffset) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                if (outZeroCount >= PreparedFastCall::kMaxFastZeroSlots) {
+                    return false;
+                }
+                outZeroOffsets[outZeroCount++] = var->stackOffset;
+            }
+            continue;
         }
         if (var->type.IsObjectHandle() || var->type.IsFuncdef()) {
             return false;
@@ -387,8 +398,10 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
             }
         }
     }
-    if (!fast_bridge_detail::HasOnlyTrivialPodObjectVars(fn) || fn->scriptData->tryCatchInfo.GetLength() != 0 ||
-        fn->scriptData->byteCode.GetLength() == 0) {
+    int zeroSlotOffsets[PreparedFastCall::kMaxFastZeroSlots] = {};
+    std::uint8_t zeroSlotCount = 0;
+    if (!fast_bridge_detail::AnalyzeFastCallLocalVars(fn, zeroSlotOffsets, zeroSlotCount) ||
+        fn->scriptData->tryCatchInfo.GetLength() != 0 || fn->scriptData->byteCode.GetLength() == 0) {
         return false;
     }
     const int argWords = (argCount == 0) ? 0 : fn->GetSpaceNeededForArguments();
@@ -429,6 +442,10 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     for (std::size_t i = 0; i < argCount; ++i) {
         out.argKinds[i] = argKinds[i];
         out.argIsBool[i] = fn->parameterTypes[static_cast<asUINT>(i)].IsBooleanType();
+    }
+    out.zeroSlotCount = zeroSlotCount;
+    for (std::uint8_t z = 0; z < zeroSlotCount; ++z) {
+        out.zeroSlotOffsets[z] = zeroSlotOffsets[z];
     }
     out.retKind = retKind;
     out.hasObj = (fn->objectType != nullptr);
@@ -590,7 +607,7 @@ int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall&
             return -1;
         }
     }
-    if (ctx->m_stackBlockSize < prepared.totalNeeded) {
+    if (ctx->m_stackBlockSize < prepared.totalNeeded || ctx->m_isStackMemoryNotAllocated) {
         return -1;
     }
     asDWORD* stackBase = ctx->m_stackBlocks[0];
@@ -617,6 +634,10 @@ int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall&
             }
         }
     }
+    for (std::uint8_t z = 0; z < prepared.zeroSlotCount; ++z) {
+        const asPWORD zero = 0;
+        std::memcpy(fp - prepared.zeroSlotOffsets[z], &zero, sizeof(zero));
+    }
     asDWORD* sp = fp - prepared.variableSpace;
     if (sp < stackBase + RESERVE_STACK) {
         return -1;
@@ -628,6 +649,7 @@ int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall&
     ctx->m_doSuspend = false;
     ctx->m_doAbort = false;
     ctx->m_exceptionWillBeCaught = false;
+    ctx->m_needToCleanupArgs = false;
     ctx->m_status = asEXECUTION_ACTIVE;
 
     asSVMRegisters& regs = ctx->m_regs;

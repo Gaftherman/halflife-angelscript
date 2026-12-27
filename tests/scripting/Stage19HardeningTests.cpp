@@ -16,6 +16,7 @@
 #include "scripting/core/ScriptJitManager.h"
 #include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/jit/FastCallBridge.h"
 
 namespace hl::scripting::tests::stage19_hardening {
 
@@ -944,6 +945,288 @@ int EvalOps(float a, float b) {
     std::cout << "[stage19_hardening] TestFusedFloatCmpJumpNanParity PASS (" << ref.size() << " pairs)\n";
 }
 
+struct TrackedRefObj {
+    int refCount = 1;
+    int value = 0;
+    static int liveInstances;
+
+    void AddRef() {
+        ++refCount;
+    }
+    void Release() {
+        if (--refCount == 0) {
+            --liveInstances;
+            delete this;
+        }
+    }
+};
+int TrackedRefObj::liveInstances = 0;
+
+void TestInlinePshVPtrAddSiFusion() {
+    const char* src = R"as(
+interface ISim {
+    void Step(float dt);
+    float ReadSum();
+}
+class BodyA : ISim {
+    Vector pos;
+    Vector vel;
+    BodyA(float x) {
+        pos = Vector(x, x + 1.0f, x + 2.0f);
+        vel = Vector(1.5f, -0.5f, 2.0f);
+    }
+    void Step(float dt) {
+        pos.x += vel.x * dt;
+        pos.y = pos.y + vel.y * dt;
+        pos.z += vel.z * dt;
+        vel.x = vel.x * 0.99f;
+    }
+    float ReadSum() { return pos.x + pos.y + pos.z + vel.x; }
+}
+class BodyB : ISim {
+    Vector origin;
+    float bias;
+    BodyB(float x) {
+        origin = Vector(x * 0.5f, 2.0f, -1.0f);
+        bias = 3.0f;
+    }
+    void Step(float dt) {
+        origin.x += bias * dt;
+        origin.y -= dt;
+        bias += 0.1f * dt;
+    }
+    float ReadSum() { return origin.x + origin.y + origin.z + bias; }
+}
+float RunAll(array<ISim@>@ items, int ticks, float dt) {
+    for (int t = 0; t < ticks; ++t) {
+        for (uint i = 0; i < items.length(); ++i) {
+            items[i].Step(dt);
+        }
+    }
+    float s = 0.0f;
+    for (uint i = 0; i < items.length(); ++i) {
+        s += items[i].ReadSum();
+    }
+    return s;
+}
+)as";
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("inlf", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("inlf.as", src) >= 0 && mod->Build() >= 0, "build inlf");
+        asIScriptFunction* fn = mod->GetFunctionByDecl("float RunAll(array<ISim@>@, int, float)");
+        asITypeInfo* arrTi = mod->GetTypeInfoByDecl("array<ISim@>");
+        Require(arrTi != nullptr, "arrTi");
+        asITypeInfo* tiA = mod->GetTypeInfoByName("BodyA");
+        asITypeInfo* tiB = mod->GetTypeInfoByName("BodyB");
+        CScriptArray* arr = CScriptArray::Create(arrTi);
+        for (int i = 0; i < 6; ++i) {
+            asITypeInfo* ti = (i % 2 == 0) ? tiA : tiB;
+            const char* decl = (i % 2 == 0) ? "BodyA@ BodyA(float)" : "BodyB@ BodyB(float)";
+            asIScriptFunction* fac = ti->GetFactoryByDecl(decl);
+            asIScriptObject* obj = nullptr;
+            auto r = env.pool.ExecuteFunction(
+                *fac, 1, false, [&](asIScriptContext& c) { c.SetArgFloat(0, static_cast<float>(i)); },
+                [&](asIScriptContext& c) {
+                    auto* o = static_cast<asIScriptObject*>(c.GetReturnObject());
+                    if (o != nullptr) {
+                        o->AddRef();
+                    }
+                    obj = o;
+                });
+            Require(r.status == ExecutionStatus::Ok && obj != nullptr, "spawn body");
+            arr->InsertLast(&obj);
+            obj->Release();
+        }
+        float out = 0.0f;
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            auto r = env.pool.ExecuteFunction(
+                *fn, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, arr);
+                    c.SetArgDWord(1, 32);
+                    c.SetArgFloat(2, 0.016f);
+                },
+                [&](asIScriptContext& c) { out = c.GetReturnFloat(); });
+            Require(r.status == ExecutionStatus::Ok, "RunAll: " + r.diagnostic);
+        }
+        arr->Release();
+        env.Shutdown();
+        return out;
+    };
+    const float ref = runMode(JitMode::Off);
+    const float m1 = runMode(JitMode::SafeFast);
+    const float m2 = runMode(JitMode::MaxPerf);
+    const float m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m1 && ref == m2 && ref == m3, "inline PshVPtr+ADDSi fusion mismatch");
+    std::cout << "[stage19_hardening] TestInlinePshVPtrAddSiFusion PASS\n";
+}
+
+void TestFastCallBridgeLocalHandlesAndPods() {
+    const char* src = R"as(
+class Holder {
+    TrackedRef@ ref;
+    Holder(TrackedRef@ r) { @ref = r; }
+    int UseLocalPodAndHandle(int scale) {
+        Vector v(1.0f, 2.0f, 3.0f);
+        TrackedRef@ local = ref;
+        if (local is null) return -1;
+        return local.value * scale + int(v.x + v.y + v.z);
+    }
+    int ThrowWithLocalHandle(int denom) {
+        TrackedRef@ local = ref;
+        if (local is null) return -1;
+        return local.value / denom;
+    }
+    int DirtyStack() {
+        int a = -559038737;
+        int b = -559038737;
+        int c = -559038737;
+        int d = -559038737;
+        int e = -559038737;
+        int f = -559038737;
+        int g = -559038737;
+        int h = -559038737;
+        return a ^ b ^ c ^ d ^ e ^ f ^ g ^ h;
+    }
+}
+)as";
+    for (JitMode mode : {JitMode::SafeFast, JitMode::MaxPerf, JitMode::AdaptiveAuto}) {
+        TestEnv env;
+        env.Init(mode);
+        Require(env.engine->RegisterObjectType("TrackedRef", 0, asOBJ_REF) >= 0, "reg TrackedRef");
+        Require(env.engine->RegisterObjectBehaviour("TrackedRef", asBEHAVE_ADDREF, "void f()",
+                                                    asMETHOD(TrackedRefObj, AddRef), asCALL_THISCALL) >= 0,
+                "reg addref");
+        Require(env.engine->RegisterObjectBehaviour("TrackedRef", asBEHAVE_RELEASE, "void f()",
+                                                    asMETHOD(TrackedRefObj, Release), asCALL_THISCALL) >= 0,
+                "reg release");
+        Require(env.engine->RegisterObjectProperty("TrackedRef", "int value", asOFFSET(TrackedRefObj, value)) >= 0,
+                "reg value");
+        asIScriptModule* mod = env.engine->GetModule("fcb", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("fcb.as", src) >= 0 && mod->Build() >= 0, "build fcb");
+        asITypeInfo* ti = mod->GetTypeInfoByName("Holder");
+        asIScriptFunction* fac = ti->GetFactoryByDecl("Holder@ Holder(TrackedRef@)");
+        asIScriptFunction* fnOk = ti->GetMethodByDecl("int UseLocalPodAndHandle(int)");
+        asIScriptFunction* fnThrow = ti->GetMethodByDecl("int ThrowWithLocalHandle(int)");
+        asIScriptFunction* fnDirty = ti->GetMethodByDecl("int DirtyStack()");
+
+        TrackedRefObj::liveInstances = 1;
+        auto* tracked = new TrackedRefObj();
+        tracked->value = 7;
+
+        asIScriptObject* obj = nullptr;
+        auto rFac = env.pool.ExecuteFunction(
+            *fac, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, tracked); },
+            [&](asIScriptContext& c) {
+                auto* o = static_cast<asIScriptObject*>(c.GetReturnObject());
+                if (o != nullptr) {
+                    o->AddRef();
+                }
+                obj = o;
+            });
+        Require(rFac.status == ExecutionStatus::Ok && obj != nullptr, "spawn Holder");
+        const int baseRef = tracked->refCount;
+        Require(baseRef == 2, "expected refCount == 2");
+
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            jit::FastJitArg a0 = jit::FastJitArg::MakeI32(3);
+            jit::FastJitReturn ret;
+            ret.kind = jit::FastJitRetKind::I32;
+            auto st = env.pool.ExecuteFastCall(
+                *fnOk, obj, 1, &a0, 1, &ret, [&](asIScriptContext& c) { c.SetArgDWord(0, 3); },
+                [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); });
+            Require(st == ExecutionStatus::Ok && ret.AsI32() == 27, "UseLocalPodAndHandle result");
+        }
+        {
+            auto dRes =
+                env.pool.ExecuteFunction(*fnDirty, 1, false, [&](asIScriptContext& c) { c.SetObject(obj); }, {});
+            Require(dRes.status == ExecutionStatus::Ok, "DirtyStack");
+            jit::ResetFastEntryCount();
+            jit::FastJitArg a0 = jit::FastJitArg::MakeI32(5);
+            jit::FastJitReturn ret;
+            ret.kind = jit::FastJitRetKind::I32;
+            Require(env.pool.ExecuteFastCall(
+                        *fnOk, obj, 1, &a0, 1, &ret, [&](asIScriptContext& c) { c.SetArgDWord(0, 5); },
+                        [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
+                    "UseLocalPodAndHandle after DirtyStack");
+            Require(ret.AsI32() == 41, "UseLocalPodAndHandle value after DirtyStack");
+            Require(jit::GetFastEntryCount() >= 1, "expected FastCallBridge hit for local handle method");
+            Require(tracked->refCount == baseRef, "refCount leak on normal return");
+        }
+        {
+            jit::FastJitArg z = jit::FastJitArg::MakeI32(0);
+            jit::FastJitReturn ret;
+            ret.kind = jit::FastJitRetKind::I32;
+            auto st = env.pool.ExecuteFastCall(
+                *fnThrow, obj, 1, &z, 1, &ret, [&](asIScriptContext& c) { c.SetArgDWord(0, 0); },
+                [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); });
+            Require(st == ExecutionStatus::Exception, "expected exception in ThrowWithLocalHandle");
+            Require(tracked->refCount == baseRef, "refCount leak on exception unwind");
+        }
+        obj->Release();
+        tracked->Release();
+        Require(TrackedRefObj::liveInstances == 0, "TrackedRefObj leaked");
+        env.Shutdown();
+    }
+    std::cout << "[stage19_hardening] TestFastCallBridgeLocalHandlesAndPods PASS\n";
+}
+
+void TestDenseSwitchJumpTable() {
+    const char* src = R"as(
+int Dispatch(int x) {
+    switch (x) {
+    case 0: return 11;
+    case 1: return 23;
+    case 2: return 37;
+    case 3: return 53;
+    case 4: return 71;
+    case 5: return 89;
+    case 6: return 101;
+    case 7: return 127;
+    case 8: return 149;
+    case 9: return 173;
+    case 10: return 199;
+    case 11: return 223;
+    default: return -999;
+    }
+}
+)as";
+    const int inputs[] = {INT_MIN, -100, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1000, INT_MAX};
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("swjt", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("swjt.as", src) >= 0 && mod->Build() >= 0, "build swjt");
+        asIScriptFunction* fn = mod->GetFunctionByDecl("int Dispatch(int)");
+        std::vector<int> out;
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            for (int v : inputs) {
+                int rVal = 0;
+                auto r = env.pool.ExecuteFunction(
+                    *fn, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(v)); },
+                    [&](asIScriptContext& c) { rVal = static_cast<int>(c.GetReturnDWord()); });
+                Require(r.status == ExecutionStatus::Ok, "Dispatch: " + r.diagnostic);
+                if (w == 7) {
+                    out.push_back(rVal);
+                }
+            }
+        }
+        env.Shutdown();
+        return out;
+    };
+    const auto ref = runMode(JitMode::Off);
+    const auto m1 = runMode(JitMode::SafeFast);
+    const auto m2 = runMode(JitMode::MaxPerf);
+    const auto m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m1 && ref == m2 && ref == m3, "dense switch jump table mismatch");
+    std::cout << "[stage19_hardening] TestDenseSwitchJumpTable PASS (" << ref.size() << " cases)\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main() {
@@ -959,6 +1242,9 @@ int main() {
     TestInlineCompoundAssignValueReg();
     TestConstDivModStrengthReduction();
     TestFusedFloatCmpJumpNanParity();
+    TestInlinePshVPtrAddSiFusion();
+    TestFastCallBridgeLocalHandlesAndPods();
+    TestDenseSwitchJumpTable();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

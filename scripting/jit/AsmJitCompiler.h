@@ -145,7 +145,8 @@ private:
     JitConfig m_config;
     asIScriptEngine& m_engine;
     CpuCapabilities m_caps;
-    asmjit::JitRuntime m_runtime;
+    asmjit::JitRuntime m_tier1Runtime;
+    asmjit::JitRuntime m_hotRuntime;
     JitCompilerStats m_stats;
     alignas(64) std::atomic<std::uint64_t> m_codeEpoch{1};
     alignas(64) std::atomic<std::uint64_t> m_thinEntries{0};

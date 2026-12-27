@@ -74,6 +74,8 @@ using FastThinVoidFn = void (*)(void* obj);
 using FastThinCallFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1);
 
 struct PreparedFastCall {
+    static constexpr std::size_t kMaxFastZeroSlots = 16;
+
     asIScriptEngine* engine = nullptr;
     void* compilerOwner = nullptr;
     const std::atomic<std::uint64_t>* codeEpochPtr = nullptr;
@@ -92,6 +94,8 @@ struct PreparedFastCall {
     std::size_t argCount = 0;
     FastJitArgKind argKinds[4] = {FastJitArgKind::I32, FastJitArgKind::I32, FastJitArgKind::I32, FastJitArgKind::I32};
     bool argIsBool[4] = {false, false, false, false};
+    int zeroSlotOffsets[kMaxFastZeroSlots] = {};
+    std::uint8_t zeroSlotCount = 0;
     FastJitRetKind retKind = FastJitRetKind::Void;
     bool hasObj = false;
     bool isLeafPure = false;

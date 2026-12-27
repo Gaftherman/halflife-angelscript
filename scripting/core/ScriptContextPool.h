@@ -221,10 +221,11 @@ private:
     bool m_fastJitEnabled = false;
     bool m_fastSuspendPoll = true;
 #ifdef HL_ENABLE_JIT
-    static constexpr std::size_t kFastCacheSize = 32;
+    static constexpr std::size_t kFastCacheSize = 64;
     static constexpr std::size_t kFastCacheMask = kFastCacheSize - 1;
     struct FastCacheSlot {
         asIScriptFunction* func = nullptr;
+        const void* objType = nullptr;
         jit::PreparedFastCall prepared;
     };
     void* m_cachedCompilerOwner = nullptr;
@@ -236,10 +237,12 @@ private:
         m_cachedCodeEpochPtr = nullptr;
         for (auto& s : m_fastCallCache) {
             s.func = nullptr;
+            s.objType = nullptr;
             s.prepared.Clear();
         }
         for (auto& s : m_voidFastCache) {
             s.func = nullptr;
+            s.objType = nullptr;
             s.prepared.Clear();
         }
     }

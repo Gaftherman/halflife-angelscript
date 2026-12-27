@@ -701,7 +701,12 @@ struct Tier2Context {
         asmjit::Label label;
         std::function<void()> emit;
     };
+    struct JumpTable {
+        asmjit::Label base;
+        std::vector<asmjit::Label> targets;
+    };
     std::vector<ColdStub> coldStubs;
+    std::vector<JumpTable> jumpTables;
     asmjit::x86::Mem sharedInlFrame[2]{};
     std::uint32_t sharedInlFrameBytes[2] = {0, 0};
 
@@ -717,6 +722,14 @@ struct Tier2Context {
             stub.emit();
         }
         coldStubs.clear();
+        for (const auto& jt : jumpTables) {
+            cc.align(asmjit::AlignMode::kData, 4);
+            cc.bind(jt.base);
+            for (const asmjit::Label& lbl : jt.targets) {
+                cc.embed_label_delta(lbl, jt.base, 4);
+            }
+        }
+        jumpTables.clear();
     }
 
     asmjit::x86::Gp regsPtr;
@@ -1407,7 +1420,7 @@ struct Tier2Context {
     void StoreAny32FromXmm(short slot, const asmjit::x86::Vec& src) {
         bbConstInt32.erase(slot);
         if (auto it = floatRegs.find(slot); it != floatRegs.end()) {
-            cc.movss(it->second, src);
+            cc.movaps(it->second, src);
         } else if (auto iit = intRegs.find(slot); iit != intRegs.end()) {
             cc.movd(iit->second, src);
         } else {
@@ -1426,7 +1439,7 @@ struct Tier2Context {
 
     void LoadFloatVal(const asmjit::x86::Vec& dst, short slot) {
         if (auto it = floatRegs.find(slot); it != floatRegs.end()) {
-            cc.movss(dst, it->second);
+            cc.movaps(dst, it->second);
         } else {
             cc.movss(dst, FpSlot(slot, 4));
         }
@@ -1435,7 +1448,7 @@ struct Tier2Context {
     void StoreFloatVal(short slot, const asmjit::x86::Vec& src) {
         bbConstInt32.erase(slot);
         if (auto it = floatRegs.find(slot); it != floatRegs.end()) {
-            cc.movss(it->second, src);
+            cc.movaps(it->second, src);
         } else {
             cc.movss(FpSlot(slot, 4), src);
         }
@@ -3516,7 +3529,8 @@ struct Tier2Context {
 
     void EmitInlinedBody(const InlineCalleePlan& plan, asCScriptFunction* callee, const asDWORD* callerIp, int depth,
                          asmjit::x86::Gp outerSavedFp = {}, asmjit::x86::Gp outerSavedSp = {},
-                         asmjit::x86::Gp knownThisReg = {}) {
+                         asmjit::x86::Gp knownThisReg = {}, bool skipThisOnStack = false,
+                         const std::vector<VStackItem>* directArgItems = nullptr) {
         const auto& ca = plan.ca;
         const asDWORD* cbc = plan.cbc;
         const bool hasObj = (callee->objectType != nullptr);
@@ -3526,6 +3540,176 @@ struct Tier2Context {
         const int totalWords = std::max(1, argWords + varWords);
         const std::uint32_t frameBytes = static_cast<std::uint32_t>((totalWords * 4 + 15) & ~15);
         const std::int32_t fpOffBytes = varWords * 4;
+
+        std::unordered_set<short> inlTainted;
+        std::unordered_map<short, int> inlIntUses;
+        std::unordered_map<short, int> inlFloatUses;
+        std::unordered_map<short, asmjit::x86::Gp> inlIntRegs;
+        std::unordered_map<short, asmjit::x86::Vec> inlFloatRegs;
+        auto taintPtrSlot = [&](short s) {
+            inlTainted.insert(s);
+            if constexpr (kPtrBytes == 8) {
+                inlTainted.insert(static_cast<short>(s - 1));
+            }
+        };
+        if (hasObj) {
+            taintPtrSlot(0);
+        }
+        for (const auto& ep : plan.evParams) {
+            taintPtrSlot(ep.slot);
+        }
+        bool canPinInl = (depth == 0 && plan.nestedTargetByInst.empty());
+        if (canPinInl) {
+            for (const auto& ci : ca.insts) {
+                if (ci.opcode == asBC_GETREF || ci.opcode == asBC_GETOBJREF || ci.opcode == asBC_LDV ||
+                    ci.opcode == asBC_PSF || ci.opcode == asBC_VAR) {
+                    canPinInl = false;
+                    break;
+                }
+            }
+        }
+        if (canPinInl) {
+            for (const auto& ci : ca.insts) {
+                const asDWORD* cip = cbc + ci.wordOffset;
+                switch (ci.opcode) {
+                case asBC_LoadVObjR: {
+                    const short off = ReadBcSWordArg0(cip);
+                    const short byteOff = ReadBcSWordArg1(cip);
+                    inlTainted.insert(off);
+                    inlTainted.insert(static_cast<short>(off - 1));
+                    inlTainted.insert(static_cast<short>(off - 2));
+                    if (byteOff >= 12) {
+                        inlTainted.insert(static_cast<short>(off - (byteOff / 4)));
+                    }
+                    break;
+                }
+                case asBC_PshVPtr:
+                case asBC_LoadRObjR:
+                case asBC_ChkNullV:
+                case asBC_FREE:
+                case asBC_RefCpyV:
+                case asBC_ClrVPtr:
+                    taintPtrSlot(ReadBcSWordArg0(cip));
+                    break;
+                case asBC_CmpPtr:
+                    taintPtrSlot(ReadBcSWordArg0(cip));
+                    taintPtrSlot(ReadBcSWordArg1(cip));
+                    break;
+                case asBC_RDR1:
+                case asBC_RDR2:
+                case asBC_WRTV1:
+                case asBC_WRTV2:
+                case asBC_sbTOi:
+                case asBC_swTOi:
+                case asBC_ubTOi:
+                case asBC_uwTOi:
+                case asBC_iTOb:
+                case asBC_iTOw:
+                case asBC_iTOf:
+                case asBC_fTOi:
+                case asBC_NOT:
+                case asBC_SetV1:
+                case asBC_SetV2:
+                case asBC_CpyGtoV4:
+                case asBC_CpyVtoG4:
+                case asBC_LdGRdR4:
+                    inlTainted.insert(ReadBcSWordArg0(cip));
+                    break;
+                case asBC_ADDf:
+                case asBC_SUBf:
+                case asBC_MULf:
+                case asBC_DIVf:
+                    inlFloatUses[ReadBcSWordArg0(cip)] += 2;
+                    inlFloatUses[ReadBcSWordArg1(cip)] += 1;
+                    inlFloatUses[ReadBcSWordArg2(cip)] += 1;
+                    break;
+                case asBC_ADDIf:
+                case asBC_SUBIf:
+                case asBC_MULIf:
+                    inlFloatUses[ReadBcSWordArg0(cip)] += 2;
+                    inlFloatUses[ReadBcSWordArg1(cip)] += 1;
+                    break;
+                case asBC_CMPf:
+                    inlFloatUses[ReadBcSWordArg0(cip)] += 1;
+                    inlFloatUses[ReadBcSWordArg1(cip)] += 1;
+                    break;
+                case asBC_CMPIf:
+                case asBC_NEGf:
+                    inlFloatUses[ReadBcSWordArg0(cip)] += 1;
+                    break;
+                case asBC_ADDi:
+                case asBC_SUBi:
+                case asBC_MULi:
+                case asBC_DIVi:
+                case asBC_MODi:
+                case asBC_DIVu:
+                case asBC_MODu:
+                case asBC_BAND:
+                case asBC_BOR:
+                case asBC_BXOR:
+                case asBC_BSLL:
+                case asBC_BSRL:
+                case asBC_BSRA:
+                    inlIntUses[ReadBcSWordArg0(cip)] += 2;
+                    inlIntUses[ReadBcSWordArg1(cip)] += 1;
+                    inlIntUses[ReadBcSWordArg2(cip)] += 1;
+                    break;
+                case asBC_ADDIi:
+                case asBC_SUBIi:
+                case asBC_MULIi:
+                    inlIntUses[ReadBcSWordArg0(cip)] += 2;
+                    inlIntUses[ReadBcSWordArg1(cip)] += 1;
+                    break;
+                case asBC_CMPi:
+                case asBC_CMPu:
+                    inlIntUses[ReadBcSWordArg0(cip)] += 1;
+                    inlIntUses[ReadBcSWordArg1(cip)] += 1;
+                    break;
+                case asBC_CMPIi:
+                case asBC_CMPIu:
+                case asBC_IncVi:
+                case asBC_DecVi:
+                case asBC_NEGi:
+                case asBC_BNOT:
+                    inlIntUses[ReadBcSWordArg0(cip)] += 1;
+                    break;
+                case asBC_CpyVtoV4:
+                case asBC_CpyVtoR4:
+                case asBC_CpyRtoV4:
+                case asBC_SetV4:
+                case asBC_RDR4:
+                case asBC_WRTV4:
+                case asBC_PshV4:
+                    break;
+                default:
+                    break;
+                }
+            }
+            std::vector<std::pair<short, int>> fCands;
+            for (const auto& kv : inlFloatUses) {
+                if (inlTainted.count(kv.first) == 0 && inlIntUses.count(kv.first) == 0) {
+                    fCands.push_back(kv);
+                }
+            }
+            std::sort(fCands.begin(), fCands.end(), [](const auto& a, const auto& b) {
+                return a.second != b.second ? a.second > b.second : a.first < b.first;
+            });
+            for (std::size_t idx = 0; idx < std::min<std::size_t>(8, fCands.size()); ++idx) {
+                inlFloatRegs[fCands[idx].first] = cc.new_xmm("inl_fr");
+            }
+            std::vector<std::pair<short, int>> iCands;
+            for (const auto& kv : inlIntUses) {
+                if (inlTainted.count(kv.first) == 0 && inlFloatUses.count(kv.first) == 0) {
+                    iCands.push_back(kv);
+                }
+            }
+            std::sort(iCands.begin(), iCands.end(), [](const auto& a, const auto& b) {
+                return a.second != b.second ? a.second > b.second : a.first < b.first;
+            });
+            for (std::size_t idx = 0; idx < std::min<std::size_t>(6, iCands.size()); ++idx) {
+                inlIntRegs[iCands[idx].first] = cc.new_gp32("inl_ir");
+            }
+        }
 
         const bool useKnownThis = hasObj && knownThisReg.is_valid();
         bool needSlot0Mem = !useKnownThis || ca.hasCallsOrAllocs;
@@ -3588,38 +3772,130 @@ struct Tier2Context {
             }
             startWord = kPtrWords;
         }
-        for (int w = startWord; w < argWords;) {
-            if constexpr (kPtrBytes == 8) {
-                if (w + 2 <= argWords) {
-                    asmjit::x86::Gp tmp = cc.new_gp_ptr("inl_argq");
-                    cc.mov(tmp, SpSlot(w * 4, 8));
-                    cc.mov(asmjit::x86::qword_ptr(inlFp, w * 4), tmp);
+        const bool useDirectArgs = (useKnownThis && directArgItems != nullptr);
+        if (useDirectArgs) {
+            const std::size_t nArgs = directArgItems->size();
+            for (std::size_t a = 0; a < nArgs; ++a) {
+                const VStackItem& it = (*directArgItems)[nArgs - 1 - a];
+                const short dstSlot = static_cast<short>(-(kPtrWords + static_cast<int>(a)));
+                if (auto fit = inlFloatRegs.find(dstSlot); fit != inlFloatRegs.end()) {
+                    LoadFloatItem(it, fit->second);
+                } else if (auto iit = inlIntRegs.find(dstSlot); iit != inlIntRegs.end()) {
+                    if (it.kind == VStackKind::PshC4) {
+                        cc.mov(iit->second, asmjit::imm(it.imm32));
+                    } else {
+                        LoadAny32(iit->second, it.slot);
+                    }
+                } else if (it.kind == VStackKind::PshC4) {
+                    cc.mov(asmjit::x86::dword_ptr(inlFp, (kPtrWords + static_cast<int>(a)) * 4), asmjit::imm(it.imm32));
+                } else {
+                    asmjit::x86::Gp tmp = cc.new_gp32("inl_darg");
+                    LoadAny32(tmp, it.slot);
+                    cc.mov(asmjit::x86::dword_ptr(inlFp, (kPtrWords + static_cast<int>(a)) * 4), tmp);
+                }
+            }
+        } else {
+            const int spReadBiasWords = (useKnownThis && skipThisOnStack) ? kPtrWords : 0;
+            for (int w = startWord; w < argWords;) {
+                if constexpr (kPtrBytes == 8) {
+                    if (w + 2 <= argWords) {
+                        asmjit::x86::Gp tmp = cc.new_gp_ptr("inl_argq");
+                        cc.mov(tmp, SpSlot((w - spReadBiasWords) * 4, 8));
+                        cc.mov(asmjit::x86::qword_ptr(inlFp, w * 4), tmp);
+                        if (w == 0 && hasObj) {
+                            inlThisReg = tmp;
+                            hasInlThisReg = true;
+                        }
+                        w += 2;
+                        continue;
+                    }
+                }
+                asmjit::x86::Gp tmp = cc.new_gp32("inl_arg");
+                cc.mov(tmp, SpSlot((w - spReadBiasWords) * 4, 4));
+                cc.mov(asmjit::x86::dword_ptr(inlFp, w * 4), tmp);
+                if constexpr (kPtrBytes == 4) {
                     if (w == 0 && hasObj) {
                         inlThisReg = tmp;
                         hasInlThisReg = true;
                     }
-                    w += 2;
-                    continue;
+                }
+                ++w;
+            }
+            const int popWords = argWords - spReadBiasWords;
+            if (popWords > 0) {
+                cc.add(spPtr, asmjit::imm(popWords * 4));
+            }
+            for (const auto& kv : inlIntRegs) {
+                if (kv.first < 0) {
+                    cc.mov(kv.second, asmjit::x86::dword_ptr(inlFp, -static_cast<std::int32_t>(kv.first) * 4));
                 }
             }
-            asmjit::x86::Gp tmp = cc.new_gp32("inl_arg");
-            cc.mov(tmp, SpSlot(w * 4, 4));
-            cc.mov(asmjit::x86::dword_ptr(inlFp, w * 4), tmp);
-            if constexpr (kPtrBytes == 4) {
-                if (w == 0 && hasObj) {
-                    inlThisReg = tmp;
-                    hasInlThisReg = true;
+            for (const auto& kv : inlFloatRegs) {
+                if (kv.first < 0) {
+                    cc.movss(kv.second, asmjit::x86::dword_ptr(inlFp, -static_cast<std::int32_t>(kv.first) * 4));
                 }
             }
-            ++w;
         }
-        if (argWords > 0) {
-            cc.add(spPtr, asmjit::imm(argWords * 4));
+        for (const auto& kv : inlIntRegs) {
+            if (kv.first >= 0) {
+                cc.xor_(kv.second, kv.second);
+            }
+        }
+        for (const auto& kv : inlFloatRegs) {
+            if (kv.first >= 0) {
+                cc.xorps(kv.second, kv.second);
+            }
         }
         cc.mov(fpPtr, inlFp);
 
         auto inlFpSlot = [&](short off, std::uint32_t sz) noexcept {
             return asmjit::x86::ptr(fpPtr, -static_cast<std::int32_t>(off) * static_cast<std::int32_t>(kWordBytes), sz);
+        };
+        auto loadInlInt = [&](const asmjit::x86::Gp& dst, short slot) {
+            if (auto it = inlIntRegs.find(slot); it != inlIntRegs.end()) {
+                cc.mov(dst, it->second);
+            } else {
+                cc.mov(dst, inlFpSlot(slot, 4));
+            }
+        };
+        auto storeInlInt = [&](short slot, const asmjit::x86::Gp& src) {
+            if (auto it = inlIntRegs.find(slot); it != inlIntRegs.end()) {
+                cc.mov(it->second, src);
+            } else {
+                cc.mov(inlFpSlot(slot, 4), src);
+            }
+        };
+        auto loadInlFloat = [&](const asmjit::x86::Vec& dst, short slot) {
+            if (auto it = inlFloatRegs.find(slot); it != inlFloatRegs.end()) {
+                cc.movaps(dst, it->second);
+            } else {
+                cc.movss(dst, inlFpSlot(slot, 4));
+            }
+        };
+        auto storeInlFloat = [&](short slot, const asmjit::x86::Vec& src) {
+            if (auto it = inlFloatRegs.find(slot); it != inlFloatRegs.end()) {
+                cc.movaps(it->second, src);
+            } else {
+                cc.movss(inlFpSlot(slot, 4), src);
+            }
+        };
+        auto loadInlAny32 = [&](const asmjit::x86::Gp& dst, short slot) {
+            if (auto it = inlIntRegs.find(slot); it != inlIntRegs.end()) {
+                cc.mov(dst, it->second);
+            } else if (auto fit = inlFloatRegs.find(slot); fit != inlFloatRegs.end()) {
+                cc.movd(dst, fit->second);
+            } else {
+                cc.mov(dst, inlFpSlot(slot, 4));
+            }
+        };
+        auto storeInlAny32 = [&](short slot, const asmjit::x86::Gp& src) {
+            if (auto it = inlIntRegs.find(slot); it != inlIntRegs.end()) {
+                cc.mov(it->second, src);
+            } else if (auto fit = inlFloatRegs.find(slot); fit != inlFloatRegs.end()) {
+                cc.movd(fit->second, src);
+            } else {
+                cc.mov(inlFpSlot(slot, 4), src);
+            }
         };
 
         std::vector<asmjit::Label> cLabels(ca.insts.size());
@@ -4129,9 +4405,20 @@ struct Tier2Context {
             case asBC_SetV2:
                 cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), asmjit::imm(ReadBcDWordArg(cip, 1) & 0xFFFFu));
                 break;
-            case asBC_SetV4:
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), asmjit::imm(ReadBcDWordArg(cip, 1)));
+            case asBC_SetV4: {
+                const short dst = ReadBcSWordArg0(cip);
+                const asDWORD immVal = ReadBcDWordArg(cip, 1);
+                if (auto it = inlIntRegs.find(dst); it != inlIntRegs.end()) {
+                    cc.mov(it->second, asmjit::imm(immVal));
+                } else if (auto fit = inlFloatRegs.find(dst); fit != inlFloatRegs.end()) {
+                    asmjit::x86::Gp t = cc.new_gp32("inl_sv4f");
+                    cc.mov(t, asmjit::imm(immVal));
+                    cc.movd(fit->second, t);
+                } else {
+                    cc.mov(inlFpSlot(dst, 4), asmjit::imm(immVal));
+                }
                 break;
+            }
             case asBC_SetG4: {
                 asmjit::x86::Gp gp = cc.new_gp_ptr("inl_sg4");
                 cc.mov(gp, asmjit::imm(ReadBcPtrArg(cip, 1)));
@@ -4142,21 +4429,37 @@ struct Tier2Context {
                 cc.mov(inlFpSlot(ReadBcSWordArg0(cip), static_cast<std::uint32_t>(kPtrBytes)), asmjit::imm(0));
                 break;
             case asBC_CpyVtoV4: {
-                asmjit::x86::Gp v = cc.new_gp32("inl_vv4");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                const short dst = ReadBcSWordArg0(cip);
+                const short src = ReadBcSWordArg1(cip);
+                if (auto sfit = inlFloatRegs.find(src); sfit != inlFloatRegs.end()) {
+                    storeInlFloat(dst, sfit->second);
+                } else {
+                    asmjit::x86::Gp v = cc.new_gp32("inl_vv4");
+                    loadInlAny32(v, src);
+                    storeInlAny32(dst, v);
+                }
                 break;
             }
             case asBC_CpyVtoR4: {
-                asmjit::x86::Gp v = cc.new_gp32("inl_vr4");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg0(cip), 4));
-                cc.mov(RegPtr(kRegValueRegister, 4), v);
+                const short src = ReadBcSWordArg0(cip);
+                if (auto sfit = inlFloatRegs.find(src); sfit != inlFloatRegs.end()) {
+                    cc.movss(RegPtr(kRegValueRegister, 4), sfit->second);
+                } else {
+                    asmjit::x86::Gp v = cc.new_gp32("inl_vr4");
+                    loadInlAny32(v, src);
+                    cc.mov(RegPtr(kRegValueRegister, 4), v);
+                }
                 break;
             }
             case asBC_CpyRtoV4: {
-                asmjit::x86::Gp v = cc.new_gp32("inl_rv4");
-                cc.mov(v, RegPtr(kRegValueRegister, 4));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                const short dst = ReadBcSWordArg0(cip);
+                if (auto dfit = inlFloatRegs.find(dst); dfit != inlFloatRegs.end()) {
+                    cc.movss(dfit->second, RegPtr(kRegValueRegister, 4));
+                } else {
+                    asmjit::x86::Gp v = cc.new_gp32("inl_rv4");
+                    cc.mov(v, RegPtr(kRegValueRegister, 4));
+                    storeInlAny32(dst, v);
+                }
                 break;
             }
             case asBC_CpyGtoV4: {
@@ -4186,43 +4489,55 @@ struct Tier2Context {
             }
             case asBC_ADDi: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_addi");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                cc.add(v, inlFpSlot(ReadBcSWordArg2(cip), 4));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                loadInlInt(v, ReadBcSWordArg1(cip));
+                const short rhs = ReadBcSWordArg2(cip);
+                if (auto rit = inlIntRegs.find(rhs); rit != inlIntRegs.end())
+                    cc.add(v, rit->second);
+                else
+                    cc.add(v, inlFpSlot(rhs, 4));
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_SUBi: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_subi");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                cc.sub(v, inlFpSlot(ReadBcSWordArg2(cip), 4));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                loadInlInt(v, ReadBcSWordArg1(cip));
+                const short rhs = ReadBcSWordArg2(cip);
+                if (auto rit = inlIntRegs.find(rhs); rit != inlIntRegs.end())
+                    cc.sub(v, rit->second);
+                else
+                    cc.sub(v, inlFpSlot(rhs, 4));
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_MULi: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_muli");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                cc.imul(v, inlFpSlot(ReadBcSWordArg2(cip), 4));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                loadInlInt(v, ReadBcSWordArg1(cip));
+                const short rhs = ReadBcSWordArg2(cip);
+                if (auto rit = inlIntRegs.find(rhs); rit != inlIntRegs.end())
+                    cc.imul(v, rit->second);
+                else
+                    cc.imul(v, inlFpSlot(rhs, 4));
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_ADDIi: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_addii");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                loadInlInt(v, ReadBcSWordArg1(cip));
                 cc.add(v, asmjit::imm(ReadBcIntArg(cip, 2)));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_SUBIi: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_subii");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                loadInlInt(v, ReadBcSWordArg1(cip));
                 cc.sub(v, asmjit::imm(ReadBcIntArg(cip, 2)));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_MULIi: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_mulii");
                 const int imm = ReadBcIntArg(cip, 2);
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                loadInlInt(v, ReadBcSWordArg1(cip));
                 if (imm > 0 && (imm & (imm - 1)) == 0) {
                     int shift = 0;
                     int t = imm;
@@ -4235,7 +4550,7 @@ struct Tier2Context {
                 } else {
                     cc.imul(v, v, asmjit::imm(imm));
                 }
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_DIVi:
@@ -4245,12 +4560,12 @@ struct Tier2Context {
                 asmjit::x86::Gp rem = cc.new_gp32("inl_dm");
                 asmjit::Label ok = cc.new_label();
                 asmjit::Label norm = cc.new_label();
-                cc.mov(rhs, inlFpSlot(ReadBcSWordArg2(cip), 4));
+                loadInlInt(rhs, ReadBcSWordArg2(cip));
                 cc.test(rhs, rhs);
                 cc.jnz(ok);
                 emitFailThrow(&JitDivZero);
                 cc.bind(ok);
-                cc.mov(lhs, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                loadInlInt(lhs, ReadBcSWordArg1(cip));
                 cc.cmp(rhs, asmjit::imm(-1));
                 cc.jne(norm);
                 cc.cmp(lhs, asmjit::imm(INT_MIN));
@@ -4259,7 +4574,7 @@ struct Tier2Context {
                 cc.bind(norm);
                 cc.cdq(rem, lhs);
                 cc.idiv(rem, lhs, rhs);
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), ci.opcode == asBC_DIVi ? lhs : rem);
+                storeInlInt(ReadBcSWordArg0(cip), ci.opcode == asBC_DIVi ? lhs : rem);
                 break;
             }
             case asBC_DIVu:
@@ -4268,41 +4583,71 @@ struct Tier2Context {
                 asmjit::x86::Gp lhs = cc.new_gp32("inl_udl");
                 asmjit::x86::Gp rem = cc.new_gp32("inl_udm");
                 asmjit::Label ok = cc.new_label();
-                cc.mov(rhs, inlFpSlot(ReadBcSWordArg2(cip), 4));
+                loadInlInt(rhs, ReadBcSWordArg2(cip));
                 cc.test(rhs, rhs);
                 cc.jnz(ok);
                 emitFailThrow(&JitDivZero);
                 cc.bind(ok);
-                cc.mov(lhs, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                loadInlInt(lhs, ReadBcSWordArg1(cip));
                 cc.xor_(rem, rem);
                 cc.div(rem, lhs, rhs);
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), ci.opcode == asBC_DIVu ? lhs : rem);
+                storeInlInt(ReadBcSWordArg0(cip), ci.opcode == asBC_DIVu ? lhs : rem);
                 break;
             }
-            case asBC_IncVi:
-                cc.inc(inlFpSlot(ReadBcSWordArg0(cip), 4));
+            case asBC_IncVi: {
+                const short s = ReadBcSWordArg0(cip);
+                if (auto it = inlIntRegs.find(s); it != inlIntRegs.end())
+                    cc.inc(it->second);
+                else
+                    cc.inc(inlFpSlot(s, 4));
                 break;
-            case asBC_DecVi:
-                cc.dec(inlFpSlot(ReadBcSWordArg0(cip), 4));
+            }
+            case asBC_DecVi: {
+                const short s = ReadBcSWordArg0(cip);
+                if (auto it = inlIntRegs.find(s); it != inlIntRegs.end())
+                    cc.dec(it->second);
+                else
+                    cc.dec(inlFpSlot(s, 4));
                 break;
-            case asBC_NEGi:
-                cc.neg(inlFpSlot(ReadBcSWordArg0(cip), 4));
+            }
+            case asBC_NEGi: {
+                const short s = ReadBcSWordArg0(cip);
+                if (auto it = inlIntRegs.find(s); it != inlIntRegs.end())
+                    cc.neg(it->second);
+                else
+                    cc.neg(inlFpSlot(s, 4));
                 break;
-            case asBC_BNOT:
-                cc.not_(inlFpSlot(ReadBcSWordArg0(cip), 4));
+            }
+            case asBC_BNOT: {
+                const short s = ReadBcSWordArg0(cip);
+                if (auto it = inlIntRegs.find(s); it != inlIntRegs.end())
+                    cc.not_(it->second);
+                else
+                    cc.not_(inlFpSlot(s, 4));
                 break;
+            }
             case asBC_BAND:
             case asBC_BOR:
             case asBC_BXOR: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_bw");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                if (ci.opcode == asBC_BAND)
-                    cc.and_(v, inlFpSlot(ReadBcSWordArg2(cip), 4));
-                else if (ci.opcode == asBC_BOR)
-                    cc.or_(v, inlFpSlot(ReadBcSWordArg2(cip), 4));
-                else
-                    cc.xor_(v, inlFpSlot(ReadBcSWordArg2(cip), 4));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                loadInlInt(v, ReadBcSWordArg1(cip));
+                const short rhs = ReadBcSWordArg2(cip);
+                if (auto rit = inlIntRegs.find(rhs); rit != inlIntRegs.end()) {
+                    if (ci.opcode == asBC_BAND)
+                        cc.and_(v, rit->second);
+                    else if (ci.opcode == asBC_BOR)
+                        cc.or_(v, rit->second);
+                    else
+                        cc.xor_(v, rit->second);
+                } else {
+                    if (ci.opcode == asBC_BAND)
+                        cc.and_(v, inlFpSlot(rhs, 4));
+                    else if (ci.opcode == asBC_BOR)
+                        cc.or_(v, inlFpSlot(rhs, 4));
+                    else
+                        cc.xor_(v, inlFpSlot(rhs, 4));
+                }
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_BSLL:
@@ -4310,15 +4655,15 @@ struct Tier2Context {
             case asBC_BSRA: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_sv");
                 asmjit::x86::Gp c = cc.new_gp32("inl_sc");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                cc.mov(c, inlFpSlot(ReadBcSWordArg2(cip), 4));
+                loadInlInt(v, ReadBcSWordArg1(cip));
+                loadInlInt(c, ReadBcSWordArg2(cip));
                 if (ci.opcode == asBC_BSLL)
                     cc.shl(v, c);
                 else if (ci.opcode == asBC_BSRL)
                     cc.shr(v, c);
                 else
                     cc.sar(v, c);
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                storeInlInt(ReadBcSWordArg0(cip), v);
                 break;
             }
             case asBC_ADDf:
@@ -4327,8 +4672,8 @@ struct Tier2Context {
             case asBC_DIVf: {
                 asmjit::x86::Vec a = cc.new_xmm("inl_fa");
                 asmjit::x86::Vec b = cc.new_xmm("inl_fb");
-                cc.movss(a, inlFpSlot(ReadBcSWordArg1(cip), 4));
-                cc.movss(b, inlFpSlot(ReadBcSWordArg2(cip), 4));
+                loadInlFloat(a, ReadBcSWordArg1(cip));
+                loadInlFloat(b, ReadBcSWordArg2(cip));
                 if (ci.opcode == asBC_ADDf)
                     cc.addss(a, b);
                 else if (ci.opcode == asBC_SUBf)
@@ -4337,7 +4682,7 @@ struct Tier2Context {
                     cc.mulss(a, b);
                 else
                     cc.divss(a, b);
-                cc.movss(inlFpSlot(ReadBcSWordArg0(cip), 4), a);
+                storeInlFloat(ReadBcSWordArg0(cip), a);
                 break;
             }
             case asBC_ADDIf:
@@ -4346,7 +4691,7 @@ struct Tier2Context {
                 asmjit::x86::Vec a = cc.new_xmm("inl_fia");
                 asmjit::x86::Vec b = cc.new_xmm("inl_fib");
                 asmjit::x86::Gp bits = cc.new_gp32("inl_fibs");
-                cc.movss(a, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                loadInlFloat(a, ReadBcSWordArg1(cip));
                 cc.mov(bits, asmjit::imm(ReadBcDWordArg(cip, 2)));
                 cc.movd(b, bits);
                 if (ci.opcode == asBC_ADDIf)
@@ -4355,14 +4700,15 @@ struct Tier2Context {
                     cc.subss(a, b);
                 else
                     cc.mulss(a, b);
-                cc.movss(inlFpSlot(ReadBcSWordArg0(cip), 4), a);
+                storeInlFloat(ReadBcSWordArg0(cip), a);
                 break;
             }
             case asBC_NEGf: {
+                const short s = ReadBcSWordArg0(cip);
                 asmjit::x86::Gp v = cc.new_gp32("inl_nf");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg0(cip), 4));
+                loadInlAny32(v, s);
                 cc.xor_(v, asmjit::imm(0x80000000u));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                storeInlAny32(s, v);
                 break;
             }
             case asBC_CMPi:
@@ -4375,11 +4721,16 @@ struct Tier2Context {
                 asmjit::x86::Gp res = cc.new_gp32("inl_cr");
                 asmjit::x86::Gp tmp = cc.new_gp32("inl_ct");
                 cc.xor_(res, res);
-                cc.mov(a, inlFpSlot(ReadBcSWordArg0(cip), 4));
-                if (isImm)
+                loadInlInt(a, ReadBcSWordArg0(cip));
+                if (isImm) {
                     cc.cmp(a, asmjit::imm(ReadBcIntArg(cip, 1)));
-                else
-                    cc.cmp(a, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                } else {
+                    const short rhs = ReadBcSWordArg1(cip);
+                    if (auto rit = inlIntRegs.find(rhs); rit != inlIntRegs.end())
+                        cc.cmp(a, rit->second);
+                    else
+                        cc.cmp(a, inlFpSlot(rhs, 4));
+                }
                 cc.mov(tmp, asmjit::imm(-1));
                 if (isSigned) {
                     cc.cmovl(res, tmp);
@@ -4400,13 +4751,13 @@ struct Tier2Context {
                 asmjit::x86::Gp res = cc.new_gp32("inl_cfr");
                 asmjit::x86::Gp tmp = cc.new_gp32("inl_cft");
                 asmjit::Label done = cc.new_label();
-                cc.movss(a, inlFpSlot(ReadBcSWordArg0(cip), 4));
+                loadInlFloat(a, ReadBcSWordArg0(cip));
                 if (ci.opcode == asBC_CMPIf) {
                     asmjit::x86::Gp bits = cc.new_gp32("inl_cfib");
                     cc.mov(bits, asmjit::imm(ReadBcDWordArg(cip, 1)));
                     cc.movd(b, bits);
                 } else {
-                    cc.movss(b, inlFpSlot(ReadBcSWordArg1(cip), 4));
+                    loadInlFloat(b, ReadBcSWordArg1(cip));
                 }
                 cc.mov(res, asmjit::imm(1));
                 cc.ucomiss(a, b);
@@ -4478,12 +4829,17 @@ struct Tier2Context {
                     const asDWORD* nextIp = cbc + nextCi.wordOffset;
                     if (nextCi.opcode == asBC_RDR4 || nextCi.opcode == asBC_WRTV4) {
                         if (nextCi.opcode == asBC_RDR4) {
-                            asmjit::x86::Gp v = cc.new_gp32("inl_lt_r4");
-                            cc.mov(v, asmjit::x86::dword_ptr(base, fieldOff));
-                            cc.mov(inlFpSlot(ReadBcSWordArg0(nextIp), 4), v);
+                            const short dst = ReadBcSWordArg0(nextIp);
+                            if (auto fit = inlFloatRegs.find(dst); fit != inlFloatRegs.end()) {
+                                cc.movss(fit->second, asmjit::x86::dword_ptr(base, fieldOff));
+                            } else {
+                                asmjit::x86::Gp v = cc.new_gp32("inl_lt_r4");
+                                cc.mov(v, asmjit::x86::dword_ptr(base, fieldOff));
+                                storeInlAny32(dst, v);
+                            }
                         } else {
                             asmjit::x86::Gp v = cc.new_gp32("inl_lt_w4");
-                            cc.mov(v, inlFpSlot(ReadBcSWordArg0(nextIp), 4));
+                            loadInlAny32(v, ReadBcSWordArg0(nextIp));
                             cc.mov(asmjit::x86::dword_ptr(base, fieldOff), v);
                         }
                         if (!IsValueRegDeadAfter(ca, callee, k + 2)) {
@@ -4523,12 +4879,17 @@ struct Tier2Context {
                     const asDWORD* nextIp = cbc + nextCi.wordOffset;
                     if (nextCi.opcode == asBC_RDR4 || nextCi.opcode == asBC_WRTV4) {
                         if (nextCi.opcode == asBC_RDR4) {
-                            asmjit::x86::Gp v = cc.new_gp32("inl_lr_r4");
-                            cc.mov(v, asmjit::x86::dword_ptr(p, fieldOff));
-                            cc.mov(inlFpSlot(ReadBcSWordArg0(nextIp), 4), v);
+                            const short dst = ReadBcSWordArg0(nextIp);
+                            if (auto fit = inlFloatRegs.find(dst); fit != inlFloatRegs.end()) {
+                                cc.movss(fit->second, asmjit::x86::dword_ptr(p, fieldOff));
+                            } else {
+                                asmjit::x86::Gp v = cc.new_gp32("inl_lr_r4");
+                                cc.mov(v, asmjit::x86::dword_ptr(p, fieldOff));
+                                storeInlAny32(dst, v);
+                            }
                         } else {
                             asmjit::x86::Gp v = cc.new_gp32("inl_lr_w4");
-                            cc.mov(v, inlFpSlot(ReadBcSWordArg0(nextIp), 4));
+                            loadInlAny32(v, ReadBcSWordArg0(nextIp));
                             cc.mov(asmjit::x86::dword_ptr(p, fieldOff), v);
                         }
                         if (!IsValueRegDeadAfter(ca, callee, k + 2)) {
@@ -4583,11 +4944,16 @@ struct Tier2Context {
                 break;
             }
             case asBC_RDR4: {
+                const short dst = ReadBcSWordArg0(cip);
                 asmjit::x86::Gp p = cc.new_gp_ptr("inl_r4p");
-                asmjit::x86::Gp v = cc.new_gp32("inl_r4v");
                 cc.mov(p, RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)));
-                cc.mov(v, asmjit::x86::dword_ptr(p));
-                cc.mov(inlFpSlot(ReadBcSWordArg0(cip), 4), v);
+                if (auto fit = inlFloatRegs.find(dst); fit != inlFloatRegs.end()) {
+                    cc.movss(fit->second, asmjit::x86::dword_ptr(p));
+                } else {
+                    asmjit::x86::Gp v = cc.new_gp32("inl_r4v");
+                    cc.mov(v, asmjit::x86::dword_ptr(p));
+                    storeInlAny32(dst, v);
+                }
                 break;
             }
             case asBC_WRTV1: {
@@ -4610,7 +4976,7 @@ struct Tier2Context {
                 asmjit::x86::Gp p = cc.new_gp_ptr("inl_w4p");
                 asmjit::x86::Gp v = cc.new_gp32("inl_w4v");
                 cc.mov(p, RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)));
-                cc.mov(v, inlFpSlot(ReadBcSWordArg0(cip), 4));
+                loadInlAny32(v, ReadBcSWordArg0(cip));
                 cc.mov(asmjit::x86::dword_ptr(p), v);
                 break;
             }
@@ -4641,15 +5007,93 @@ struct Tier2Context {
                 break;
             }
             case asBC_PshVPtr: {
+                const short ptrSlot = ReadBcSWordArg0(cip);
+                std::size_t scan = k + 1;
+                std::int64_t totalOff = 0;
+                std::size_t addSiCount = 0;
+                bool okChain = true;
+                while (scan < ca.insts.size() && !ca.insts[scan].isJumpTarget && !ca.insts[scan].hasJitEntry &&
+                       ca.insts[scan].opcode == asBC_ADDSi) {
+                    const std::int32_t off =
+                        static_cast<std::int32_t>(ReadBcSWordArg0(cbc + ca.insts[scan].wordOffset));
+                    if (off < 0 || totalOff + off > INT32_MAX) {
+                        okChain = false;
+                        break;
+                    }
+                    totalOff += off;
+                    ++addSiCount;
+                    ++scan;
+                }
+                if (okChain && addSiCount >= 1 && scan < ca.insts.size() && !ca.insts[scan].isJumpTarget &&
+                    !ca.insts[scan].hasJitEntry && ca.insts[scan].opcode == asBC_PopRPtr) {
+                    const std::int32_t fieldOff = static_cast<std::int32_t>(totalOff);
+                    asmjit::x86::Gp base;
+                    if (ptrSlot == 0 && hasInlThisReg) {
+                        base = inlThisReg;
+                    } else {
+                        base = cc.new_gp_ptr("inl_pvp_b");
+                        cc.mov(base, inlFpSlot(ptrSlot, static_cast<std::uint32_t>(kPtrBytes)));
+                    }
+                    if (!(ptrSlot == 0 && inlThisNonNull)) {
+                        asmjit::Label ok = cc.new_label();
+                        cc.test(base, base);
+                        cc.jnz(ok);
+                        emitFailThrow(&JitChkRef);
+                        cc.bind(ok);
+                    }
+                    std::size_t lastIdx = scan;
+                    if (scan + 1 < ca.insts.size() && !ca.insts[scan + 1].isJumpTarget &&
+                        !ca.insts[scan + 1].hasJitEntry) {
+                        const auto& rwCi = ca.insts[scan + 1];
+                        const asDWORD* rwIp = cbc + rwCi.wordOffset;
+                        if (rwCi.opcode == asBC_RDR4 || rwCi.opcode == asBC_WRTV4) {
+                            if (rwCi.opcode == asBC_RDR4) {
+                                const short dst = ReadBcSWordArg0(rwIp);
+                                if (auto fit = inlFloatRegs.find(dst); fit != inlFloatRegs.end()) {
+                                    cc.movss(fit->second, asmjit::x86::dword_ptr(base, fieldOff));
+                                } else {
+                                    asmjit::x86::Gp v = cc.new_gp32("inl_pa_r4");
+                                    cc.mov(v, asmjit::x86::dword_ptr(base, fieldOff));
+                                    storeInlAny32(dst, v);
+                                }
+                            } else {
+                                asmjit::x86::Gp v = cc.new_gp32("inl_pa_w4");
+                                loadInlAny32(v, ReadBcSWordArg0(rwIp));
+                                cc.mov(asmjit::x86::dword_ptr(base, fieldOff), v);
+                            }
+                            lastIdx = scan + 1;
+                            if (!IsValueRegDeadAfter(ca, callee, lastIdx + 1)) {
+                                asmjit::x86::Gp p = cc.new_gp_ptr("inl_pa_p");
+                                if (fieldOff != 0) {
+                                    cc.lea(p, asmjit::x86::ptr(base, fieldOff));
+                                } else {
+                                    cc.mov(p, base);
+                                }
+                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
+                            }
+                            k = lastIdx;
+                            break;
+                        }
+                    }
+                    asmjit::x86::Gp p = cc.new_gp_ptr("inl_pa_p");
+                    if (fieldOff != 0) {
+                        cc.lea(p, asmjit::x86::ptr(base, fieldOff));
+                    } else {
+                        cc.mov(p, base);
+                    }
+                    cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
+                    k = lastIdx;
+                    break;
+                }
                 asmjit::x86::Gp p = cc.new_gp_ptr("inl_pvp");
-                cc.mov(p, inlFpSlot(ReadBcSWordArg0(cip), static_cast<std::uint32_t>(kPtrBytes)));
+                cc.mov(p, inlFpSlot(ptrSlot, static_cast<std::uint32_t>(kPtrBytes)));
                 cc.sub(spPtr, asmjit::imm(static_cast<std::int32_t>(kPtrBytes)));
                 cc.mov(SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)), p);
                 break;
             }
             case asBC_PshV4: {
                 asmjit::x86::Gp v = cc.new_gp32("inl_pv4");
-                cc.mov(v, inlFpSlot(ReadBcSWordArg0(cip), 4));
+                loadInlAny32(v, ReadBcSWordArg0(cip));
                 cc.sub(spPtr, asmjit::imm(4));
                 cc.mov(SpSlot(0, 4), v);
                 break;
@@ -5134,8 +5578,36 @@ struct Tier2Context {
         }
         const asDWORD* refCpyIp = bc + analysis.insts[startIdx].wordOffset;
         const asDWORD* callIntfIp = bc + analysis.insts[idiom.callIntfIdx].wordOffset;
-        FlushVStack();
+        vStack.resize(vStack.size() - 2);
+        bool allHaveObj = true;
+        const int commonArgWords =
+            !arms.empty() && arms[0].target != nullptr ? arms[0].target->GetSpaceNeededForArguments() : -1;
+        for (const auto& arm : arms) {
+            if (arm.target == nullptr || arm.target->objectType == nullptr ||
+                arm.target->GetSpaceNeededForArguments() != commonArgWords) {
+                allHaveObj = false;
+                break;
+            }
+        }
+        bool useDirectArgs = false;
+        std::vector<VStackItem> directArgs;
+        if (allHaveObj && commonArgWords >= 0 && static_cast<std::size_t>(commonArgWords) == vStack.size()) {
+            useDirectArgs = true;
+            for (const auto& it : vStack) {
+                if (it.kind != VStackKind::PshV4 && it.kind != VStackKind::PshC4) {
+                    useDirectArgs = false;
+                    break;
+                }
+            }
+            if (useDirectArgs) {
+                directArgs = vStack;
+                vStack.clear();
+            }
+        }
         MaterializeVReg();
+        if (!useDirectArgs) {
+            FlushVStack();
+        }
 
         HoistedArrayKey arrKey;
         if (arrIt.kind == VStackKind::PshVPtr) {
@@ -5147,10 +5619,26 @@ struct Tier2Context {
         }
         const HoistedArrayState* hs = config.enableArrayLicm ? FindHoistedArray(startIdx, arrKey) : nullptr;
 
-        asmjit::Label coldFallback = AddColdStub([this, startIdx, refCpyIp]() {
+        asmjit::Label coldFallback = AddColdStub([this, startIdx, refCpyIp, arrIt, idxIt, useDirectArgs, directArgs]() {
             EmitObsEvent(JitExecEventKind::FallbackBail, static_cast<std::uint32_t>(startIdx),
                          static_cast<std::uint16_t>(analysis.insts[startIdx].opcode),
                          JitFallbackReason::SpeculativeGuardColdBail);
+            std::vector<VStackItem> restoreItems;
+            if (useDirectArgs) {
+                restoreItems.insert(restoreItems.end(), directArgs.begin(), directArgs.end());
+            }
+            restoreItems.push_back(idxIt);
+            restoreItems.push_back(arrIt);
+            int totalBytes = 0;
+            for (const auto& it : restoreItems) {
+                totalBytes += ItemSizeBytes(it);
+            }
+            cc.sub(spPtr, asmjit::imm(totalBytes));
+            int curOff = 0;
+            for (std::size_t ri = restoreItems.size(); ri > 0; --ri) {
+                EmitMaterializeItem(restoreItems[ri - 1], curOff);
+                curOff += ItemSizeBytes(restoreItems[ri - 1]);
+            }
             SyncAllRegsToFrame();
             cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
             cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
@@ -5182,7 +5670,15 @@ struct Tier2Context {
             asmjit::x86::Gp aPtr = cc.new_gp_ptr("ahi_aptr");
             asmjit::x86::Gp buf = cc.new_gp_ptr("ahi_buf");
             asmjit::x86::Gp cnt = cc.new_gp32("ahi_cnt");
-            cc.mov(aPtr, SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)));
+            if (arrIt.kind == VStackKind::PshVPtr) {
+                cc.mov(aPtr, FpSlot(arrIt.slot, static_cast<std::uint32_t>(kPtrBytes)));
+            } else if (arrIt.kind == VStackKind::PGA) {
+                cc.mov(aPtr, asmjit::imm(arrIt.ptr));
+            } else {
+                asmjit::x86::Gp gp = cc.new_gp_ptr("ahi_agp");
+                cc.mov(gp, asmjit::imm(arrIt.ptr));
+                cc.mov(aPtr, asmjit::x86::ptr(gp, 0, static_cast<std::uint32_t>(kPtrBytes)));
+            }
             cc.test(aPtr, aPtr);
             cc.jz(coldFallback);
             cc.mov(buf, asmjit::x86::ptr(aPtr, static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
@@ -5249,12 +5745,11 @@ struct Tier2Context {
             EmitObsEvent(JitExecEventKind::SpeculativeHit, static_cast<std::uint32_t>(idiom.callIntfIdx),
                          static_cast<std::uint16_t>(asBC_CALLINTF));
             if (arms[w].target->objectType != nullptr) {
-                // Pop (arrPtr, idx) without writing elem to [spPtr+4] to avoid Win64 STLF stalls.
-                cc.add(spPtr, asmjit::imm(4));
-                EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0, {}, {}, elem);
+                EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0, {}, {}, elem, true,
+                                useDirectArgs ? &directArgs : nullptr);
             } else {
-                cc.mov(SpSlot(4, static_cast<std::uint32_t>(kPtrBytes)), elem);
-                cc.add(spPtr, asmjit::imm(4));
+                cc.sub(spPtr, asmjit::imm(static_cast<std::int32_t>(kPtrBytes)));
+                cc.mov(SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)), elem);
                 EmitInlinedBody(arms[w].plan, arms[w].target, callIntfIp, 0);
             }
             hooks->registerInlineDep(hooks->userData, arms[w].target, func);
@@ -7331,7 +7826,7 @@ struct Tier2Context {
                         const short dst = ReadBcSWordArg0(nip);
                         asmjit::x86::Vec lane = cc.new_xmm("t2_vlane");
                         if (byteOff == static_cast<short>(config.vec3.xOffset)) {
-                            cc.movss(lane, vit->second);
+                            cc.movaps(lane, vit->second);
                         } else if (byteOff == static_cast<short>(config.vec3.yOffset)) {
                             cc.movaps(lane, vit->second);
                             cc.shufps(lane, lane, asmjit::imm(0x55));
@@ -7349,9 +7844,40 @@ struct Tier2Context {
                         -static_cast<std::int32_t>(off) * static_cast<std::int32_t>(kWordBytes);
                     StoreVecToMem(fpPtr, vit->second, baseOff);
                 }
+                const std::int32_t totalOff = -static_cast<std::int32_t>(off) * static_cast<std::int32_t>(kWordBytes) +
+                                              static_cast<std::int32_t>(byteOff);
+                if (i + 1 < analysis.insts.size() && !analysis.insts[i + 1].isJumpTarget &&
+                    !analysis.insts[i + 1].hasJitEntry) {
+                    const auto& next = analysis.insts[i + 1];
+                    const asDWORD* nip = bc + next.wordOffset;
+                    if (next.opcode == asBC_RDR4 || next.opcode == asBC_WRTV4) {
+                        if (next.opcode == asBC_RDR4) {
+                            const short dst = ReadBcSWordArg0(nip);
+                            bbConstInt32.erase(dst);
+                            if (auto fit = floatRegs.find(dst); fit != floatRegs.end()) {
+                                cc.movss(fit->second, asmjit::x86::dword_ptr(fpPtr, totalOff));
+                            } else {
+                                asmjit::x86::Gp v = cc.new_gp32("t2_lv_r4");
+                                cc.mov(v, asmjit::x86::dword_ptr(fpPtr, totalOff));
+                                StoreIntVal(dst, v);
+                            }
+                        } else {
+                            asmjit::x86::Gp v = cc.new_gp32("t2_lv_w4");
+                            LoadAny32(v, ReadBcSWordArg0(nip));
+                            cc.mov(asmjit::x86::dword_ptr(fpPtr, totalOff), v);
+                        }
+                        if (!IsValueRegDeadAfter(analysis, static_cast<const asCScriptFunction*>(func), i + 2)) {
+                            asmjit::x86::Gp p = cc.new_gp_ptr("t2_lvobj");
+                            cc.lea(p, asmjit::x86::ptr(fpPtr, totalOff));
+                            cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
+                        }
+                        ClearVReg();
+                        ++i;
+                        continue;
+                    }
+                }
                 asmjit::x86::Gp p = cc.new_gp_ptr("t2_lvobj");
-                cc.lea(p, FpSlot(off, static_cast<std::uint32_t>(kPtrBytes)));
-                cc.add(p, asmjit::imm(static_cast<std::int32_t>(byteOff)));
+                cc.lea(p, asmjit::x86::ptr(fpPtr, totalOff));
                 cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), p);
                 ClearVReg();
                 continue;
@@ -7443,8 +7969,24 @@ struct Tier2Context {
                             }
                             asmjit::x86::Gp idx = cc.new_gp32("t2_ai");
                             asmjit::Label ok = cc.new_label();
-                            asmjit::Label nullLbl = cc.new_label();
-                            asmjit::Label oobLbl = cc.new_label();
+                            asmjit::Label oobLbl = AddColdStub([this, ip]() {
+                                FlushVmStateForThrow();
+                                asmjit::InvokeNode* oCall = nullptr;
+                                cc.invoke(asmjit::Out(oCall), asmjit::imm(&JitArrayOutOfBounds),
+                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                                oCall->set_arg(0, regsPtr);
+                                oCall->set_arg(1, asmjit::imm(ip));
+                                cc.jmp(exitLabel);
+                            });
+                            asmjit::Label nullLbl = AddColdStub([this, ip]() {
+                                FlushVmStateForThrow();
+                                asmjit::InvokeNode* nCall = nullptr;
+                                cc.invoke(asmjit::Out(nCall), asmjit::imm(&JitChkRef),
+                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                                nCall->set_arg(0, regsPtr);
+                                nCall->set_arg(1, asmjit::imm(ip));
+                                cc.jmp(exitLabel);
+                            });
                             if (idxIt.kind == VStackKind::PshC4) {
                                 cc.mov(idx, asmjit::imm(idxIt.imm32));
                             } else {
@@ -7481,28 +8023,8 @@ struct Tier2Context {
                                 cc.mov(cnt, asmjit::x86::dword_ptr(
                                                 buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
                                 cc.cmp(idx, cnt);
-                                cc.jb(ok);
+                                cc.jae(oobLbl);
                             }
-                            cc.bind(oobLbl);
-                            FlushVmStateForThrow();
-                            {
-                                asmjit::InvokeNode* oCall = nullptr;
-                                cc.invoke(asmjit::Out(oCall), asmjit::imm(&JitArrayOutOfBounds),
-                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
-                                oCall->set_arg(0, regsPtr);
-                                oCall->set_arg(1, asmjit::imm(ip));
-                            }
-                            cc.jmp(exitLabel);
-                            cc.bind(nullLbl);
-                            FlushVmStateForThrow();
-                            {
-                                asmjit::InvokeNode* nCall = nullptr;
-                                cc.invoke(asmjit::Out(nCall), asmjit::imm(&JitChkRef),
-                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
-                                nCall->set_arg(0, regsPtr);
-                                nCall->set_arg(1, asmjit::imm(ip));
-                            }
-                            cc.jmp(exitLabel);
                             cc.bind(ok);
                             asmjit::x86::Gp idxZ = cc.new_gp_ptr("t2_aiz");
                             if constexpr (kPtrBytes == 8) {
@@ -7510,17 +8032,17 @@ struct Tier2Context {
                             } else {
                                 cc.mov(idxZ, idx);
                             }
-                            if (arr.stride > 1) {
-                                cc.imul(idxZ, idxZ, asmjit::imm(arr.stride));
-                            }
+                            const std::uint32_t strideShift =
+                                (arr.stride == 8) ? 3u : (arr.stride == 4 ? 2u : (arr.stride == 2 ? 1u : 0u));
+                            asmjit::x86::Gp elemPtr = cc.new_gp_ptr("t2_aelem");
                             if (hs != nullptr) {
-                                cc.add(idxZ, hs->dataReg);
-                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), idxZ);
+                                cc.lea(elemPtr, asmjit::x86::ptr(hs->dataReg, idxZ, strideShift, 0));
                             } else {
-                                cc.add(buf, asmjit::imm(static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
-                                cc.add(buf, idxZ);
-                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), buf);
+                                cc.lea(elemPtr,
+                                       asmjit::x86::ptr(buf, idxZ, strideShift,
+                                                        static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
                             }
+                            cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), elemPtr);
                             ClearVReg();
                             ++stats.intrinsicHits;
                             continue;
@@ -7579,7 +8101,7 @@ struct Tier2Context {
                     }
                     if (vregKind == VRegKind::Float32) {
                         if (auto fit = floatRegs.find(s); fit != floatRegs.end()) {
-                            cc.movss(fit->second, vregVec);
+                            cc.movaps(fit->second, vregVec);
                         } else if (auto it = intRegs.find(s); it != intRegs.end()) {
                             cc.movd(it->second, vregVec);
                         } else {
@@ -7661,8 +8183,24 @@ struct Tier2Context {
                             }
                             asmjit::x86::Gp idx = cc.new_gp32("t2_tcai");
                             asmjit::Label ok = cc.new_label();
-                            asmjit::Label nullLbl = cc.new_label();
-                            asmjit::Label oobLbl = cc.new_label();
+                            asmjit::Label oobLbl = AddColdStub([this, ip]() {
+                                FlushVmStateForThrow();
+                                asmjit::InvokeNode* oCall = nullptr;
+                                cc.invoke(asmjit::Out(oCall), asmjit::imm(&JitArrayOutOfBounds),
+                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                                oCall->set_arg(0, regsPtr);
+                                oCall->set_arg(1, asmjit::imm(ip));
+                                cc.jmp(exitLabel);
+                            });
+                            asmjit::Label nullLbl = AddColdStub([this, ip]() {
+                                FlushVmStateForThrow();
+                                asmjit::InvokeNode* nCall = nullptr;
+                                cc.invoke(asmjit::Out(nCall), asmjit::imm(&JitChkRef),
+                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
+                                nCall->set_arg(0, regsPtr);
+                                nCall->set_arg(1, asmjit::imm(ip));
+                                cc.jmp(exitLabel);
+                            });
                             if (idxIt.kind == VStackKind::PshC4) {
                                 cc.mov(idx, asmjit::imm(idxIt.imm32));
                             } else {
@@ -7699,28 +8237,8 @@ struct Tier2Context {
                                 cc.mov(cnt, asmjit::x86::dword_ptr(
                                                 buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
                                 cc.cmp(idx, cnt);
-                                cc.jb(ok);
+                                cc.jae(oobLbl);
                             }
-                            cc.bind(oobLbl);
-                            FlushVmStateForThrow();
-                            {
-                                asmjit::InvokeNode* oCall = nullptr;
-                                cc.invoke(asmjit::Out(oCall), asmjit::imm(&JitArrayOutOfBounds),
-                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
-                                oCall->set_arg(0, regsPtr);
-                                oCall->set_arg(1, asmjit::imm(ip));
-                            }
-                            cc.jmp(exitLabel);
-                            cc.bind(nullLbl);
-                            FlushVmStateForThrow();
-                            {
-                                asmjit::InvokeNode* nCall = nullptr;
-                                cc.invoke(asmjit::Out(nCall), asmjit::imm(&JitChkRef),
-                                          asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
-                                nCall->set_arg(0, regsPtr);
-                                nCall->set_arg(1, asmjit::imm(ip));
-                            }
-                            cc.jmp(exitLabel);
                             cc.bind(ok);
                             asmjit::x86::Gp idxZ = cc.new_gp_ptr("t2_tcaiz");
                             if constexpr (kPtrBytes == 8) {
@@ -7728,17 +8246,17 @@ struct Tier2Context {
                             } else {
                                 cc.mov(idxZ, idx);
                             }
-                            if (arr.stride > 1) {
-                                cc.imul(idxZ, idxZ, asmjit::imm(arr.stride));
-                            }
+                            const std::uint32_t strideShift =
+                                (arr.stride == 8) ? 3u : (arr.stride == 4 ? 2u : (arr.stride == 2 ? 1u : 0u));
+                            asmjit::x86::Gp elemPtr = cc.new_gp_ptr("t2_tcaelem");
                             if (hs != nullptr) {
-                                cc.add(idxZ, hs->dataReg);
-                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), idxZ);
+                                cc.lea(elemPtr, asmjit::x86::ptr(hs->dataReg, idxZ, strideShift, 0));
                             } else {
-                                cc.add(buf, asmjit::imm(static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
-                                cc.add(buf, idxZ);
-                                cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), buf);
+                                cc.lea(elemPtr,
+                                       asmjit::x86::ptr(buf, idxZ, strideShift,
+                                                        static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
                             }
+                            cc.mov(RegPtr(kRegValueRegister, static_cast<std::uint32_t>(kPtrBytes)), elemPtr);
                             ClearVReg();
                             ++stats.intrinsicHits;
                             continue;
@@ -9041,8 +9559,67 @@ struct Tier2Context {
                 const short varOff = ReadBcSWordArg0(ip);
                 asmjit::x86::Gp idx = cc.new_gp32("t2_jmpp_i");
                 LoadIntVal(idx, varOff);
-                std::size_t caseIdx = 0;
+                std::vector<asmjit::Label> caseLabels;
+                bool anyOutsideHl = false;
+                bool allValid = true;
                 std::size_t scan = i + 1;
+                while (scan < analysis.insts.size() && analysis.insts[scan].opcode == asBC_JMP &&
+                       caseLabels.size() < 128) {
+                    const asDWORD* jmpIp = bc + analysis.insts[scan].wordOffset;
+                    const int rel = ReadBcIntArg(jmpIp, 1);
+                    const std::int64_t tw = static_cast<std::int64_t>(analysis.insts[scan].wordOffset) +
+                                            analysis.insts[scan].sizeWords + rel;
+                    if (tw < 0) {
+                        allValid = false;
+                        break;
+                    }
+                    const auto tgtIt = analysis.wordOffsetToInst.find(static_cast<std::size_t>(tw));
+                    if (tgtIt != analysis.wordOffsetToInst.end()) {
+                        if (const HoistedLoopInfo* hl = FindHoistedLoopContaining(tgtIt->second);
+                            hl != nullptr && IsOutsideLoop(*hl, i)) {
+                            anyOutsideHl = true;
+                        }
+                    }
+                    caseLabels.push_back(LabelForWordOffset(static_cast<std::size_t>(tw)));
+                    ++scan;
+                }
+                asmjit::Label bailLbl = AddColdStub([this, ip]() {
+                    FlushVmState();
+                    asmjit::x86::Gp ipReg = cc.new_gp_ptr("t2_jmpp_ip");
+                    cc.mov(ipReg, asmjit::imm(ip));
+                    cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
+                    cc.jmp(exitLabel);
+                });
+                if (allValid && !anyOutsideHl && caseLabels.size() >= 6) {
+                    asmjit::JumpAnnotation* ann = cc.new_jump_annotation();
+                    for (const asmjit::Label& lbl : caseLabels) {
+                        ann->add_label(lbl);
+                    }
+                    asmjit::Label tblBase = cc.new_label();
+                    jumpTables.push_back(JumpTable{tblBase, caseLabels});
+                    cc.cmp(idx, asmjit::imm(static_cast<std::uint32_t>(caseLabels.size())));
+                    cc.jae(bailLbl);
+                    asmjit::x86::Gp idxZ = cc.new_gp_ptr("t2_jmpp_iz");
+                    if constexpr (kPtrBytes == 8) {
+                        cc.mov(idxZ.r32(), idx);
+                    } else {
+                        cc.mov(idxZ, idx);
+                    }
+                    asmjit::x86::Gp baseReg = cc.new_gp_ptr("t2_jmpp_b");
+                    asmjit::x86::Gp offReg = cc.new_gp_ptr("t2_jmpp_o");
+                    cc.lea(baseReg, asmjit::x86::ptr(tblBase));
+                    if constexpr (kPtrBytes == 8) {
+                        cc.movsxd(offReg, asmjit::x86::dword_ptr(baseReg, idxZ, 2));
+                    } else {
+                        cc.mov(offReg, asmjit::x86::dword_ptr(baseReg, idxZ, 2));
+                    }
+                    cc.add(baseReg, offReg);
+                    cc.jmp(baseReg, ann);
+                    lastWasExit = true;
+                    break;
+                }
+                std::size_t caseIdx = 0;
+                scan = i + 1;
                 while (scan < analysis.insts.size() && analysis.insts[scan].opcode == asBC_JMP && caseIdx < 128) {
                     const asDWORD* jmpIp = bc + analysis.insts[scan].wordOffset;
                     const int rel = ReadBcIntArg(jmpIp, 1);
@@ -9071,13 +9648,7 @@ struct Tier2Context {
                     ++caseIdx;
                     ++scan;
                 }
-                FlushVmState();
-                {
-                    asmjit::x86::Gp ipReg = cc.new_gp_ptr("t2_jmpp_ip");
-                    cc.mov(ipReg, asmjit::imm(ip));
-                    cc.mov(RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)), ipReg);
-                }
-                cc.jmp(exitLabel);
+                cc.jmp(bailLbl);
                 lastWasExit = true;
                 break;
             }
