@@ -973,30 +973,33 @@ const char* ArithOp(int g) noexcept {
 
 void EmitGeneStep(std::ostringstream& os, int g, const std::string& lhs, const std::string& rhs, int idx) {
     const int k = g & 7;
+    const std::string bl = "(" + lhs + " & 65535)";
+    const std::string br = "(" + rhs + " & 16383)";
     switch (k) {
     case 0:
-        os << "  " << lhs << " = " << lhs << " + " << rhs << ";\n";
+        os << "  " << lhs << " = " << bl << " + " << br << ";\n";
         break;
     case 1:
-        os << "  " << lhs << " = " << lhs << " - " << rhs << ";\n";
+        os << "  " << lhs << " = " << bl << " - " << br << ";\n";
         break;
     case 2:
-        os << "  " << lhs << " = " << lhs << " ^ " << rhs << ";\n";
+        os << "  " << lhs << " = " << bl << " ^ " << br << ";\n";
         break;
     case 3:
-        os << "  " << lhs << " = (" << lhs << " + " << rhs << ") ^ " << (idx + 1) << ";\n";
+        os << "  " << lhs << " = (" << bl << " + " << br << ") ^ " << (idx + 1) << ";\n";
         break;
     case 4:
-        os << "  if ((" << rhs << " & 1) == 0) " << lhs << " += " << rhs << "; else " << lhs << " -= " << rhs << ";\n";
+        os << "  if ((" << br << " & 1) == 0) " << lhs << " = " << bl << " + " << br << "; else " << lhs << " = " << bl
+           << " - " << br << ";\n";
         break;
     case 5:
-        os << "  " << lhs << " += (" << rhs << " << 1) - (" << rhs << " >> 1);\n";
+        os << "  " << lhs << " = " << bl << " + ((" << br << " << 1) - (" << br << " >> 1));\n";
         break;
     case 6:
-        os << "  " << lhs << " = (" << lhs << " | 1) ^ (" << rhs << " & 15);\n";
+        os << "  " << lhs << " = (" << bl << " | 1) ^ (" << br << " & 15);\n";
         break;
     default:
-        os << "  { int tmp" << idx << " = " << rhs << " * 2; " << lhs << " += tmp" << idx << "; }\n";
+        os << "  { int tmp" << idx << " = " << br << " * 2; " << lhs << " = " << bl << " + tmp" << idx << "; }\n";
         break;
     }
 }
@@ -1007,17 +1010,19 @@ void EmitHelperChain(std::ostringstream& os, const std::string& pfx, int gene, i
     const int h2 = (gene >> 4) & 3;
     const int h3 = (gene >> 6) & 3;
     const int h4 = (gene >> 8) & 1;
-    os << "int " << pfx << "H0(int x) { return x " << BinOp(h0) << " " << cA << "; }\n";
+    os << "int " << pfx << "H0(int x) { int y = x & 16383; return y " << BinOp(h0) << " " << cA << "; }\n";
     if (count >= 2) {
-        os << "int " << pfx << "H1(int x) { return " << pfx << "H0(x) " << BinOp(h1) << " (x & 7); }\n";
+        os << "int " << pfx << "H1(int x) { int y = x & 16383; return (" << pfx << "H0(y) & 16383) " << BinOp(h1)
+           << " (y & 7); }\n";
     }
     if (count >= 3) {
         if (h4 == 0) {
-            os << "int " << pfx << "H2(int x) { return " << pfx << "H1(x) " << ArithOp(h2) << " (x " << BinOp(h3)
-               << " 3); }\n";
+            os << "int " << pfx << "H2(int x) { int y = x & 16383; return (" << pfx << "H1(y) & 16383) " << ArithOp(h2)
+               << " ((y " << BinOp(h3) << " 3) & 16383); }\n";
         } else {
-            os << "int " << pfx << "H2(int x) { int r = " << pfx << "H1(x); if ((x & 1) == 0) return r " << BinOp(h2)
-               << " 5; return r " << BinOp(h3) << " 2; }\n";
+            os << "int " << pfx << "H2(int x) { int y = x & 16383; int r = " << pfx
+               << "H1(y) & 16383; if ((y & 1) == 0) return r " << BinOp(h2) << " 5; return r " << BinOp(h3)
+               << " 2; }\n";
         }
     }
 }
@@ -1166,8 +1171,8 @@ FuzzCase MakeGeneratedCase(std::uint32_t seed, int idx, int transform, int attem
         os << "class " << pfx << "Base { int v; int " << pfx << "Step(int x) { return v + x; } }\n";
         for (int k = 0; k < numClasses; ++k) {
             os << "class " << pfx << "Sub" << k << " : " << pfx << "Base { int " << pfx << "Step(int x) override { "
-               << "v += (x & 7) " << BinOp((g + k) & 3) << " " << (k + 1) << "; return v " << ArithOp((g >> k) + k)
-               << " " << (k + 2) << "; } }\n";
+               << "v = (v & 65535) + ((x & 7) " << BinOp((g + k) & 3) << " " << (k + 1) << "); return (v & 16383) "
+               << ArithOp((g >> k) + k) << " " << (k + 2) << "; } }\n";
         }
         os << "int " << pfx << "Entry(int n, float f) {\n"
            << "  array<" << pfx << "Base@> arr;\n"
