@@ -19,6 +19,7 @@
 namespace hl::scripting::jit {
 
 class AsmJitCompiler;
+struct ThinCallTarget;
 
 struct Tier1OsrSlot {
     AsmJitCompiler* owner = nullptr;
@@ -134,6 +135,7 @@ private:
     static void RegisterInlineDepThunk(void* userData, asIScriptFunction* callee, asIScriptFunction* caller);
     static void RegisterInlineModuleDepThunk(void* userData, asIScriptModule* depModule, asIScriptFunction* caller);
     static JitInlineCacheSlot* AllocPicSlotThunk(void* userData, asIScriptFunction* caller);
+    static bool LookupThinCallThunk(void* userData, asIScriptFunction* callee, ThinCallTarget& out);
     enum class InlineInvalidationKind : std::uint8_t {
         PermanentUnload = 0,
         TransientAdaptive = 1,

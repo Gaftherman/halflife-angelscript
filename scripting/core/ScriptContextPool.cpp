@@ -527,10 +527,8 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
         auto* fRet = static_cast<jit::FastJitReturn*>(fastRet);
         const jit::FastJitRetKind retKind = (fRet != nullptr) ? fRet->kind : jit::FastJitRetKind::Void;
         const void* ot = (obj != nullptr) ? obj->GetObjectType() : nullptr;
-        const std::size_t idx =
-            ((reinterpret_cast<std::uintptr_t>(&function) >> 4) ^ (reinterpret_cast<std::uintptr_t>(ot) >> 5)) &
-            kFastCacheMask;
-        FastCacheSlot& slot = m_fastCallCache[idx];
+        const std::size_t setIdx = FastCacheSetIndex(&function, ot);
+        auto& set = m_fastCallCache[setIdx];
         auto matchesSig = [&](const jit::PreparedFastCall& p) noexcept {
             if (!p.valid || p.argCount != argCount || p.retKind != retKind) {
                 return false;
@@ -542,10 +540,20 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
             }
             return true;
         };
-        if (slot.func == &function && slot.objType == ot && matchesSig(slot.prepared) &&
-            m_cachedCompilerOwner != nullptr && slot.prepared.compilerOwner == m_cachedCompilerOwner &&
-            m_cachedCodeEpochPtr != nullptr &&
-            m_cachedCodeEpochPtr->load(std::memory_order_acquire) == slot.prepared.codeEpoch) {
+        const std::uint64_t curEpoch =
+            (m_cachedCodeEpochPtr != nullptr) ? m_cachedCodeEpochPtr->load(std::memory_order_acquire) : 0u;
+        FastCacheSlot* hitSlot = nullptr;
+        if (m_cachedCompilerOwner != nullptr && m_cachedCodeEpochPtr != nullptr) {
+            for (auto& way : set) {
+                if (way.func == &function && way.objType == ot && matchesSig(way.prepared) &&
+                    way.prepared.compilerOwner == m_cachedCompilerOwner && way.prepared.codeEpoch == curEpoch) {
+                    hitSlot = &way;
+                    break;
+                }
+            }
+        }
+        if (hitSlot != nullptr) {
+            FastCacheSlot& slot = *hitSlot;
             const auto& p = slot.prepared;
             if (p.thinVoidFn != nullptr && argCount == 0 && retKind == jit::FastJitRetKind::Void &&
                 (!p.hasObj ||
@@ -611,16 +619,28 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
             }
             jit::PreparedFastCall np;
             if (okKinds && jit::PrepareFastJitCall(&function, kinds, argCount, retKind, np, obj)) {
-                slot.func = &function;
-                slot.objType = ot;
-                slot.prepared = np;
-                const ExecutionStatus pst = ExecutePreparedFastCall(slot.prepared, obj, moduleId, fArgs, fRet);
+                FastCacheSlot* dst = nullptr;
+                for (auto& way : set) {
+                    if (way.func == nullptr || !way.prepared.valid) {
+                        dst = &way;
+                        break;
+                    }
+                }
+                if (dst == nullptr) {
+                    const std::uint8_t vic = m_fastCallVictim[setIdx] & static_cast<std::uint8_t>(kFastCacheWays - 1);
+                    m_fastCallVictim[setIdx] = static_cast<std::uint8_t>((vic + 1u) & (kFastCacheWays - 1));
+                    dst = &set[vic];
+                }
+                dst->func = &function;
+                dst->objType = ot;
+                dst->prepared = np;
+                const ExecutionStatus pst = ExecutePreparedFastCall(dst->prepared, obj, moduleId, fArgs, fRet);
                 if (pst != ExecutionStatus::EngineError) {
                     return pst;
                 }
-                slot.func = nullptr;
-                slot.objType = nullptr;
-                slot.prepared.Clear();
+                dst->func = nullptr;
+                dst->objType = nullptr;
+                dst->prepared.Clear();
             }
         }
     }
@@ -844,14 +864,23 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
 #ifdef HL_ENABLE_JIT
     if ((m_fastGateMask & kThinBlockedMask) == 0) {
         const void* ot = (obj != nullptr) ? obj->GetObjectType() : nullptr;
-        const std::size_t idx =
-            ((reinterpret_cast<std::uintptr_t>(&function) >> 4) ^ (reinterpret_cast<std::uintptr_t>(ot) >> 5)) &
-            kFastCacheMask;
-        FastCacheSlot& slot = m_voidFastCache[idx];
-        const auto& p = slot.prepared;
-        if (slot.func == &function && slot.objType == ot && p.valid && m_cachedCompilerOwner != nullptr &&
-            p.compilerOwner == m_cachedCompilerOwner && m_cachedCodeEpochPtr != nullptr &&
-            m_cachedCodeEpochPtr->load(std::memory_order_acquire) == p.codeEpoch) {
+        const std::size_t setIdx = FastCacheSetIndex(&function, ot);
+        auto& set = m_voidFastCache[setIdx];
+        const std::uint64_t curEpoch =
+            (m_cachedCodeEpochPtr != nullptr) ? m_cachedCodeEpochPtr->load(std::memory_order_acquire) : 0u;
+        FastCacheSlot* hitSlot = nullptr;
+        if (m_cachedCompilerOwner != nullptr && m_cachedCodeEpochPtr != nullptr) {
+            for (auto& way : set) {
+                if (way.func == &function && way.objType == ot && way.prepared.valid &&
+                    way.prepared.compilerOwner == m_cachedCompilerOwner && way.prepared.codeEpoch == curEpoch) {
+                    hitSlot = &way;
+                    break;
+                }
+            }
+        }
+        if (hitSlot != nullptr) {
+            FastCacheSlot& slot = *hitSlot;
+            const auto& p = slot.prepared;
             if (p.thinVoidFn != nullptr &&
                 (!p.hasObj ||
                  (obj != nullptr && (p.expectedObjType == nullptr || obj->GetObjectType() == p.expectedObjType)))) {
@@ -877,16 +906,28 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
         }
         jit::PreparedFastCall np;
         if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, np, obj)) {
-            slot.func = &function;
-            slot.objType = ot;
-            slot.prepared = np;
-            const ExecutionStatus st = ExecutePreparedFastCall(slot.prepared, obj, moduleId, nullptr, nullptr);
+            FastCacheSlot* dst = nullptr;
+            for (auto& way : set) {
+                if (way.func == nullptr || !way.prepared.valid) {
+                    dst = &way;
+                    break;
+                }
+            }
+            if (dst == nullptr) {
+                const std::uint8_t vic = m_voidFastVictim[setIdx] & static_cast<std::uint8_t>(kFastCacheWays - 1);
+                m_voidFastVictim[setIdx] = static_cast<std::uint8_t>((vic + 1u) & (kFastCacheWays - 1));
+                dst = &set[vic];
+            }
+            dst->func = &function;
+            dst->objType = ot;
+            dst->prepared = np;
+            const ExecutionStatus st = ExecutePreparedFastCall(dst->prepared, obj, moduleId, nullptr, nullptr);
             if (st != ExecutionStatus::EngineError) {
                 return st;
             }
-            slot.func = nullptr;
-            slot.objType = nullptr;
-            slot.prepared.Clear();
+            dst->func = nullptr;
+            dst->objType = nullptr;
+            dst->prepared.Clear();
         }
     }
 #endif

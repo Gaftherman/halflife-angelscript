@@ -430,6 +430,45 @@ JitInlineCacheSlot* AsmJitCompiler::AllocPicSlotThunk(void* userData, asIScriptF
     return slot;
 }
 
+bool AsmJitCompiler::LookupThinCallThunk(void* userData, asIScriptFunction* callee, ThinCallTarget& out) {
+    out = ThinCallTarget{};
+    if (userData == nullptr || callee == nullptr) {
+        return false;
+    }
+    auto* impl = static_cast<asCScriptFunction*>(callee);
+    if (impl->funcType != asFUNC_SCRIPT || impl->scriptData == nullptr || impl->DoesReturnOnStack() ||
+        impl->parameterTypes.GetLength() > 2) {
+        return false;
+    }
+    auto* self = static_cast<AsmJitCompiler*>(userData);
+    FastThinVoidFn tv = nullptr;
+    FastThinCallFn tc = nullptr;
+    if (auto it = self->m_thinVoidByFunc.find(callee); it != self->m_thinVoidByFunc.end()) {
+        tv = it->second;
+    }
+    if (tv == nullptr) {
+        if (auto it = self->m_thinCallByFunc.find(callee); it != self->m_thinCallByFunc.end()) {
+            tc = it->second;
+        }
+    }
+    if (tv == nullptr && tc == nullptr) {
+        return false;
+    }
+    const asCDataType& rt = impl->returnType;
+    const bool retIsVoid = (rt.GetTokenType() == ttVoid);
+    out.thinVoidFn = reinterpret_cast<void*>(tv);
+    out.thinCallFn = reinterpret_cast<void*>(tc);
+    out.argCount = static_cast<std::uint8_t>(impl->parameterTypes.GetLength());
+    out.hasObj = (impl->objectType != nullptr);
+    out.returnsValue = !retIsVoid;
+    out.returnsFloat = rt.IsFloatType();
+    for (asUINT i = 0; i < impl->parameterTypes.GetLength(); ++i) {
+        out.argIsFloat[i] = impl->parameterTypes[i].IsFloatType();
+        out.argIsBool[i] = impl->parameterTypes[i].IsBooleanType();
+    }
+    return true;
+}
+
 void AsmJitCompiler::ClearPicRefsLocked(asIScriptFunction* targetFunc, asJITFunction targetJit) noexcept {
     for (auto& kv : m_picSlotsByFunc) {
         for (JitInlineCacheSlot* slot : kv.second) {
@@ -820,6 +859,7 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
     hooks.registerInlineModuleDep = &AsmJitCompiler::RegisterInlineModuleDepThunk;
     hooks.allocPicSlot = &AsmJitCompiler::AllocPicSlotThunk;
     hooks.notifyAdaptiveGuardMiss = effectiveCfg.adaptiveAuto ? &AsmJitCompiler::NotifyAdaptiveGuardMissThunk : nullptr;
+    hooks.lookupThinCall = effectiveCfg.enableThinEntry ? &AsmJitCompiler::LookupThinCallThunk : nullptr;
 
     asmjit::x86::Compiler cc(&code);
 #if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP

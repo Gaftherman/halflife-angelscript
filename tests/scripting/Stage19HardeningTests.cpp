@@ -1907,6 +1907,183 @@ int RunPoly(array<IVal@>@ items, int n) {
     std::cout << "[stage19_hardening] TestAdaptiveExponentialBackoffAndMegamorphicDeescalation PASS\n";
 }
 
+void TestFastCacheSetAssociativeNoCollision() {
+    const char* src = R"as(
+class BaseEnt {
+    int acc = 0;
+    void Think() { acc += 1; }
+    int Compute(int x) { return acc + x; }
+}
+class Sub0 : BaseEnt { int a = 1; }
+class Sub1 : BaseEnt { int b = 2; }
+class Sub2 : BaseEnt { int c = 3; }
+class Sub3 : BaseEnt { int d = 4; }
+class Sub4 : BaseEnt { int e = 5; }
+class Sub5 : BaseEnt { int f = 6; }
+)as";
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("fc4way", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("fc4way.as", src) >= 0 && mod->Build() >= 0, "build fc4way");
+        const char* names[6] = {"Sub0", "Sub1", "Sub2", "Sub3", "Sub4", "Sub5"};
+        asIScriptObject* objs[6] = {};
+        for (int i = 0; i < 6; ++i) {
+            asITypeInfo* ti = mod->GetTypeInfoByName(names[i]);
+            Require(ti != nullptr, "missing subclass");
+            objs[i] = static_cast<asIScriptObject*>(env.engine->CreateScriptObject(ti));
+            Require(objs[i] != nullptr, "create subclass");
+        }
+        asIScriptFunction* thinkFn = mod->GetTypeInfoByName("BaseEnt")->GetMethodByDecl("void Think()");
+        asIScriptFunction* compFn = mod->GetTypeInfoByName("BaseEnt")->GetMethodByDecl("int Compute(int)");
+        Require(thinkFn != nullptr && compFn != nullptr, "missing BaseEnt methods");
+
+        jit::ResetFastEntryCount();
+        int sum = 0;
+        for (int r = 0; r < 120; ++r) {
+            for (int i = 0; i < 6; ++i) {
+                if (mode == JitMode::Off) {
+                    env.pool.ExecuteFunction(*thinkFn, 1, false, [&](asIScriptContext& c) { c.SetObject(objs[i]); });
+                    int v = 0;
+                    env.pool.ExecuteFunction(
+                        *compFn, 1, false,
+                        [&](asIScriptContext& c) {
+                            c.SetObject(objs[i]);
+                            c.SetArgDWord(0, static_cast<asDWORD>(i));
+                        },
+                        [&](asIScriptContext& c) { v = static_cast<int>(c.GetReturnDWord()); });
+                    sum += v;
+                } else {
+                    Require(env.pool.ExecuteVoidNoArgFast(*thinkFn, objs[i], 1) == ExecutionStatus::Ok,
+                            "ExecuteVoidNoArgFast");
+                    jit::FastJitArg a0 = jit::FastJitArg::MakeI32(i);
+                    jit::FastJitReturn ret;
+                    ret.kind = jit::FastJitRetKind::I32;
+                    Require(env.pool.ExecuteFastCall(
+                                *compFn, objs[i], 1, &a0, 1, &ret,
+                                [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(i)); },
+                                [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
+                            "ExecuteFastCall");
+                    sum += ret.AsI32();
+                }
+            }
+        }
+        const std::uint64_t fastHits = jit::GetFastEntryCount() + env.jit.GetStats().thinEntries;
+        if (mode == JitMode::MaxPerf) {
+            Require(fastHits >= 1200, "expected >= 1200 fast/thin entries without cache thrashing");
+        }
+        for (int i = 0; i < 6; ++i) {
+            objs[i]->Release();
+        }
+        env.Shutdown();
+        return sum;
+    };
+    const int ref = runMode(JitMode::Off);
+    const int m1 = runMode(JitMode::SafeFast);
+    const int m2 = runMode(JitMode::MaxPerf);
+    const int m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m1 && ref == m2 && ref == m3, "4-way FastCacheSlot parity mismatch");
+    std::cout << "[stage19_hardening] TestFastCacheSetAssociativeNoCollision PASS (sum=" << ref << ")\n";
+}
+
+void TestDirectThinJitToJitCallAndInvalidation() {
+    const char* calleeSrc = R"as(
+int LargeLeaf(int x, int y) {
+    int a = x ^ (y * 3 + 7);
+    int b = (a + 13) ^ (x >> 1);
+    int c = (b * 5 - y) + (a & 255);
+    if ((c & 1) != 0) a += 19; else b += 23;
+    if ((a & 2) != 0) c ^= b; else c += a;
+    int d = (a + b + c) ^ (x * 11);
+    if ((d & 4) != 0) d = d * 3 + 1; else d = d * 2 + 5;
+    int e = (d + a) - (b ^ c);
+    if ((e & 8) != 0) e += 37; else e -= 17;
+    int f = (e ^ d) + (c * 7 - a);
+    if ((f & 16) != 0) f ^= 0x55; else f += 0x33;
+    int g = (f + e) ^ (d + b);
+    if ((g & 32) != 0) g += x; else g -= y;
+    int h = (g * 9 + f) ^ (e + c);
+    if ((h & 64) != 0) h ^= a; else h += b;
+    int i = (h + g + f) - (e ^ d);
+    if ((i & 128) != 0) i += 101; else i -= 41;
+    int j = (i ^ h) + (g * 3) + (f & 63);
+    if (j < 0) j = -j;
+    return (j ^ (x + y)) & 0xFFFF;
+}
+class ThinBox {
+    int bias = 5;
+    int Mix(int x, int y) {
+        int a = x + bias;
+        int b = y ^ (a * 3);
+        int c = (a + b) ^ (bias + 17);
+        if ((c & 1) != 0) a += 11; else b += 13;
+        if ((a & 2) != 0) c ^= b; else c += a;
+        int d = (a + b + c) ^ (x * 7);
+        if ((d & 4) != 0) d = d * 3 + 2; else d = d * 2 + 9;
+        int e = (d + a) - (b ^ c);
+        if ((e & 8) != 0) e += 29; else e -= 15;
+        int f = (e ^ d) + (c * 5 - bias);
+        if ((f & 16) != 0) f ^= 0xAA; else f += 0x11;
+        return (f + e + d + bias) & 0xFFFF;
+    }
+}
+int CallLargeLeaf(int n) {
+    ThinBox box;
+    int s = 0;
+    for (int k = 0; k < n; ++k) {
+        s += LargeLeaf(k, k + 3);
+        s += box.Mix(k, k * 2);
+    }
+    return s;
+}
+)as";
+    auto runMode = [&](JitMode mode) {
+        TestEnv env;
+        env.Init(mode);
+        asIScriptModule* mod = env.engine->GetModule("thinj2j", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("thinj2j.as", calleeSrc) >= 0 && mod->Build() >= 0, "build thinj2j");
+        asIScriptFunction* leafFn = mod->GetFunctionByDecl("int LargeLeaf(int, int)");
+        asIScriptFunction* callFn = mod->GetFunctionByDecl("int CallLargeLeaf(int)");
+        Require(leafFn != nullptr && callFn != nullptr, "lookup thinj2j fns");
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            env.pool.ExecuteFunction(*leafFn, 1, false, [&](asIScriptContext& c) {
+                c.SetArgDWord(0, static_cast<asDWORD>(w));
+                c.SetArgDWord(1, static_cast<asDWORD>(w + 1));
+            });
+        }
+        int out = 0;
+        for (int w = 0; w < 8; ++w) {
+            env.jit.NotifyFrameBoundary();
+            auto r = env.pool.ExecuteFunction(
+                *callFn, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); },
+                [&](asIScriptContext& c) { out = static_cast<int>(c.GetReturnDWord()); });
+            Require(r.status == ExecutionStatus::Ok, "CallLargeLeaf: " + r.diagnostic);
+        }
+        const std::size_t dj = env.jit.GetStats().directJitCalls;
+        env.engine->DiscardModule("thinj2j");
+        asIScriptModule* mod2 = env.engine->GetModule("thinj2j", asGM_ALWAYS_CREATE);
+        Require(mod2->AddScriptSection("thinj2j.as", calleeSrc) >= 0 && mod2->Build() >= 0, "rebuild thinj2j");
+        asIScriptFunction* callFn2 = mod2->GetFunctionByDecl("int CallLargeLeaf(int)");
+        int out2 = 0;
+        auto r2 = env.pool.ExecuteFunction(
+            *callFn2, 2, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); },
+            [&](asIScriptContext& c) { out2 = static_cast<int>(c.GetReturnDWord()); });
+        Require(r2.status == ExecutionStatus::Ok && out2 == out, "CallLargeLeaf reload parity");
+        if (mode == JitMode::MaxPerf) {
+            Require(dj >= 1, "expected direct thin JIT-to-JIT call count >= 1");
+        }
+        env.Shutdown();
+        return out;
+    };
+    const int ref = runMode(JitMode::Off);
+    const int m1 = runMode(JitMode::SafeFast);
+    const int m2 = runMode(JitMode::MaxPerf);
+    const int m3 = runMode(JitMode::AdaptiveAuto);
+    Require(ref == m1 && ref == m2 && ref == m3, "direct thin JIT-to-JIT parity mismatch");
+    std::cout << "[stage19_hardening] TestDirectThinJitToJitCallAndInvalidation PASS (val=" << ref << ")\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main() {
@@ -1928,6 +2105,8 @@ int main() {
     TestUnsignedFloatAndX64Int64Parity();
     TestUnifiedLicmAndBbEvGuardCse();
     TestAdaptiveExponentialBackoffAndMegamorphicDeescalation();
+    TestFastCacheSetAssociativeNoCollision();
+    TestDirectThinJitToJitCallAndInvalidation();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

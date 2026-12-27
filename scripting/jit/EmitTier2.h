@@ -10,6 +10,17 @@
 
 namespace hl::scripting::jit {
 
+struct ThinCallTarget {
+    void* thinVoidFn = nullptr;
+    void* thinCallFn = nullptr;
+    std::uint8_t argCount = 0;
+    bool hasObj = false;
+    bool returnsValue = false;
+    bool returnsFloat = false;
+    bool argIsFloat[2] = {false, false};
+    bool argIsBool[2] = {false, false};
+};
+
 struct Tier2CompileHooks {
     void* userData = nullptr;
     std::uint32_t codeGeneration = 0;
@@ -18,6 +29,7 @@ struct Tier2CompileHooks {
     JitInlineCacheSlot* (*allocPicSlot)(void* userData, asIScriptFunction* caller) = nullptr;
     void (*notifyAdaptiveGuardMiss)(void* userData, asIScriptFunction* func,
                                     std::uint32_t generation) noexcept = nullptr;
+    bool (*lookupThinCall)(void* userData, asIScriptFunction* callee, ThinCallTarget& out) = nullptr;
 };
 
 using FastThinVoidFn = void (*)(void* obj);

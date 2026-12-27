@@ -221,30 +221,48 @@ private:
     bool m_fastJitEnabled = false;
     bool m_fastSuspendPoll = true;
 #ifdef HL_ENABLE_JIT
-    static constexpr std::size_t kFastCacheSize = 64;
-    static constexpr std::size_t kFastCacheMask = kFastCacheSize - 1;
+    static constexpr std::size_t kFastCacheSets = 16;
+    static constexpr std::size_t kFastCacheWays = 4;
+    static constexpr std::size_t kFastCacheSetMask = kFastCacheSets - 1;
     struct FastCacheSlot {
         asIScriptFunction* func = nullptr;
         const void* objType = nullptr;
         jit::PreparedFastCall prepared;
     };
+    static std::size_t FastCacheSetIndex(const void* fn, const void* ot) noexcept {
+        const std::uintptr_t h1 = reinterpret_cast<std::uintptr_t>(fn) >> 4;
+        const std::uintptr_t h2 = reinterpret_cast<std::uintptr_t>(ot) >> 4;
+        std::uint64_t h = static_cast<std::uint64_t>(h1) ^ (static_cast<std::uint64_t>(h2) * 0x9E3779B97F4A7C15ULL);
+        h ^= h >> 30;
+        h *= 0xBF58476D1CE4E5B9ULL;
+        h ^= h >> 27;
+        return static_cast<std::size_t>(h) & kFastCacheSetMask;
+    }
     void* m_cachedCompilerOwner = nullptr;
     const std::atomic<std::uint64_t>* m_cachedCodeEpochPtr = nullptr;
-    std::array<FastCacheSlot, kFastCacheSize> m_fastCallCache{};
-    std::array<FastCacheSlot, kFastCacheSize> m_voidFastCache{};
+    std::array<std::array<FastCacheSlot, kFastCacheWays>, kFastCacheSets> m_fastCallCache{};
+    std::array<std::array<FastCacheSlot, kFastCacheWays>, kFastCacheSets> m_voidFastCache{};
+    std::array<std::uint8_t, kFastCacheSets> m_fastCallVictim{};
+    std::array<std::uint8_t, kFastCacheSets> m_voidFastVictim{};
     void ClearFastCaches() noexcept {
         m_cachedCompilerOwner = nullptr;
         m_cachedCodeEpochPtr = nullptr;
-        for (auto& s : m_fastCallCache) {
-            s.func = nullptr;
-            s.objType = nullptr;
-            s.prepared.Clear();
+        for (auto& set : m_fastCallCache) {
+            for (auto& s : set) {
+                s.func = nullptr;
+                s.objType = nullptr;
+                s.prepared.Clear();
+            }
         }
-        for (auto& s : m_voidFastCache) {
-            s.func = nullptr;
-            s.objType = nullptr;
-            s.prepared.Clear();
+        for (auto& set : m_voidFastCache) {
+            for (auto& s : set) {
+                s.func = nullptr;
+                s.objType = nullptr;
+                s.prepared.Clear();
+            }
         }
+        m_fastCallVictim.fill(0);
+        m_voidFastVictim.fill(0);
     }
     void RefreshCompilerCache() noexcept;
 #endif
