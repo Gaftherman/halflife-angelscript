@@ -1970,6 +1970,21 @@ class SubVertA : BaseVert {
 class SubVertB : BaseVert {
     int Val(int x) override { return x + 200; }
 }
+class SubVert2 : BaseVert { int Val(int x) override { return x + 300; } }
+class SubVert3 : BaseVert { int Val(int x) override { return x + 400; } }
+class SubVert4 : BaseVert { int Val(int x) override { return x + 500; } }
+class SubVert5 : BaseVert { int Val(int x) override { return x + 600; } }
+class SubVert6 : BaseVert { int Val(int x) override { return x + 700; } }
+class SubVert7 : BaseVert { int Val(int x) override { return x + 800; } }
+class SubVert8 : BaseVert { int Val(int x) override { return x + 900; } }
+class SubVert9 : BaseVert { int Val(int x) override { return x + 1000; } }
+class SubVert10 : BaseVert { int Val(int x) override { return x + 1100; } }
+class SubVert11 : BaseVert { int Val(int x) override { return x + 1200; } }
+class SubVert12 : BaseVert { int Val(int x) override { return x + 1300; } }
+class SubVert13 : BaseVert { int Val(int x) override { return x + 1400; } }
+class SubVert14 : BaseVert { int Val(int x) override { return x + 1500; } }
+class SubVert15 : BaseVert { int Val(int x) override { return x + 1600; } }
+class SubVert16 : BaseVert { int Val(int x) override { return x + 1700; } }
 )as";
     auto runMode = [&](JitMode mode) {
         TestEnv env;
@@ -2024,21 +2039,25 @@ class SubVertB : BaseVert {
         }
         asITypeInfo* bvTi = mod->GetTypeInfoByName("BaseVert");
         asIScriptFunction* valFn = bvTi->GetMethodByDecl("int Val(int)");
-        asIScriptObject* va =
-            static_cast<asIScriptObject*>(env.engine->CreateScriptObject(mod->GetTypeInfoByName("SubVertA")));
-        asIScriptObject* vb =
-            static_cast<asIScriptObject*>(env.engine->CreateScriptObject(mod->GetTypeInfoByName("SubVertB")));
-        Require(valFn != nullptr && va != nullptr && vb != nullptr, "missing BaseVert override fixtures");
-        for (int r = 0; r < 4; ++r) {
-            asIScriptObject* cur[2] = {va, vb};
-            const int expectAdd[2] = {100, 200};
-            for (int k = 0; k < 2; ++k) {
+        // 17 subclasses guarantee a hash collision across kFastCacheSets (16) for the same virtual stub.
+        static const char* kVertNames[17] = {"SubVertA",  "SubVertB",  "SubVert2",  "SubVert3",  "SubVert4",
+                                             "SubVert5",  "SubVert6",  "SubVert7",  "SubVert8",  "SubVert9",
+                                             "SubVert10", "SubVert11", "SubVert12", "SubVert13", "SubVert14",
+                                             "SubVert15", "SubVert16"};
+        asIScriptObject* vobjs[17] = {};
+        for (int k = 0; k < 17; ++k) {
+            vobjs[k] =
+                static_cast<asIScriptObject*>(env.engine->CreateScriptObject(mod->GetTypeInfoByName(kVertNames[k])));
+            Require(valFn != nullptr && vobjs[k] != nullptr, "missing BaseVert override fixture");
+        }
+        for (int r = 0; r < 24; ++r) {
+            for (int k = 0; k < 17; ++k) {
                 int v = 0;
                 if (mode == JitMode::Off) {
                     env.pool.ExecuteFunction(
                         *valFn, 1, false,
                         [&](asIScriptContext& c) {
-                            c.SetObject(cur[k]);
+                            c.SetObject(vobjs[k]);
                             c.SetArgDWord(0, static_cast<asDWORD>(r));
                         },
                         [&](asIScriptContext& c) { v = static_cast<int>(c.GetReturnDWord()); });
@@ -2047,18 +2066,19 @@ class SubVertB : BaseVert {
                     jit::FastJitReturn ret;
                     ret.kind = jit::FastJitRetKind::I32;
                     Require(env.pool.ExecuteFastCall(
-                                *valFn, cur[k], 1, &a0, 1, &ret,
+                                *valFn, vobjs[k], 1, &a0, 1, &ret,
                                 [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(r)); },
                                 [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
                             "ExecuteFastCall virtual override");
                     v = ret.AsI32();
                 }
-                Require(v == r + expectAdd[k], "FastCacheSlot objType key mismatch got=" + std::to_string(v));
+                Require(v == r + (k + 1) * 100, "FastCacheSlot objType key mismatch got=" + std::to_string(v));
                 sum += v;
             }
         }
-        va->Release();
-        vb->Release();
+        for (int k = 0; k < 17; ++k) {
+            vobjs[k]->Release();
+        }
         for (int i = 0; i < 6; ++i) {
             objs[i]->Release();
         }
