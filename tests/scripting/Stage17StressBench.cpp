@@ -683,6 +683,10 @@ void TestPreparedFastCallLeafAndNonLeaf() {
     Require(staleRc == -1, "Expected stale PreparedFastCall to return -1 after jitFunction change");
     env.engine->DiscardModule("s17_pfc");
     Require(jit::IsPreparedCallEpochStale(prep), "Expected IsPreparedCallEpochStale after DiscardModule");
+    jit::PreparedFastCall prepNoPtr = prep;
+    prepNoPtr.codeEpochPtr = nullptr;
+    Require(jit::IsPreparedCallEpochStale(prepNoPtr),
+            "Expected IsPreparedCallEpochStale without epoch pointer after DiscardModule");
     const ExecutionStatus discardedSt = env.pool.ExecutePreparedFastCall(prep, nullptr, 1, args, &ret);
     Require(discardedSt == ExecutionStatus::EngineError,
             "Expected EngineError for PreparedFastCall after DiscardModule");

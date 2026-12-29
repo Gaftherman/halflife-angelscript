@@ -1791,6 +1791,12 @@ FunctionJitStateSnapshot AsmJitCompiler::QueryFunctionJitState(asIScriptFunction
     return snap;
 }
 
+std::uint32_t AsmJitCompiler::QueryObservedReceiverFreqForTest(asIScriptFunction* caller,
+                                                               void* receiverType) const noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return GetObservedReceiverFreqThunk(const_cast<AsmJitCompiler*>(this), caller, receiverType);
+}
+
 void AsmJitCompiler::MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept {
     if (func == nullptr) {
         return;

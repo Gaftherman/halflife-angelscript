@@ -16,6 +16,9 @@
 #include <weakref/weakref.h>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <sys/types.h>
@@ -28,6 +31,7 @@
 #include "scripting/core/ScriptJitManager.h"
 #include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/FastCallBridge.h"
 
 namespace hl::scripting::tests::stage18_ceiling {
@@ -1921,6 +1925,81 @@ int SumIntArray(array<int>@ arr) {
     std::cout << "[stage18_ceiling] TestThinGuardedAndSsaObserverRouteContracts PASS\n";
 }
 
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+void TestPicPgoReceiverFreqOrdering() {
+    static const char* kSrc = R"as(
+interface IRecv {
+    int Step(int x);
+}
+class RecvA : IRecv { int Step(int x) { return x + 1; } }
+class RecvB : IRecv { int Step(int x) { return x * 2 + 3; } }
+class RecvC : IRecv { int Step(int x) { return x * 3 - 5; } }
+int RunSkewedPic(array<IRecv@>@ arr, int iters) {
+    int acc = 0;
+    uint n = arr.length();
+    for (int r = 0; r < iters; ++r) {
+        for (uint i = 0; i < n; ++i) {
+            acc += arr[i].Step(r + int(i));
+        }
+    }
+    return acc;
+}
+)as";
+    // SafeFast disables poly-inlining so the skewed loop populates JitInlineCacheSlot hit counts.
+    CeilingEnv env(JitMode::SafeFast);
+    asIScriptEngine* engine = &env.engine.Ref();
+    asIScriptModule* mod = engine->GetModule("s18_pgo_order", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("pgo.as", kSrc) >= 0 && mod->Build() >= 0, "pgo build");
+    auto* fnPic = mod->GetFunctionByDecl("int RunSkewedPic(array<IRecv@>@, int)");
+    asITypeInfo* arrTi = mod->GetTypeInfoByDecl("array<IRecv@>");
+    CScriptArray* arr = CScriptArray::Create(arrTi);
+    auto makeInst = [&](const char* cls) -> asIScriptObject* {
+        asITypeInfo* ti = mod->GetTypeInfoByName(cls);
+        std::string decl = std::string(cls) + "@ " + cls + "()";
+        auto* fac = ti->GetFactoryByDecl(decl.c_str());
+        asIScriptObject* obj = nullptr;
+        auto res = env.pool.ExecuteFunction(*fac, 1, false, {}, [&](asIScriptContext& c) {
+            obj = static_cast<asIScriptObject*>(c.GetReturnObject());
+            if (obj != nullptr) {
+                obj->AddRef();
+            }
+        });
+        Require(res.status == ExecutionStatus::Ok && obj != nullptr, "pgo inst");
+        return obj;
+    };
+    asIScriptObject* rA = makeInst("RecvA");
+    asIScriptObject* rB = makeInst("RecvB");
+    asIScriptObject* rC = makeInst("RecvC");
+    asITypeInfo* tiA = mod->GetTypeInfoByName("RecvA");
+    asITypeInfo* tiB = mod->GetTypeInfoByName("RecvB");
+    asITypeInfo* tiC = mod->GetTypeInfoByName("RecvC");
+    for (int i = 0; i < 100; ++i) {
+        asIScriptObject* pick = (i == 0) ? rA : ((i < 5) ? rB : rC);
+        arr->InsertLast(&pick);
+    }
+    rA->Release();
+    rB->Release();
+    rC->Release();
+    for (int w = 0; w < 24; ++w) {
+        env.jit.NotifyFrameBoundary();
+        auto rp = env.pool.ExecuteFunction(*fnPic, 1, false, [&](asIScriptContext& c) {
+            c.SetArgObject(0, arr);
+            c.SetArgDWord(1, 4);
+        });
+        Require(rp.status == ExecutionStatus::Ok, "pgo run");
+    }
+    auto* compiler = static_cast<jit::AsmJitCompiler*>(engine->GetJITCompiler());
+    Require(compiler != nullptr, "pgo compiler");
+    const std::uint32_t fA = compiler->QueryObservedReceiverFreqForTest(fnPic, tiA);
+    const std::uint32_t fB = compiler->QueryObservedReceiverFreqForTest(fnPic, tiB);
+    const std::uint32_t fC = compiler->QueryObservedReceiverFreqForTest(fnPic, tiC);
+    Require(fA > 0u && fB > fA && fC > fB, "expected PIC PGO receiver freq ordering RecvC > RecvB > RecvA > 0");
+    arr->Release();
+    std::cout << "[stage18_ceiling] TestPicPgoReceiverFreqOrdering PASS (A=" << fA << " B=" << fB << " C=" << fC
+              << ")\n";
+}
+#endif
+
 } // namespace hl::scripting::tests::stage18_ceiling
 
 int main(int argc, char** argv) {
@@ -1942,6 +2021,9 @@ int main(int argc, char** argv) {
     TestIeeeFloatEdgeCases();
     TestMetamorphicAndUnseenSizes();
     TestThinGuardedAndSsaObserverRouteContracts();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    TestPicPgoReceiverFreqOrdering();
+#endif
     std::cout << "[stage18_ceiling] ALL TESTS PASSED\n";
     return 0;
 }

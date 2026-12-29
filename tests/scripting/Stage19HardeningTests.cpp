@@ -18,6 +18,7 @@
 #include "scripting/core/ScriptJitManager.h"
 #include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/IGoldSrcHost.h"
+#include "scripting/jit/AsmJitCompiler.h"
 #include "scripting/jit/FastCallBridge.h"
 #include "scripting/jit/ir/SsaIr.h"
 
@@ -222,13 +223,14 @@ int RunCaller(ICallee@ c, int n) {
             [&](asIScriptContext& c) { last = static_cast<int>(c.GetReturnDWord()); });
         Require(r.status == ExecutionStatus::Ok, "run caller pre-discard");
     }
-    env.jit.NotifyFrameBoundary();
-    env.jit.NotifyFrameBoundary();
-
+    // Discard before reclaiming retired Tier 1 so stale m_tier1ByFunc entries would be reused on fallback.
     obj->Release();
     obj = nullptr;
     env.engine->DiscardModule("callee");
     env.engine->GarbageCollect(asGC_FULL_CYCLE);
+    for (int f = 0; f < 4; ++f) {
+        env.jit.NotifyFrameBoundary();
+    }
 
     asIScriptModule* mCallee2 = env.engine->GetModule("callee2", asGM_ALWAYS_CREATE);
     Require(mCallee2->AddScriptSection("callee2.as", calleeSrc) >= 0, "add callee2");
@@ -376,9 +378,9 @@ import int BoundWithTry(int x) from "b5_target";
 int RunBound(int n) {
     int sum = 0;
     for (int i = 0; i < n; ++i) {
-        sum += BoundWithTry(i);
+        sum += BoundWithTry(i == n - 1 ? 999 : i);
     }
-    return sum + BoundWithTry(999);
+    return sum;
 }
 )as";
     asIScriptModule* mTarget = env.engine->GetModule("b5_target", asGM_ALWAYS_CREATE);
@@ -388,10 +390,12 @@ int RunBound(int n) {
     Require(mCaller->BindAllImportedFunctions() >= 0, "bind imported");
     asIScriptFunction* fn = mCaller->GetFunctionByDecl("int RunBound(int)");
     int got = 0;
-    auto r = env.pool.ExecuteFunction(
-        *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
-        [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
-    Require(r.status == ExecutionStatus::Ok && got == 99, "BUG-5 RunBound got=" + std::to_string(got));
+    for (int pass = 0; pass < 2; ++pass) {
+        auto r = env.pool.ExecuteFunction(
+            *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+            [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+        Require(r.status == ExecutionStatus::Ok && got == 80, "BUG-5 RunBound got=" + std::to_string(got));
+    }
     env.Shutdown();
     std::cout << "[stage19_hardening] TestBug5_PicBoundIneligibleTarget PASS\n";
 }
@@ -448,6 +452,18 @@ int TestLdvAlias(int n) {
     }
     return total;
 }
+int TestLdvTernaryAlias(int n) {
+    int a = 0;
+    int b = 0;
+    int total = 0;
+    for (int i = 0; i < n; ++i) {
+        a = i;
+        b = i + 1;
+        MutateViaOutRef((i & 1) == 0 ? a : b, i * 2 + 1);
+        total += a + b;
+    }
+    return total;
+}
 int TestLargePod(int seed) {
     LargePod5 p;
     p.a = float(seed);
@@ -464,6 +480,7 @@ int TestLargePod(int seed) {
         Require(mod->AddScriptSection("reuse.as", src) >= 0 && mod->Build() >= 0, "build reuse");
         asIScriptFunction* fn = mod->GetFunctionByDecl("int TestVecReuse(int)");
         asIScriptFunction* fnLdv = mod->GetFunctionByDecl("int TestLdvAlias(int)");
+        asIScriptFunction* fnLdvTern = mod->GetFunctionByDecl("int TestLdvTernaryAlias(int)");
         asIScriptFunction* fnLarge = mod->GetFunctionByDecl("int TestLargePod(int)");
         int got = 0;
         auto r = env.pool.ExecuteFunction(
@@ -481,6 +498,23 @@ int TestLargePod(int seed) {
         }
         Require(rLdv.status == ExecutionStatus::Ok && gotLdv == expected,
                 "TestLdvAlias got=" + std::to_string(gotLdv) + " expected=" + std::to_string(expected));
+        int gotLdvTern = 0;
+        auto rLdvTern = env.pool.ExecuteFunction(
+            *fnLdvTern, 2, false, [](asIScriptContext& c) { c.SetArgDWord(0, 100); },
+            [&](asIScriptContext& c) { gotLdvTern = static_cast<int>(c.GetReturnDWord()); });
+        int expectedTern = 0;
+        for (int i = 0; i < 100; ++i) {
+            int a = i;
+            int b = i + 1;
+            if ((i & 1) == 0) {
+                a = i * 2 + 1;
+            } else {
+                b = i * 2 + 1;
+            }
+            expectedTern += a + b;
+        }
+        Require(rLdvTern.status == ExecutionStatus::Ok && gotLdvTern == expectedTern,
+                "TestLdvTernaryAlias got=" + std::to_string(gotLdvTern) + " expected=" + std::to_string(expectedTern));
         int gotLarge = 0;
         auto rLarge = env.pool.ExecuteFunction(
             *fnLarge, 3, false, [](asIScriptContext& c) { c.SetArgDWord(0, 5); },
@@ -1927,6 +1961,15 @@ class Sub2 : BaseEnt { int c = 3; }
 class Sub3 : BaseEnt { int d = 4; }
 class Sub4 : BaseEnt { int e = 5; }
 class Sub5 : BaseEnt { int f = 6; }
+class BaseVert {
+    int Val(int x) { return x; }
+}
+class SubVertA : BaseVert {
+    int Val(int x) override { return x + 100; }
+}
+class SubVertB : BaseVert {
+    int Val(int x) override { return x + 200; }
+}
 )as";
     auto runMode = [&](JitMode mode) {
         TestEnv env;
@@ -1979,6 +2022,43 @@ class Sub5 : BaseEnt { int f = 6; }
         if (mode == JitMode::MaxPerf) {
             Require(fastHits >= 1200, "expected >= 1200 fast/thin entries without cache thrashing");
         }
+        asITypeInfo* bvTi = mod->GetTypeInfoByName("BaseVert");
+        asIScriptFunction* valFn = bvTi->GetMethodByDecl("int Val(int)");
+        asIScriptObject* va =
+            static_cast<asIScriptObject*>(env.engine->CreateScriptObject(mod->GetTypeInfoByName("SubVertA")));
+        asIScriptObject* vb =
+            static_cast<asIScriptObject*>(env.engine->CreateScriptObject(mod->GetTypeInfoByName("SubVertB")));
+        Require(valFn != nullptr && va != nullptr && vb != nullptr, "missing BaseVert override fixtures");
+        for (int r = 0; r < 4; ++r) {
+            asIScriptObject* cur[2] = {va, vb};
+            const int expectAdd[2] = {100, 200};
+            for (int k = 0; k < 2; ++k) {
+                int v = 0;
+                if (mode == JitMode::Off) {
+                    env.pool.ExecuteFunction(
+                        *valFn, 1, false,
+                        [&](asIScriptContext& c) {
+                            c.SetObject(cur[k]);
+                            c.SetArgDWord(0, static_cast<asDWORD>(r));
+                        },
+                        [&](asIScriptContext& c) { v = static_cast<int>(c.GetReturnDWord()); });
+                } else {
+                    jit::FastJitArg a0 = jit::FastJitArg::MakeI32(r);
+                    jit::FastJitReturn ret;
+                    ret.kind = jit::FastJitRetKind::I32;
+                    Require(env.pool.ExecuteFastCall(
+                                *valFn, cur[k], 1, &a0, 1, &ret,
+                                [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(r)); },
+                                [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
+                            "ExecuteFastCall virtual override");
+                    v = ret.AsI32();
+                }
+                Require(v == r + expectAdd[k], "FastCacheSlot objType key mismatch got=" + std::to_string(v));
+                sum += v;
+            }
+        }
+        va->Release();
+        vb->Release();
         for (int i = 0; i < 6; ++i) {
             objs[i]->Release();
         }
@@ -2068,7 +2148,17 @@ int CallLargeLeaf(int n) {
             Require(r.status == ExecutionStatus::Ok, "CallLargeLeaf: " + r.diagnostic);
         }
         const std::size_t dj = env.jit.GetStats().directJitCalls;
+        auto* compiler = static_cast<jit::AsmJitCompiler*>(env.engine->GetJITCompiler());
+        asIScriptFunction* leafKey = leafFn;
+        const bool hadThinCall = (compiler != nullptr && compiler->LookupThinCall(leafKey) != nullptr);
+        leafFn->AddRef();
         env.engine->DiscardModule("thinj2j");
+        leafFn->Release();
+        env.engine->GarbageCollect(asGC_FULL_CYCLE);
+        if (mode == JitMode::MaxPerf) {
+            Require(hadThinCall, "expected LargeLeaf to have a thinCallFn before DiscardModule");
+            Require(compiler->LookupThinCall(leafKey) == nullptr, "expected m_thinCallByFunc cleared on DiscardModule");
+        }
         asIScriptModule* mod2 = env.engine->GetModule("thinj2j", asGM_ALWAYS_CREATE);
         Require(mod2->AddScriptSection("thinj2j.as", calleeSrc) >= 0 && mod2->Build() >= 0, "rebuild thinj2j");
         asIScriptFunction* callFn2 = mod2->GetFunctionByDecl("int CallLargeLeaf(int)");
@@ -3110,6 +3200,10 @@ int OverwriteParam(int x, int d) {
     d = (x & 7) + 3;
     return (x / d) + (x % d);
 }
+int OverwriteParamInPlace(int x, int d) {
+    d = d + (x & 3) + 1;
+    return (x / d) + (x % d);
+}
 int TestConstArgs(int n) {
     int acc = 0;
     for (int i = -16; i <= n; ++i) {
@@ -3123,6 +3217,7 @@ int TestConstArgs(int n) {
         acc += DivModHelper(i, 1);
         acc += DivModHelper(i, -1);
         acc += OverwriteParam(i, 5);
+        acc += OverwriteParamInPlace(i, 5);
     }
     return acc;
 }
@@ -3462,6 +3557,266 @@ uint DivModUnsigned(uint n) {
     std::cout << "[stage19_hardening] TestSsaAvx2AndSse2FallbackAndScalarUnroll PASS\n";
 }
 
+float WeightedPairHelper(float a, float b) noexcept {
+    return a * 100.0f + b;
+}
+
+int g_m10Bumps = 0;
+void M10BumpHelper() noexcept {
+    ++g_m10Bumps;
+}
+
+void TestMutantGapRegressions() {
+    // M33: call-free SSA division/modulo overflow must throw ExecutionStatus::Exception.
+    {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        std::string err;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "m33 pool");
+        JitOptions opts = ScriptJitManager::MakePreset(JitMode::MaxPerf);
+        opts.useSsaTier2 = true;
+        Require(jit.Attach(*engine, opts, err, nullptr), "m33 jit");
+        const char* src = R"as(
+int SsaDivOvf(int a, int b) { return a / b; }
+int SsaModOvf(int a, int b) { return a % b; }
+)as";
+        asIScriptModule* mod = engine->GetModule("m33_ssa", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("m33.as", src) >= 0 && mod->Build() >= 0, "m33 build");
+        auto* fnD = mod->GetFunctionByDecl("int SsaDivOvf(int, int)");
+        auto* fnM = mod->GetFunctionByDecl("int SsaModOvf(int, int)");
+        Require(fnD != nullptr && fnM != nullptr, "m33 lookup");
+        int dOk = 0;
+        int mOk = 0;
+        auto rdOk = pool.ExecuteFunction(
+            *fnD, 1, false,
+            [](asIScriptContext& c) {
+                c.SetArgDWord(0, 42);
+                c.SetArgDWord(1, 7);
+            },
+            [&](asIScriptContext& c) { dOk = static_cast<int>(c.GetReturnDWord()); });
+        auto rmOk = pool.ExecuteFunction(
+            *fnM, 1, false,
+            [](asIScriptContext& c) {
+                c.SetArgDWord(0, 42);
+                c.SetArgDWord(1, 5);
+            },
+            [&](asIScriptContext& c) { mOk = static_cast<int>(c.GetReturnDWord()); });
+        Require(rdOk.status == ExecutionStatus::Ok && dOk == 6, "m33 div ok");
+        Require(rmOk.status == ExecutionStatus::Ok && mOk == 2, "m33 mod ok");
+        auto rdOvf = pool.ExecuteFunction(*fnD, 1, false, [](asIScriptContext& c) {
+            c.SetArgDWord(0, static_cast<asDWORD>(INT_MIN));
+            c.SetArgDWord(1, static_cast<asDWORD>(-1));
+        });
+        auto rmOvf = pool.ExecuteFunction(*fnM, 1, false, [](asIScriptContext& c) {
+            c.SetArgDWord(0, static_cast<asDWORD>(INT_MIN));
+            c.SetArgDWord(1, static_cast<asDWORD>(-1));
+        });
+        Require(rdOvf.status == ExecutionStatus::Exception, "m33 SsaDivOvf(INT_MIN,-1) must throw");
+        Require(rmOvf.status == ExecutionStatus::Exception, "m33 SsaModOvf(INT_MIN,-1) must throw");
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+
+    // M35: thin_guarded 2-argument native call materialization order (ignoreSuspend=true enables thinAllowCalls).
+    {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        std::string err;
+        Require(engine->RegisterObjectType("MockVars", 0, asOBJ_REF) >= 0, "m35 mv");
+        Require(engine->RegisterObjectBehaviour("MockVars", asBEHAVE_ADDREF, "void f()",
+                                                asMETHOD(HardeningVarsWrap, AddRef), asCALL_THISCALL) >= 0,
+                "m35 addref");
+        Require(engine->RegisterObjectBehaviour("MockVars", asBEHAVE_RELEASE, "void f()",
+                                                asMETHOD(HardeningVarsWrap, Release), asCALL_THISCALL) >= 0,
+                "m35 release");
+        Require(engine->RegisterObjectMethod("MockVars", "float get_health() const property",
+                                             asMETHOD(HardeningVarsWrap, GetHealth), asCALL_THISCALL) >= 0,
+                "m35 gh");
+        Require(engine->RegisterObjectMethod("MockVars", "void set_health(float) property",
+                                             asMETHOD(HardeningVarsWrap, SetHealth), asCALL_THISCALL) >= 0,
+                "m35 sh");
+        Require(engine->RegisterGlobalFunction("float WeightedPair(float, float)", asFUNCTION(WeightedPairHelper),
+                                               asCALL_CDECL) >= 0,
+                "m35 wp");
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "m35 pool");
+        JitIntrinsicDescriptors desc;
+        desc.nativeEffectDecls.push_back(
+            {"float WeightedPair(float, float)", jit::NativeEffectFlags::kThinCallSafe |
+                                                     jit::NativeEffectFlags::kNoMemoryWrites |
+                                                     jit::NativeEffectFlags::kNoEntityDestroy});
+        desc.entVars.typeName = "MockVars";
+        desc.entVars.unchecked = false;
+        desc.entVars.inlineRefcount = true;
+        desc.entVars.rawPtrOffset = offsetof(HardeningVarsWrap, rawPtr);
+        desc.entVars.liveEpochPtrOffset = offsetof(HardeningVarsWrap, liveEpochPtr);
+        desc.entVars.cachedEpochOffset = offsetof(HardeningVarsWrap, cachedEpoch);
+        desc.entVars.liveFreePtrOffset = offsetof(HardeningVarsWrap, liveFreePtr);
+        desc.entVars.liveSerialPtrOffset = offsetof(HardeningVarsWrap, liveSerialPtr);
+        desc.entVars.cachedSerialOffset = offsetof(HardeningVarsWrap, cachedSerial);
+        desc.entVars.isLoadingPtrOffset = offsetof(HardeningVarsWrap, isLoadingPtr);
+        desc.entVars.refCountOffset = offsetof(HardeningVarsWrap, refCount);
+        desc.entVars.fields = {{"get_health", jit::EntVarsFieldKind::FloatGet, offsetof(HardeningVars, health)},
+                               {"set_health", jit::EntVarsFieldKind::FloatSet, offsetof(HardeningVars, health)}};
+        JitOptions opts = ScriptJitManager::MakePreset(JitMode::MaxPerf);
+        opts.ignoreSuspend = true;
+        opts.enableThinEntry = true;
+        opts.enableZeroBookkeepingNative = true;
+        Require(jit.Attach(*engine, opts, err, &desc), "m35 jit");
+        pool.SetFastJitPolicy(true, false);
+        const char* src = R"as(
+class ThinArgMatEnt {
+    MockVars@ pev;
+    int outVal;
+    ThinArgMatEnt(MockVars@ p) {
+        @pev = p;
+        outVal = 0;
+    }
+    void Run() {
+        if (pev is null) return;
+        pev.health = WeightedPair(pev.health, 7.0f);
+    }
+}
+)as";
+        asIScriptModule* mod = engine->GetModule("m35_tg", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("m35.as", src) >= 0 && mod->Build() >= 0, "m35 build");
+        HardeningVars raw{};
+        raw.health = 100.0f;
+        const std::uint64_t epoch = 1;
+        const int liveFree = 0;
+        const int liveSerial = 1;
+        const std::uint8_t loading = 0;
+        auto* wrap = new HardeningVarsWrap();
+        wrap->rawPtr = &raw;
+        wrap->liveEpochPtr = &epoch;
+        wrap->cachedEpoch = epoch;
+        wrap->liveFreePtr = &liveFree;
+        wrap->liveSerialPtr = &liveSerial;
+        wrap->cachedSerial = liveSerial;
+        wrap->isLoadingPtr = &loading;
+        asITypeInfo* ti = mod->GetTypeInfoByName("ThinArgMatEnt");
+        auto* fac = ti->GetFactoryByDecl("ThinArgMatEnt@ ThinArgMatEnt(MockVars@)");
+        asIScriptObject* ent = nullptr;
+        auto rf = pool.ExecuteFunction(
+            *fac, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, wrap); },
+            [&](asIScriptContext& c) {
+                ent = static_cast<asIScriptObject*>(c.GetReturnObject());
+                if (ent != nullptr) {
+                    ent->AddRef();
+                }
+            });
+        wrap->Release();
+        Require(rf.status == ExecutionStatus::Ok && ent != nullptr, "m35 factory");
+        auto* runFn = ti->GetMethodByDecl("void Run()", false);
+        Require(runFn != nullptr, "m35 run lookup");
+        for (int i = 0; i < 4; ++i) {
+            raw.health = 100.0f;
+            Require(pool.ExecuteVoidNoArgFast(*runFn, ent, 1) == ExecutionStatus::Ok, "m35 exec");
+        }
+        auto* compiler = static_cast<jit::AsmJitCompiler*>(engine->GetJITCompiler());
+        Require(compiler != nullptr && compiler->LookupThinGuarded(runFn) != nullptr,
+                "m35 expected thin_guarded entry for Run()");
+        Require(raw.health == 10007.0f, "m35 WeightedPair arg order mismatch got=" + std::to_string(raw.health));
+        ent->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+
+    // M10: polymorphic interface call inside a hoisted-array loop must invoke the slow path once.
+    {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        Require(engine->RegisterGlobalFunction("void M10Bump()", asFUNCTION(M10BumpHelper), asCALL_CDECL) >= 0,
+                "m10 reg");
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "m10 pool");
+        JitOptions opts = ScriptJitManager::MakePreset(JitMode::MaxPerf);
+        opts.enableArrayLicm = true;
+        opts.enablePolyInline = false;
+        Require(jit.Attach(*engine, opts, err, nullptr), "m10 jit");
+        const char* src = R"as(
+interface IBump { void Bump(); }
+class BumpA : IBump { void Bump() { M10Bump(); } }
+class BumpB : IBump { void Bump() { M10Bump(); } }
+int RunBumps(array<IBump@>@ arr) {
+    uint n = arr.length();
+    for (uint i = 0; i < n; ++i) {
+        arr[i].Bump();
+    }
+    return int(n);
+}
+)as";
+        asIScriptModule* mod = engine->GetModule("m10_mod", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("m10.as", src) >= 0 && mod->Build() >= 0, "m10 build");
+        auto* fn = mod->GetFunctionByDecl("int RunBumps(array<IBump@>@)");
+        asITypeInfo* arrTi = mod->GetTypeInfoByDecl("array<IBump@>");
+        CScriptArray* arr = CScriptArray::Create(arrTi);
+        auto makeObj = [&](const char* cls) -> asIScriptObject* {
+            asITypeInfo* ti = mod->GetTypeInfoByName(cls);
+            std::string decl = std::string(cls) + "@ " + cls + "()";
+            auto* fac = ti->GetFactoryByDecl(decl.c_str());
+            asIScriptObject* o = nullptr;
+            pool.ExecuteFunction(*fac, 1, false, {}, [&](asIScriptContext& c) {
+                o = static_cast<asIScriptObject*>(c.GetReturnObject());
+                if (o != nullptr) {
+                    o->AddRef();
+                }
+            });
+            Require(o != nullptr, "m10 obj");
+            return o;
+        };
+        asIScriptObject* oA = makeObj("BumpA");
+        asIScriptObject* oB = makeObj("BumpB");
+        for (int i = 0; i < 100; ++i) {
+            asIScriptObject* pick = ((i & 1) == 0) ? oA : oB;
+            arr->InsertLast(&pick);
+        }
+        oA->Release();
+        oB->Release();
+        g_m10Bumps = 0;
+        for (int r = 0; r < 2; ++r) {
+            auto res = pool.ExecuteFunction(*fn, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, arr); });
+            Require(res.status == ExecutionStatus::Ok, "m10 run");
+        }
+        Require(g_m10Bumps == 200, "m10 slow-path replay detected bumps=" + std::to_string(g_m10Bumps));
+        arr->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+
+    std::cout << "[stage19_hardening] TestMutantGapRegressions PASS\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main(int argc, char** argv) {
@@ -3496,6 +3851,7 @@ int main(int argc, char** argv) {
     TestThinGuardedEntVarsAndVectorSroa();
     TestIpcpConstArgAndPicPgoOrdering();
     TestSsaAvx2AndSse2FallbackAndScalarUnroll();
+    TestMutantGapRegressions();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

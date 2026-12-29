@@ -69,6 +69,7 @@ public:
     void ReclaimRetiredCode() noexcept;
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     FunctionJitStateSnapshot QueryFunctionJitState(asIScriptFunction* func) const noexcept;
+    std::uint32_t QueryObservedReceiverFreqForTest(asIScriptFunction* caller, void* receiverType) const noexcept;
     void MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept;
 #endif
     FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
