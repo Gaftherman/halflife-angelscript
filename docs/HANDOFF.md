@@ -35,6 +35,9 @@ The working checkout and evidence folders are located under `E:\Proyecto Half-Li
 | Stage 17 published SHA | `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c` (5/5 workflows green, `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage17-evidence/publish/RELEASE.md`) |
 | Stage 18 published SHA | `f63bac3cd4cddc7ada9c65571127401f9140a167` |
 | Stage 18.8 published SHA | `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` |
+| Stage 19A Reference A (control) | `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` |
+| Stage 19A Reference B (hardened) | `1e7c50ff93af5435ef09ddd4cbf3e7d8026c9eb4` (`codex/hl1-stage19a-jit`) |
+| Stage 19A pre-docs tip | `60ac37d` (`Reference C` final commit pending doc freeze) |
 | AOT archive branch (frozen) | `archive/hl1-aot-legacy` (`2ae24c82bca76d954e193a180735c3e8909cb336`) |
 | Read-only reference | `PavoTeam/limitlesspotential-sdk`, `feature/pavoscript-implementation-incomplete`, `ef92acf43a1d942a3091a4945438c097ad7b8da1` |
 | Read-only reference | PavoScript, H1-02 (`14c60da5dc89de9f246b871519588ffab4e22a5a`) |
@@ -101,7 +104,7 @@ Open one branch per delivery as agreed for the stage. Preserve shared history an
 | 17 | **Finished, published, and verified** | Published at `aa4d816dbb7cdf6c2b1d6a7f4894c7dc53e0a36c`; 5/5 workflows green; evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage17-evidence/publish/RELEASE.md`. |
 | 18 | **Finished, published, and verified** | Published at `f63bac3cd4cddc7ada9c65571127401f9140a167`; 5/5 workflows green (`51989214240`, `51989214378`, `51989214348`, `51989214292`, `51989214222`); evidence at `E:/Proyecto Half-Life - Angelscript/halflife-angelscript-stage18-evidence/publish/RELEASE.md`. |
 | 18.8 | **Finished, published and verified** | `34bb111`. See the [release handoff](#stage-188-publication-and-stage-19-handoff). |
-| 19A | Planned | [JIT experiments, practical limit and shared verification](STAGE19A-AGENT-PLAN.md) |
+| 19A | Local verification complete (freeze/HLDS pending) | `codex/hl1-stage19a-jit` (`60ac37d` pre-docs tip; `Reference C` pending). Defaults: `HL_AS_JIT_OPT_PATCH=OFF`, `useSsaTier2=false`. See [Stage 19A handoff](#stage-19a-verification-and-handoff). |
 | 19B | Planned after 19A acceptance | [All weapons, client prediction and save compatibility](STAGE19B-AGENT-PLAN.md) |
 
 Early environment checks confirmed fork `master` points at the base SHA and GitHub Actions is enabled. The fork was cloned, `upstream` added, and local branches created from the base. On Windows, 16 Valve `.dsp` files showed as modified immediately after cloning; each matched its blob byte-for-byte, so line-ending normalization was excluded in `.git/info/attributes` of both checkouts without changing tracked files or attributes. Half-Life in Steam, Docker in Linux x86_64 mode, and the requested `agy` models were confirmed locally.
@@ -317,6 +320,16 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
 - Published `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` on `exp/angelscript-hl1`. All five workflows passed (52121995782, 52121995727, 52121995739, 52121995736 and [52121995730](https://github.com/Gaftherman/halflife-angelscript/actions/runs/52121995730)).
 - Evidence under `../halflife-angelscript-stage18-8-evidence/34bb111fb04e2bd0733556ddfc8a8e4ec9255257/` relative to the repository root includes pass1/STATUS.md, publish/RELEASE.md, mutations/LEDGER.md, bench/aggregate_summary.json and fuzz/. The published SDK optimization patch remains opt-in.
 - Use [19A](STAGE19A-AGENT-PLAN.md) first. Record acceptance separately from publication. [19B](STAGE19B-AGENT-PLAN.md) starts from the accepted 19A revision. Stage 18.8 publication permission does not cover either new stage.
+
+## Stage 19A Verification and Handoff
+
+- **References:** `Reference A = 34bb111fb04e2bd0733556ddfc8a8e4ec9255257`, `Reference B = 1e7c50ff93af5435ef09ddd4cbf3e7d8026c9eb4`, pre-docs tip `60ac37d` (`Reference C` commit pending doc freeze).
+- **Defaults:** `HL_AS_JIT_OPT_PATCH=OFF` and `useSsaTier2=false` (`HL_JIT_USE_SSA_TIER2=auto` recommended opt-in).
+- **Evidence directory:** `../halflife-angelscript-stage19a-evidence/` (`LEDGER.md`, `exp_19a8c/`, `exp_19a9/`, `fuzz/`, `mutations/LEDGER_19A.md`, `experiments/arch_audit_19a8b.md`, `experiments/headroom_final_19a.md`).
+- **Benchmarks (`exp_19a9/`, `exp_19a8c/`):** Win64/Win32 P-core stress shows zero `m2`/`m3` regressions (`stressA m2 -85.82% / -74.63%`, `stressC m2 -30.21% / -22.05%`, `stressD m2 -34.27% / -22.52%`); Win64 soak `--rounds 25` PASS (`m2=2.896ns`, `m3=3.068ns`, `bytes=19205`); low-noise SSA vs legacy A/B `96/96 WITHIN_NOISE`. Final `lx86` `exp_19a9/` run is tracked alongside freeze.
+- **Fuzzing:** 2,000-case base suite (`rev=s18.8-v3`, `seed=19019001`, `corpus=0744c82b79616d46`) plus targeted `L0..L9` lanes (`s19a-lanes-v1`, `seed=1369108493`) verified on `win64`, `win32`, `lx86`, and `lx64_asan`.
+- **Mutations (`mutations/LEDGER_19A.md`):** Windows `39/39` (`100.00%`), Linux `7/10` (`70.00%`), combined `46/49` (`93.88%`), `0` invalid, `0` infra, `M04` equivalent. `M10`, `M31`, and `M46` are combined defense-in-depth kills; `M28`, `M30`, and `M45` survived on `lx64-asan`.
+- **Pending before publication / Stage 19B:** Final `Reference C` freeze commit, live Win32/Linux HLDS and client runtime re-verification (not re-run in this session), and explicit publication approval.
 
 ## Candidate Record Template
 

@@ -244,3 +244,23 @@ All remaining official test suites in `test_feature_jit` pass 100% on Win32 x86 
 7. **F2 observer site-ID accuracy fix (`scripting/jit/EmitTier2.cpp`):**
    - `TryEmitArrayHandleIdiom` previously passed the arm loop index `w` instead of `idiom.callIntfIdx` (`asBC_CALLINTF`) when emitting `SpeculativeHit`, and emitted no `FallbackBail` on `coldFallback`. Fixed to pass `idiom.callIntfIdx` with `asBC_CALLINTF` and emit `FallbackBail` (`startIdx`, `SpeculativeGuardColdBail`) in `coldFallback`.
    - Verified `F2S0` (`asBC_uTOf`, opcode `103`) and `F7S0` shape `1` (`asBC_AllocMem`, opcode `189`) rare-opcode bail-to-VM attribution and legitimate `AdaptiveAuto` exception demotions (`NotifyAdaptiveFault` on `exc_oob_s0_7` and `F7S0`/`F7S1`) with zero unexpected bails or demotions.
+
+## Stage 19A: Hardening and Bug Closure (BUG-1 to BUG-14)
+
+Verified between `Reference A` (`34bb111`), `Reference B` (`1e7c50f`), and pre-docs tip `60ac37d`:
+
+1. **BUG-1 (CRITICAL UAF, confirmed):** `m_tier1ByFunc` retained a freed Tier 1 pointer after non-`adaptiveAuto` OSR + inline invalidation; fixed by erasing matching `m_tier1ByFunc` entries on retirement.
+2. **BUG-2 (CRITICAL ABI, confirmed):** `ttQuestion` (`?&in`/`?&out`) occupies `AS_PTR_SIZE + 1` stack words; rejected in `ClassifyParamType` (`EmitCalls.cpp`).
+3. **BUG-3 (REFUTED):** Linux x86-32 call-stack alignment is already `ESP % 16 == 0` at calls; regression test retained.
+4. **BUG-4 (HIGH, confirmed):** `osrTargetJitArg == 0` caused an OSR spin-lock trap; fixed by setting `hotCounter = INT_MAX/2` and `failed = 1` without `hardCompileFailed`.
+5. **BUG-5 (HIGH, confirmed):** `JitResolvePicBound` bypassed `IsDirectJitEligible`; gated on `IsDirectJitEligible(target)`.
+6. **BUG-6 (HIGH, confirmed):** `asBC_LDV` lacked address-taken and `taintedWords`/`writtenSlots` tracking in `BytecodeAnalysis.cpp` and `EmitTier2.cpp`.
+7. **BUG-7 (HIGH, confirmed):** `vecBlockedWords` and large-POD `LoadVObjR` (`byteOff >= 12`) slot-reuse tainting added in `EmitTier2.cpp`.
+8. **BUG-8 (MEDIUM, confirmed):** `TryEmitArrayHandleIdiom` split `typeMissFallback` to invoke `notifyAdaptiveGuardMiss`.
+9. **BUG-9 (LOW, partial):** Null-guarded `oti->GetName()` in `asBC_REFCPY` and dropped heap `std::string` allocations.
+10. **BUG-10 (CRITICAL miscompile, new):** Scalar register pinning omitted `CMPi`/`CMPu`/`CMPf`/`MODf`/`RDR1..2`/`WRTV1..2`/`CmpPtr`/`POW*`, letting reused float/uint slots read stale bits.
+11. **BUG-11 (CRITICAL miscompile, new):** Tier 2 `asBC_COPY` fallback reloaded pinned registers without calling `SyncAllRegsToFrame()` first.
+12. **BUG-12 (MEDIUM parity, new):** `INT_MIN / -1` and `INT_MIN % -1` wrapped instead of throwing `TXT_DIVIDE_OVERFLOW`; fixed via `JitDivOverflow` across Tier 1, Tier 2, and `EmitInlinedBody`.
+13. **BUG-13 (HIGH miscompile, new):** `EmitInlinedBody` skipped free-function parameter-0 reload and zero-initialized it; fixed using `maxParamSlot` and `kv.first > 0`.
+14. **BUG-14 (CRITICAL ABI, new):** Thin emitters invoked `cc.invoke` before materializing argument registers; fixed by materializing all args into `std::vector<asmjit::Reg>` beforehand.
+15. **Additional Stage 19A findings:** Replaced direct-mapped `FastCacheSlot` (Win64 ASLR pointer collisions between `Grunt`/`Weapon`/`Rocket` causing `87-634ns` variance) with 4-way set-associative SplitMix64 cache; kept `INT64_MIN` negation out of the interpreter oracle due to upstream UB at `as_context.cpp:4203`.

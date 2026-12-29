@@ -1,4 +1,4 @@
-# JIT and AOT Backend Evaluation (Updated Stage 13)
+# JIT and AOT Backend Evaluation (Updated Stage 19A)
 
 ## Updated Decision: Retire Offline AOT in Favor of In-Process x86-32 AsmJit JIT
 
@@ -66,3 +66,10 @@ Stage 14 executed the transition plan above on `codex/hl1-stage14-asmjit-x86-rem
 - **Removed:** `external/angelscript-jit`, `cmake/patches/angelscript-jit-hl1.patch`, `tools/hl_as_aot_compiler.cpp`, `tools/build_mod_aot.py`, and all AOT CMake/CI/packaging steps.
 - **Unified backend:** Clean-room `hl::scripting::jit` under `scripting/jit/` (`asIJITCompilerV2`) running identically across Win32 x86, Linux x86 `-m32`, and Linux x64 strict ASan/LSan/UBSan with runtime CPU detection (`CpuInfo::host()`, SSE2 mandatory baseline, AVX2/FMA detected).
 - **Verified results:** See [BENCHMARKS.md](BENCHMARKS.md) and [JIT_ISSUES.md](JIT_ISSUES.md).
+
+## Stage 19A Update: Progressive SSA IR and Final Backend Disposition
+
+Stage 19A evaluated both incremental AsmJit optimizations and an opt-in progressive Typed SSA IR (`scripting/jit/ir/`):
+- **Production default:** Incremental Tier 1 + Tier 2 AsmJit with `thin`, `thin_typed`, `thin_guarded`, and `thin_array` fast entries (`useSsaTier2=false`, `HL_AS_JIT_OPT_PATCH=OFF`).
+- **Opt-in progressive SSA IR (`HL_JIT_USE_SSA_TIER2=1|auto`):** Adds dominators, strict verifier, GVN, LICM, canonical IV BCE, AVX2/SSE2 integer reductions, bit-exact `addss` unrolling, and 4x scalar unrolling with hoisted magic-multiply constants. Low-noise A/B scored `96/96 WITHIN_NOISE` vs legacy Tier 2, with automatic fallback on unsupported functions.
+- **Architectural dispositions (`experiments/arch_audit_19a8b.md`):** Disposed with evidence: call-graph IPA/IPCP (beyond `EmitInlinedBody` `inlConstInt32`/`seedConstInt32`), speculative value cloning, generic non-`Vector` POD SROA, per-BB edge PGO counters, general Tier 3 IR/LLVM backend, and expanding `HL_AS_JIT_OPT_PATCH`. Only narrow single-shot Tier 2 -> Tier 2+ promotion reusing `RetireEntryLocked`/`m_codeEpoch`/`ssaAutoProfitable` was flagged `PROTOTYPE`.

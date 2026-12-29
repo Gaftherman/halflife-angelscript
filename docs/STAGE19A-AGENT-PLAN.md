@@ -146,3 +146,18 @@ Execution is authorized on `codex/hl1-stage19a-jit` with the following binding a
 4. **Two-phase architecture:** First harden and optimize the incremental AsmJit backend and host-script boundary (including dual `JitRuntime` tier pools, noting `kUseMultiplePools` only separates allocation granularities, not JIT tiers), then build a progressive, reversible typed SSA IR prototype under `scripting/jit/ir/` gated by `useSsaTier2` with verifier, CFG, SSA, scalar/memory/loop/IPA passes, and deopt/OSR maps. Every optimization opportunity must end in a retained win, conclusive negative experiment, or demonstrated correctness/ABI/resource limit.
 5. **Safety and oracle discipline:** Never use C++ undefined behavior in the interpreter as an oracle for out-of-range conversions. Any epoch split must invalidate cached entries on every code replacement or retirement, including OSR promotions.
 6. **Extended fuzzing and mutation:** Expand differential fuzzing, metamorphic testing, `eventSeqDigest`/contract checks, and critical mutants for every new optimization family. Keep `HL_AS_JIT_OPT_PATCH=OFF` by default. Stop before remote publication and before starting Stage 19B.
+
+## Stage 19A Execution Mapping (Pre-Docs Tip `60ac37d`)
+
+| Planned Step | Ledger ID(s) | Status |
+| --- | --- | --- |
+| `19A.0` Baseline | `BASE-A` (`34bb111`) | Complete |
+| `19A.1` Hardening & protocol | `REF-B` (`1e7c50f`, `BUG-1..BUG-10`) | Accepted |
+| `19A.2` Call/bridge flattening | `EXP-19A.2b` | Accepted |
+| `19A.3` Exits, LICM, codegen | `EXP-19A.3ab`, `EXP-19A.3c`, `EXP-19A.3d` | Accepted |
+| `19A.4` Dispatch, inline, adaptive | `EXP-19A.4` | Accepted |
+| `19A.5` Thin ABI, 4-way cache | `EXP-19A.5` | Accepted |
+| `19A.6` Progressive SSA IR | `EXP-19A.6c` (`useSsaTier2=false` default) | Accepted (opt-in) |
+| `19A.7` `thin_guarded`, IPCP, PGO | `EXP-19A.7` (`BUG-13`, `BUG-14`) | Accepted |
+| `19A.8` SSA AVX2/unroll, `thin_array`, audit | `EXP-19A.8a` (`01e1583`), `EXP-19A.8b`/`8c` (`60ac37d`) | Accepted (`HL_AS_JIT_OPT_PATCH=OFF`) |
+| `19A.9` Freeze, fuzz, mutations, benches | `exp_19a9/`, `fuzz/` (`2000` + `L0..L9`), `LEDGER_19A.md` (`46/49`) | Local Win complete; `lx86` `exp_19a9/`, `Ref C` commit, and live HLDS pending |

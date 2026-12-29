@@ -416,7 +416,7 @@ Counters confirmed effective fast paths on all three platforms: `stressA` `inlin
 
 The patch remains opt-in (`OFF` default). It delivers a lock-free `jitThinFunction` read and fixes the upstream AngelScript 2.39.0 `asBC_REFCPY`/`asBC_RefCpyV` self-assignment UAF, with modest throughput deltas on synthetic microbenchmarks (`0.5%` to `8%`, overlapping IQR noise on some cases). See `halflife-angelscript-stage18-evidence/18.5-patch/SUMMARY.md`.
 
-## Stage 18.8 Note: Guard-Miss Fast-Path Overhead and Pending Paired Comparison
+## Stage 18.8 Note: Guard-Miss Fast-Path Overhead (Superseded by Sections Below)
 
 - In `scripting/jit/EmitTier2.cpp`, `notifyAdaptiveGuardMiss` is placed solely inside the cold `typeMissFallback` block after every arm `cmp`/`je` check in both poly-inline and mono-inline `EmitCallIntfPic`, adding zero instructions to the speculative hit fast path (recorded in `halflife-angelscript-stage18-8-evidence/working/req2-hit-path-proof.txt`).
 - Full 11-round paired randomized benchmarks plus fresh-process repeat comparing the frozen Stage 18.8 candidate against published Stage 18 (`f63bac3cd4cddc7ada9c65571127401f9140a167`) are executed by the independent Helium High verifier on the frozen SHA and stored in `halflife-angelscript-stage18-8-evidence/<sha>/pass1/`.
@@ -458,3 +458,73 @@ Paired alternating runs (`halflife-angelscript-stage18-8-evidence/scripts/bench_
 
 - Across all 8 runs (`6` Release configs + `2` Win32 fresh-process repeats), **0 material JIT regressions** occurred (`stage9.as_think_fast` on `win64_on` improved `-5.14%`).
 - On `win64_on`, pure AngelScript VM `stage16.vm` shifted `+9.37%` (`300.98` -> `327.57ns`, margin `6.52%`), whereas on `win64_off` `stage16.vm` improved `-3.87%` (`307.60` -> `297.04ns`) and `stage11.as_vm` improved `-5.55%` (`6750.30` -> `6367.35ns`), consistent with the CRLF/LF staging-path MSVC layout shift noted above.
+
+## Stage 19A Update: Incremental AsmJit Ceiling, `thin_array`/`thin_guarded`, and Progressive SSA IR
+
+Measured against `Reference A` (`34bb111`) with pre-docs tip `60ac37d` (`Reference C` freeze pending). Defaults remain `HL_AS_JIT_OPT_PATCH=OFF` and `useSsaTier2=false` (`HL_JIT_USE_SSA_TIER2=auto` recommended opt-in). Frame-budget scaling uses `100 FPS = 10.000 ms/frame` (`ms/frame @ 500 = median_ns * 0.0005`). Raw artifacts live under `halflife-angelscript-stage19a-evidence/{exp_19a8c,exp_19a9}/`.
+
+### Paired Stress Benchmarks (`exp_19a9/`, P-core 11 pairs / E-core 7 pairs x 5 rounds, `--aa-check`)
+
+| Workload | Platform | ISA (`cpp_equiv`) | `refA m2` (ns) | `cand m2` (ns) | Delta `m2` | `refA m3` (ns) | `cand m3` (ns) | Delta `m3` | `cand cpp_equiv` (ns) | `m2` ms/fr @500 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `stressA_het_ent` | Win64 P | scalar/SSE2 C++ | 20.42 | 2.93 | -85.82% IMP | 21.07 | 3.11 | -85.22% IMP | 1.79 | 0.0015 |
+| `stressA_het_ent` | Win32 P | scalar/SSE2 C++ | 11.46 | 2.90 | -74.63% IMP | 11.49 | 3.17 | -73.13% IMP | 2.24 | 0.0015 |
+| `stressB_ray_aabb` | Win64 P | scalar/SSE2 C++ | 42.46 | 38.52 | -9.46% IMP | 42.93 | 38.83 | -9.55% IMP | 34.02 | 0.0193 |
+| `stressB_ray_aabb` | Win32 P | scalar/SSE2 C++ | 47.65 | 43.75 | -7.66% NOISE | 51.11 | 44.45 | -12.43% IMP | 40.11 | 0.0219 |
+| `stressC_client_frame` | Win64 P | scalar/SSE2 C++ | 9.70 | 6.75 | -30.21% IMP | 9.90 | 7.75 | -21.54% IMP | 3.10 | 0.0034 |
+| `stressC_client_frame` | Win32 P | scalar/SSE2 C++ | 16.60 | 12.95 | -22.05% IMP | 16.60 | 13.35 | -19.76% IMP | 2.95 | 0.0065 |
+| `stressD_think_500` | Win64 P | scalar/SSE2 C++ | 8.77 | 5.73 | -34.27% IMP | 8.70 | 7.20 | -14.16% NOISE | 1.05 | 0.0029 |
+| `stressD_think_500` | Win32 P | scalar/SSE2 C++ | 13.11 | 10.14 | -22.52% IMP | 13.05 | 11.14 | -13.91% IMP | 1.03 | 0.0051 |
+| `stressA_het_ent` | Win64 E | scalar/SSE2 C++ | 36.00 | 6.08 | -83.13% IMP | 36.61 | 6.23 | -83.01% IMP | 3.23 | 0.0030 |
+| `stressA_het_ent` | Win32 E | scalar/SSE2 C++ | 25.93 | 5.91 | -77.16% IMP | 26.00 | 6.12 | -76.55% IMP | 4.22 | 0.0030 |
+| `stressB_ray_aabb` | Win64 E | scalar/SSE2 C++ | 76.05 | 71.56 | -5.51% NOISE | 80.44 | 71.70 | -11.25% IMP | 56.96 | 0.0358 |
+| `stressB_ray_aabb` | Win32 E | scalar/SSE2 C++ | 80.85 | 67.60 | -16.43% IMP | 84.87 | 69.29 | -18.09% IMP | 64.21 | 0.0338 |
+| `stressC_client_frame` | Win64 E | scalar/SSE2 C++ | 20.05 | 9.80 | -51.12% IMP | 20.05 | 11.25 | -44.39% IMP | 3.70 | 0.0049 |
+| `stressC_client_frame` | Win32 E | scalar/SSE2 C++ | 23.60 | 18.40 | -22.03% IMP | 23.60 | 19.55 | -16.99% IMP | 5.65 | 0.0092 |
+| `stressD_think_500` | Win64 E | scalar/SSE2 C++ | 18.08 | 24.12 | +59.20% INCONC | 15.10 | 20.51 | +35.82% INCONC | 1.85 | 0.0121 |
+| `stressD_think_500` | Win32 E | scalar/SSE2 C++ | 30.42 | 37.31 | +24.03% NOISE | 25.99 | 26.23 | -1.72% INCONC | 1.32 | 0.0187 |
+
+Win64 soak (`exp_19a9/win64_soak.txt`, `--rounds 25`): `m2=2.896ns`, `m3=3.068ns` (`m3_of_m2=94.4%`, `bytes=19205`), `ALL TESTS PASSED`. Final `lx86` `exp_19a9/` paired stress (`11 pairs x 5 rounds` vs `refA-off`, `--aa-check`): `stressA m2 11.273->2.975ns (-73.57%)`, `m3 11.344->3.143ns (-72.61%)`, `stressB m2 76.718->71.995ns (-5.93%)`, `m3 80.019->73.437ns (-8.23%)`, `stressC m2 17.596->13.805ns (-22.32%)`, `m3 17.570->14.229ns (-18.29%)`, `stressD m2 14.340->12.729ns (-11.01%)` (`m2_aa -11.15%`), zero `m2`/`m3` regressions; `lx86` 3-run gameplay medians (`retired_bytes=0`): `gp_het_virtual m2=55.17/55.31/55.31ns`, `m3=58.48/59.93/59.93ns`, `gp_ai_trace m2=35.99ns`, `gp_client_hud m2=20.28ns`, `gp_weapon_event m2=34.05ns`.
+
+### Gameplay 3-Run Medians (`exp_19a9/`, `--rounds 5`, `retired_bytes=0`)
+
+| Workload | Platform | `m0` (ns) | `m1` (ns) | `m2` (ns) | `m3` (ns) | `cpp_equiv` (ns) | `m2` ms/fr @500 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gp_het_virtual` | Win64 P | 583.12 | 140.68 | 35.20 | 41.59 | 4.55 | 0.0176 |
+| `gp_het_virtual` | Win32 P | 653.07 | 204.18 | 51.82 | 55.54 | 4.67 | 0.0259 |
+| `gp_ai_trace` | Win64 P | 462.70 | 32.30 | 31.40 | 30.60 | n/a | 0.0157 |
+| `gp_ai_trace` | Win32 P | 773.20 | 71.60 | 73.30 | 74.20 | 65.00 | 0.0367 |
+| `gp_client_hud` | Win64 P | 243.00 | 29.48 | 17.50 | 18.42 | 1.68 | 0.0088 |
+| `gp_client_hud` | Win32 P | 191.50 | 34.78 | 22.37 | 22.37 | 1.68 | 0.0112 |
+| `gp_weapon_event` | Win64 P | 377.90 | 32.60 | 32.10 | 32.20 | 10.20 | 0.0161 |
+| `gp_weapon_event` | Win32 P | 642.10 | 75.90 | 74.10 | 75.80 | 61.00 | 0.0371 |
+
+### SSA Microbenchmarks (`exp_19a8c/`, ISA-Labeled, `ExecuteFunction` vs `*_thin`)
+
+Note: `EXP-19A.6c` reported `MagicDivMod_1024` at `165.4ns` before the `EXP-19A.7` iteration-count parity fix (1024 iterations in both C++ and AS). Use the corrected `exp_19a8c/` values below. Low-noise SSA vs legacy A/B (`exp_19a8c/lownoise_*`) scored **96/96 `WITHIN_NOISE`**.
+
+| Case | Platform | Entry | `cpp` (`sse2`) | `m0` (`vm`) | `legacy_m2` (`sse2`) | `ssa_m2_sse2` (`sse2`) | `ssa_m2_avx2` (`avx2`) | `ssa_auto_m2` (`avx2`) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SumIntArray_1024` | Win64 | `ExecuteFunction` | 41.00 | 50508.00 | 3223.72 | 165.97 | 161.50 | 171.88 |
+| `SumIntArray_1024` | Win32 | `ExecuteFunction` | 32.77 | 79385.50 | 2945.38 | 177.50 | n/a | n/a |
+| `SumIntArray_1024` | lx86 | `ExecuteFunction` | 222.74 | 81260.70 | 2798.46 | 215.75 | 197.00 | 197.50 |
+| `XorIntArray_1024` | Win64 | `ExecuteFunction` | 41.00 | 49271.50 | 3158.22 | 164.84 | 164.84 | 164.50 |
+| `XorIntArray_1024` | Win32 | `ExecuteFunction` | 39.27 | 79165.50 | 2968.38 | 182.19 | n/a | n/a |
+| `XorIntArray_1024` | lx86 | `ExecuteFunction` | 210.66 | 85773.20 | 2806.07 | 224.32 | 198.31 | 197.95 |
+| `SumFloatArray_1024` | Win64 | `ExecuteFunction` | 401.20 | 49100.00 | 3663.56 | 547.25 | 571.62 | 577.03 |
+| `SumFloatArray_1024` | Win32 | `ExecuteFunction` | 421.68 | 78803.00 | 3006.53 | 609.84 | n/a | n/a |
+| `SumFloatArray_1024` | lx86 | `ExecuteFunction` | 606.15 | 80382.20 | 2789.87 | 598.23 | 599.99 | 597.91 |
+| `ScalarLoop_4096` | Win64 | `ExecuteFunction` | 635.50 | 94208.80 | 2569.14 | 1008.98 | 1026.02 | 1026.17 |
+| `ScalarLoop_4096` | Win32 | `ExecuteFunction` | 649.10 | 144520.00 | 2976.02 | 1584.69 | n/a | n/a |
+| `ScalarLoop_4096` | lx86 | `ExecuteFunction` | 896.39 | 158894.00 | 2815.71 | 1566.89 | 1558.56 | 1548.38 |
+| `MagicDivMod_1024` | Win64 | `ExecuteFunction` | 454.40 | 28343.00 | 1549.31 | 1092.56 | 1122.44 | 1093.88 |
+| `MagicDivMod_1024` | Win32 | `ExecuteFunction` | 471.80 | 39717.00 | 1771.62 | 1267.38 | n/a | n/a |
+| `MagicDivMod_1024` | lx86 | `ExecuteFunction` | 1398.80 | 41394.90 | 1734.14 | 1262.94 | 1275.65 | 1283.48 |
+| `SumIntArray_1024_thin` | Win64 | `thin_array` | 41.00 | 51736.00 | 43.78 | 42.75 | 30.38 | 30.06 |
+| `SumIntArray_1024_thin` | lx86 | `thin_array` | 222.74 | 78098.30 | 45.18 | 45.74 | 33.58 | 33.92 |
+| `XorIntArray_1024_thin` | Win64 | `thin_array` | 41.00 | 49129.50 | 42.75 | 43.19 | 30.34 | 29.88 |
+| `XorIntArray_1024_thin` | lx86 | `thin_array` | 210.66 | 78523.60 | 41.17 | 46.81 | 40.02 | 33.98 |
+| `SumFloatArray_1024_thin` | Win64 | `thin_array` | 401.20 | 47765.00 | 394.19 | 398.22 | 402.69 | 405.66 |
+| `SumFloatArray_1024_thin` | lx86 | `thin_array` | 606.15 | 79165.90 | 405.67 | 407.53 | 406.41 | 406.82 |
+
+`HL_AS_JIT_OPT_PATCH` final disposition: `OFF` (thin/`thin_guarded`/`ThinCallTarget` bypass `as_context.cpp`; see `experiments/arch_audit_19a8b.md`). Live HLDS/client benchmarks were not re-run in this session.

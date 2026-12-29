@@ -1,6 +1,6 @@
 # Half-Life with AngelScript Plan
 
-This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stage 18.8 is published on `exp/angelscript-hl1` at `34bb111fb04e2bd0733556ddfc8a8e4ec9255257`. The next planned work is [Stage 19A](STAGE19A-AGENT-PLAN.md), followed by [Stage 19B](STAGE19B-AGENT-PLAN.md). The AOT archive remains frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`.
+This project prepares a mod on Valve's original Half-Life 1 SDK with official AngelScript scripting. Stage 18.8 is published on `exp/angelscript-hl1` at `34bb111fb04e2bd0733556ddfc8a8e4ec9255257`. [Stage 19A](STAGE19A-AGENT-PLAN.md) is implemented on `codex/hl1-stage19a-jit` (`60ac37d` pre-docs tip; final `Reference C` commit pending doc freeze), with live HLDS/client verification pending before publication and before starting [Stage 19B](STAGE19B-AGENT-PLAN.md). The AOT archive remains frozen at `2ae24c82bca76d954e193a180735c3e8909cb336`.
 
 | Stage | Depends on | Exit outcome |
 | --- | --- | --- |
@@ -247,8 +247,18 @@ Implemented on `codex/hl1-stage18-8-validation` from published Stage 18 `f63bac3
 7. **F2 and F6 final closure:** Derived per-mode `ExpectedPathContract` (`FORBIDDEN`, `ALLOWED`, `REQUIRED`) purely from compiled bytecode semantics (`IsTier2RareVmBailOpcode` + CFG post-dominance on `jit::AnalyzeBytecode` + `fc.expectException` for legitimate `AdaptiveAuto` fault demotions), extended `JitExecObserver` with `{opcode, reason}` detail packing, exported `--path-evidence` JSONL and manifest `eventSeq`/`expectedContracts` validated by `tools/verify_fuzz_manifest.py`, added six `f2_obs` negative controls, and executed idle paired 11-round `AB`/`BA` historical benchmarks (`stage7`, `stage8`, `stage9`, `stage11`, `stage16`) across all six Release configs (`0` material JIT regressions, `0` platform exclusions).
 8. Published `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` after independent verification. The final ledger records 28/28 valid non-equivalent mutants detected and one equivalent. All five workflows passed. See the [release handoff](HANDOFF.md#stage-188-publication-and-stage-19-handoff).
 
-## Stage 19 and Stage 20 Roadmap (Planned)
+## Stage 19A. JIT Practical-Limit Optimization (Local Verification Complete, Pending Freeze)
 
-- **Stage 19A:** Optimize the JIT through measured experiments, including reversible architectural changes where justified. Apply the [practical-limit decision and verification protocol](STAGE19A-AGENT-PLAN.md) before starting the port.
+Implemented on `codex/hl1-stage19a-jit` from published Stage 18.8 `34bb111fb04e2bd0733556ddfc8a8e4ec9255257` (`Reference A`), through hardened baseline `1e7c50ff93af5435ef09ddd4cbf3e7d8026c9eb4` (`Reference B`), to pre-docs tip `60ac37d` (`Reference C` commit pending doc freeze):
+
+1. Closed `BUG-1..BUG-14` across safety, ABI, aliasing, slot-reuse, divide-overflow parity, free-function parameter-0 inlining, and thin emitter argument materialization. See [JIT_ISSUES.md](JIT_ISSUES.md#stage-19a-hardening-and-bug-closure-bug-1-to-bug-14).
+2. Flattened host-script bridges (`alignas(64)` epochs, 4-way set-associative `FastCacheSlot`, `ThinCallTarget` direct JIT-to-JIT calls, `EmitThinGuardedFunction` with `Vector` SROA and escape-analyzed `entvars` elision, and `thin_array` fast entries).
+3. Added opt-in progressive Typed SSA IR (`scripting/jit/ir/*`, `useSsaTier2=false` default, `HL_JIT_USE_SSA_TIER2=auto` recommended opt-in) with dominators, verifier, GVN, LICM, safe BCE, SIMD reductions, and 4x unrolled scalar loops (`96/96` low-noise A/B `WITHIN_NOISE`).
+4. Paired Win64/Win32 P-core benchmarks (`exp_19a9/`): `stressA m2` `-85.82%` / `-74.63%`, `stressB m2` `-9.46%` / `-7.66%`, `stressC m2` `-30.21%` / `-22.05%`, `stressD m2` `-34.27%` / `-22.52%`, zero `m2`/`m3` regressions. See [BENCHMARKS.md](BENCHMARKS.md#stage-19a-update-incremental-asmjit-ceiling-thin_guarded-and-progressive-ssa-ir).
+5. Architectural audit (`experiments/arch_audit_19a8b.md`): kept `HL_AS_JIT_OPT_PATCH=OFF` default and rejected generic call-graph IPA, value cloning, generic POD SROA, per-BB edge PGO, and a Tier 3 IR.
+6. Verification: 2,000-case fuzz suite (`corpus=0744c82b79616d46`) plus `L0..L9` lanes across 4 targets; mutation matrix `39/39` (`100.00%`) Windows, `7/10` (`70.00%`) Linux (`46/49 = 93.88%` combined; `M28`/`M30`/`M45` survived on `lx64-asan`; `M04` equivalent). Live HLDS/client verification and remote publication remain pending. See [HANDOFF.md](HANDOFF.md#stage-19a-verification-and-handoff).
+
+## Stage 19B and Stage 20 Roadmap (Planned)
+
 - **Stage 19B:** Port all 14 weapons, specific ammunition, projectiles, explosives, effects and prediction behind `HL_SCRIPTED_WEAPONS`. Require native parity, zero concrete C++ weapon implementations in ON and bidirectional save compatibility wherever feasible. Follow the [weapon matrix and save protocol](STAGE19B-AGENT-PLAN.md).
 - **Stage 20:** Full category port of all HL1 items and chargers behind general macro `HL_SCRIPTED_ITEMS`.
