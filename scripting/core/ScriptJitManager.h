@@ -56,6 +56,8 @@ struct JitOptions {
     bool enableRefcountElision = false;
     bool adaptiveAuto = false;
     bool useSsaTier2 = false;
+    bool ssaAutoProfitable = false;
+    bool allowAvx2 = true;
     std::uint32_t adaptiveGuardMissThreshold = 16;
     std::uint32_t adaptiveGuardWindowFrames = 16;
     std::uint32_t adaptiveCooldownFrames = 60;

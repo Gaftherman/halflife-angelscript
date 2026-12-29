@@ -780,20 +780,118 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         bb.SealBlock(entryBlk);
     }
 
-    // Pre-build predecessor counts so Braun knows when to seal blocks cleanly.
+    // Pre-build predecessor counts and backward scalar slot liveness per block.
     std::unordered_map<BlockId, std::size_t> expectedPreds;
+    std::vector<std::vector<BlockId>> bcSuccs(leaderInsts.size());
+    std::vector<std::unordered_set<short>> bcUse(leaderInsts.size());
+    std::vector<std::unordered_set<short>> bcDef(leaderInsts.size());
+    auto recordReadWrite = [&](std::size_t instIdx, std::vector<short>& reads, std::vector<short>& writes) {
+        const auto& inst = analysis.insts[instIdx];
+        const asDWORD* ip = bc + inst.wordOffset;
+        switch (inst.opcode) {
+        case asBC_SetV1:
+        case asBC_SetV2:
+        case asBC_SetV4:
+        case asBC_CpyRtoV4:
+        case asBC_RDR4:
+            writes.push_back(ReadBcSWordArg0(ip));
+            break;
+        case asBC_CpyVtoV4:
+            writes.push_back(ReadBcSWordArg0(ip));
+            reads.push_back(ReadBcSWordArg1(ip));
+            break;
+        case asBC_CpyVtoR4:
+        case asBC_WRTV4:
+        case asBC_PshV4:
+        case asBC_PshVPtr:
+        case asBC_ChkNullV:
+        case asBC_CMPIi:
+        case asBC_CMPIu:
+        case asBC_CMPIf:
+            reads.push_back(ReadBcSWordArg0(ip));
+            break;
+        case asBC_LoadThisR:
+            reads.push_back(0);
+            break;
+        case asBC_LoadRObjR:
+            reads.push_back(ReadBcSWordArg0(ip));
+            break;
+        case asBC_FREE:
+            reads.push_back(ReadBcSWordArg0(ip));
+            writes.push_back(ReadBcSWordArg0(ip));
+            break;
+        case asBC_IncVi:
+        case asBC_DecVi:
+        case asBC_NEGi:
+        case asBC_NEGf:
+        case asBC_BNOT:
+        case asBC_NOT:
+        case asBC_sbTOi:
+        case asBC_swTOi:
+        case asBC_ubTOi:
+        case asBC_uwTOi:
+        case asBC_iTOb:
+        case asBC_iTOw:
+            reads.push_back(ReadBcSWordArg0(ip));
+            writes.push_back(ReadBcSWordArg0(ip));
+            break;
+        case asBC_ADDi:
+        case asBC_SUBi:
+        case asBC_MULi:
+        case asBC_DIVi:
+        case asBC_MODi:
+        case asBC_DIVu:
+        case asBC_MODu:
+        case asBC_BAND:
+        case asBC_BOR:
+        case asBC_BXOR:
+        case asBC_BSLL:
+        case asBC_BSRL:
+        case asBC_BSRA:
+        case asBC_ADDf:
+        case asBC_SUBf:
+        case asBC_MULf:
+        case asBC_DIVf:
+            writes.push_back(ReadBcSWordArg0(ip));
+            reads.push_back(ReadBcSWordArg1(ip));
+            reads.push_back(ReadBcSWordArg2(ip));
+            break;
+        case asBC_ADDIi:
+        case asBC_SUBIi:
+        case asBC_MULIi:
+        case asBC_ADDIf:
+        case asBC_SUBIf:
+        case asBC_MULIf:
+            writes.push_back(ReadBcSWordArg0(ip));
+            reads.push_back(ReadBcSWordArg1(ip));
+            break;
+        case asBC_CMPi:
+        case asBC_CMPu:
+        case asBC_CMPf:
+        case asBC_CmpPtr:
+            reads.push_back(ReadBcSWordArg0(ip));
+            reads.push_back(ReadBcSWordArg1(ip));
+            break;
+        default:
+            break;
+        }
+    };
+    std::unordered_map<BlockId, std::size_t> blockToBcBi;
     for (std::size_t bi = 0; bi < leaderInsts.size(); ++bi) {
         const std::size_t start = leaderInsts[bi];
         const std::size_t end = (bi + 1 < leaderInsts.size()) ? leaderInsts[bi + 1] : analysis.insts.size();
         const BlockId bid = codeBlocks[bi];
+        blockToBcBi[bid] = bi;
         if (multiOsr && targetOsrArg.count(bid) != 0) {
             expectedPreds[bid] += 1;
         }
         bool terminated = false;
+        std::size_t termIdx = end;
         for (std::size_t i = start; i < end; ++i) {
             const auto& inst = analysis.insts[i];
             if (inst.opcode == asBC_RET) {
                 terminated = true;
+                termIdx = i + 1;
                 break;
             }
             if (ssa_fe_detail::IsBranchOp(inst.opcode)) {
@@ -808,14 +906,58 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                     return false;
                 }
                 expectedPreds[bit->second] += 1;
+                bcSuccs[bi].push_back(bit->second);
                 if (inst.opcode == asBC_JMP) {
                     terminated = true;
+                    termIdx = i + 1;
                     break;
                 }
             }
         }
         if (!terminated && bi + 1 < leaderInsts.size()) {
             expectedPreds[codeBlocks[bi + 1]] += 1;
+            bcSuccs[bi].push_back(codeBlocks[bi + 1]);
+        }
+        std::vector<short> reads;
+        std::vector<short> writes;
+        for (std::size_t i = start; i < termIdx; ++i) {
+            reads.clear();
+            writes.clear();
+            recordReadWrite(i, reads, writes);
+            for (short r : reads) {
+                if (bcDef[bi].count(r) == 0) {
+                    bcUse[bi].insert(r);
+                }
+            }
+            for (short w : writes) {
+                bcDef[bi].insert(w);
+            }
+        }
+    }
+    std::vector<std::unordered_set<short>> liveIn(leaderInsts.size());
+    std::vector<std::unordered_set<short>> liveOut(leaderInsts.size());
+    bool liveChanged = true;
+    while (liveChanged) {
+        liveChanged = false;
+        for (std::size_t bi = leaderInsts.size(); bi-- > 0;) {
+            std::unordered_set<short> newOut;
+            for (BlockId sb : bcSuccs[bi]) {
+                auto sit = blockToBcBi.find(sb);
+                if (sit != blockToBcBi.end()) {
+                    newOut.insert(liveIn[sit->second].begin(), liveIn[sit->second].end());
+                }
+            }
+            std::unordered_set<short> newIn = bcUse[bi];
+            for (short s : newOut) {
+                if (bcDef[bi].count(s) == 0) {
+                    newIn.insert(s);
+                }
+            }
+            if (newOut != liveOut[bi] || newIn != liveIn[bi]) {
+                liveOut[bi] = std::move(newOut);
+                liveIn[bi] = std::move(newIn);
+                liveChanged = true;
+            }
         }
     }
 
@@ -824,11 +966,35 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         const std::size_t start = leaderInsts[bi];
         const std::size_t end = (bi + 1 < leaderInsts.size()) ? leaderInsts[bi + 1] : analysis.insts.size();
         const BlockId curBlk = codeBlocks[bi];
+        std::vector<std::unordered_set<short>> liveBefore(end - start);
+        {
+            std::unordered_set<short> curLive = liveOut[bi];
+            std::vector<short> reads;
+            std::vector<short> writes;
+            for (std::size_t i = end; i-- > start;) {
+                reads.clear();
+                writes.clear();
+                recordReadWrite(i, reads, writes);
+                for (short w : writes) {
+                    curLive.erase(w);
+                }
+                for (short r : reads) {
+                    curLive.insert(r);
+                }
+                liveBefore[i - start] = curLive;
+            }
+        }
 
-        auto snapshotFrameState = [&](const asDWORD* ip) -> FrameState {
+        auto snapshotFrameState = [&](const asDWORD* ip, std::size_t instIdx) -> FrameState {
             FrameState fs;
             fs.bcIp = ip;
+            const auto& liveSet = liveBefore[instIdx - start];
             for (short s : outFn.trackedSlots) {
+                const IrType st = outFn.slotTypes[s];
+                // Keep all pointer slots unconditionally for VM unwind/FREE safety; prune dead scalars only.
+                if (st != IrType::Ptr && liveSet.count(s) == 0) {
+                    continue;
+                }
                 auto bit = bb.currentDef.find(curBlk);
                 if (bit != bb.currentDef.end()) {
                     auto sit = bit->second.find(s);
@@ -839,7 +1005,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                 }
                 // Only include defs already visible in sealed preds to avoid speculative phis.
                 if (bb.sealed.count(curBlk) != 0) {
-                    fs.liveSlots.push_back({s, bb.ReadVar(s, curBlk, outFn.slotTypes[s])});
+                    fs.liveSlots.push_back({s, bb.ReadVar(s, curBlk, st)});
                 }
             }
             return fs;
@@ -866,13 +1032,13 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
             c.imm = static_cast<std::int64_t>(p);
             return bb.EmitInst(curBlk, std::move(c));
         };
-        auto emitNullCheck = [&](ValueId ptr, const asDWORD* ip) -> ValueId {
+        auto emitNullCheck = [&](ValueId ptr, const asDWORD* ip, std::size_t instIdx) -> ValueId {
             IrInst nc;
             nc.op = IrOp::NullCheck;
             nc.type = IrType::Ptr;
             nc.args = {ptr};
             nc.hasFrameState = true;
-            nc.frameState = snapshotFrameState(ip);
+            nc.frameState = snapshotFrameState(ip, instIdx);
             return bb.EmitInst(curBlk, std::move(nc));
         };
         auto readSlotTyped = [&](short slot, IrType wantType) -> ValueId {
@@ -1023,7 +1189,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                 sp.type = IrType::Void;
                 sp.imm = static_cast<std::int64_t>(config.backedgePollStride);
                 sp.hasFrameState = true;
-                sp.frameState = snapshotFrameState(ip);
+                sp.frameState = snapshotFrameState(ip, i);
                 bb.EmitInst(curBlk, std::move(sp));
             }
             switch (inst.opcode) {
@@ -1210,7 +1376,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                 op.args = {readSlotTyped(l, IrType::I32), readSlotTyped(r, IrType::I32)};
                 if (IsTrappingOp(op.op)) {
                     op.hasFrameState = true;
-                    op.frameState = snapshotFrameState(ip);
+                    op.frameState = snapshotFrameState(ip, i);
                 }
                 writeSlotTyped(d, bb.EmitInst(curBlk, std::move(op)), IrType::I32);
                 break;
@@ -1307,11 +1473,11 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
             }
             case asBC_ChkNullV: {
                 ValueId p = bb.ReadVar(ReadBcSWordArg0(ip), curBlk, IrType::Ptr);
-                emitNullCheck(p, ip);
+                emitNullCheck(p, ip, i);
                 break;
             }
             case asBC_LoadThisR: {
-                ValueId p = emitNullCheck(bb.ReadVar(0, curBlk, IrType::Ptr), ip);
+                ValueId p = emitNullCheck(bb.ReadVar(0, curBlk, IrType::Ptr), ip, i);
                 pendingRef = ssa_fe_detail::PendingFieldRef{};
                 pendingRef.valid = true;
                 pendingRef.basePtr = p;
@@ -1330,13 +1496,13 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                 fr.imm = varOff;
                 fr.ptrImm = objTypePtr;
                 fr.hasFrameState = true;
-                fr.frameState = snapshotFrameState(ip);
+                fr.frameState = snapshotFrameState(ip, i);
                 bb.EmitInst(curBlk, std::move(fr));
                 bb.WriteVar(varOff, curBlk, emitConstPtr(0));
                 break;
             }
             case asBC_LoadRObjR: {
-                ValueId p = emitNullCheck(bb.ReadVar(ReadBcSWordArg0(ip), curBlk, IrType::Ptr), ip);
+                ValueId p = emitNullCheck(bb.ReadVar(ReadBcSWordArg0(ip), curBlk, IrType::Ptr), ip, i);
                 pendingRef = ssa_fe_detail::PendingFieldRef{};
                 pendingRef.valid = true;
                 pendingRef.basePtr = p;
@@ -1362,7 +1528,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                     ++scan;
                 }
                 if (addSiCount >= 1 && scan < end && analysis.insts[scan].opcode == asBC_PopRPtr) {
-                    ValueId p = emitNullCheck(bb.ReadVar(s, curBlk, IrType::Ptr), ip);
+                    ValueId p = emitNullCheck(bb.ReadVar(s, curBlk, IrType::Ptr), ip, i);
                     pendingRef = ssa_fe_detail::PendingFieldRef{};
                     pendingRef.valid = true;
                     pendingRef.basePtr = p;
@@ -1399,7 +1565,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                     vStack.back().kind == ssa_fe_detail::VirtualStackItem::Kind::PtrSlot) {
                     const short arrSlot = vStack.back().slot;
                     vStack.pop_back();
-                    ValueId arrPtr = emitNullCheck(bb.ReadVar(arrSlot, curBlk, IrType::Ptr), ip);
+                    ValueId arrPtr = emitNullCheck(bb.ReadVar(arrSlot, curBlk, IrType::Ptr), ip, i);
                     IrInst ldLen;
                     ldLen.op = IrOp::ArrayLenLoad;
                     ldLen.type = IrType::I32;
@@ -1416,7 +1582,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                     const short arrSlot = vStack.back().slot;
                     const ValueId idxVal = vStack[vStack.size() - 2].val;
                     vStack.resize(vStack.size() - 2);
-                    ValueId arrPtr = emitNullCheck(bb.ReadVar(arrSlot, curBlk, IrType::Ptr), ip);
+                    ValueId arrPtr = emitNullCheck(bb.ReadVar(arrSlot, curBlk, IrType::Ptr), ip, i);
                     IrInst ldData;
                     ldData.op = IrOp::ArrayDataLoad;
                     ldData.type = IrType::Ptr;
@@ -1432,7 +1598,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                     bcInst.type = IrType::Void;
                     bcInst.args = {idxVal, lenVal};
                     bcInst.hasFrameState = true;
-                    bcInst.frameState = snapshotFrameState(ip);
+                    bcInst.frameState = snapshotFrameState(ip, i);
                     bb.EmitInst(curBlk, std::move(bcInst));
                     pendingRef = ssa_fe_detail::PendingFieldRef{};
                     pendingRef.valid = true;

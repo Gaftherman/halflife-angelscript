@@ -2606,12 +2606,17 @@ int MagicDivMod(int n) {
         const char* label;
         JitMode mode;
         bool useSsa;
+        bool ssaAuto;
+        bool allowAvx2;
         int scale;
     };
+    const bool hostHasAvx2 = hl::scripting::jit::DetectCpuCapabilities().hasAvx2;
     const ModeSpec modes[] = {
-        {"m0", JitMode::Off, false, 1},
-        {"legacy_m2", JitMode::MaxPerf, false, 16},
-        {"ssa_m2", JitMode::MaxPerf, true, 16},
+        {"m0", JitMode::Off, false, false, false, 1},
+        {"legacy_m2", JitMode::MaxPerf, false, false, false, 16},
+        {"ssa_m2_sse2", JitMode::MaxPerf, true, false, false, 16},
+        {"ssa_m2_avx2", JitMode::MaxPerf, true, false, true, 16},
+        {"ssa_auto_m2", JitMode::MaxPerf, false, true, true, 16},
     };
     bool firstDone = true;
     for (const auto& ms : modes) {
@@ -2627,6 +2632,8 @@ int MagicDivMod(int n) {
         Require(pool.Attach(*engine, host, bcfg, err), "mb pool");
         JitOptions opts = ScriptJitManager::MakePreset(ms.mode);
         opts.useSsaTier2 = ms.useSsa;
+        opts.ssaAutoProfitable = ms.ssaAuto;
+        opts.allowAvx2 = ms.allowAvx2;
         Require(jit.Attach(*engine, opts, err, nullptr), "mb jit");
         asIScriptModule* mod = engine->GetModule("ssamb", asGM_ALWAYS_CREATE);
         Require(mod->AddScriptSection("ssamb.as", src) >= 0 && mod->Build() >= 0, "mb build");
@@ -2643,7 +2650,7 @@ int MagicDivMod(int n) {
             ai->InsertLast(&cppInts[i]);
             af->InsertLast(&cppFloats[i]);
         }
-        const char* jitIsa = ms.mode == JitMode::Off ? "vm" : (ms.useSsa ? "sse2" : "sse2");
+        const char* jitIsa = ms.mode == JitMode::Off ? "vm" : ((ms.allowAvx2 && hostHasAvx2) ? "avx2" : "sse2");
         auto runCase = [&](const char* cname, asIScriptFunction* fn, auto&& prep, int baseIters, bool last) {
             for (int w = 0; w < 10; ++w) {
                 jit.NotifyFrameBoundary();
@@ -2676,7 +2683,7 @@ int MagicDivMod(int n) {
         runCase("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, 80, false);
         runCase(
             "MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, 100,
-            ms.label == std::string("ssa_m2"));
+            ms.label == std::string("ssa_auto_m2"));
         ai->Release();
         af->Release();
         pool.EnterShutdownMode();
@@ -3225,6 +3232,200 @@ int RunSkewedPic(array<IRecv@>@ arr, int iters) {
     std::cout << "[stage19_hardening] TestIpcpConstArgAndPicPgoOrdering PASS\n";
 }
 
+void TestSsaAvx2AndSse2FallbackAndScalarUnroll() {
+    static const char* kSrc = R"as(
+int SumInt(array<int>@ a) {
+    int acc = 0;
+    uint n = a.length();
+    for (uint i = 0; i < n; ++i) acc += a[i];
+    return acc;
+}
+int XorInt(array<int>@ a) {
+    int acc = 0;
+    uint n = a.length();
+    for (uint i = 0; i < n; ++i) acc ^= a[i];
+    return acc;
+}
+int OrInt(array<int>@ a) {
+    int acc = 0;
+    uint n = a.length();
+    for (uint i = 0; i < n; ++i) acc |= a[i];
+    return acc;
+}
+int AndInt(array<int>@ a) {
+    int acc = -1;
+    uint n = a.length();
+    for (uint i = 0; i < n; ++i) acc &= a[i];
+    return acc;
+}
+float SumFloat(array<float>@ a) {
+    float acc = 0.0f;
+    uint n = a.length();
+    for (uint i = 0; i < n; ++i) acc += a[i];
+    return acc;
+}
+int ScalarLoop(int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += (i * 3) ^ (i + 5);
+    }
+    return s;
+}
+int DivModSigned(int n) {
+    int acc = 0;
+    for (int i = 0; i < n; ++i) {
+        acc += (i / 7) + (i % 13) - (i / -3);
+    }
+    return acc;
+}
+uint DivModUnsigned(uint n) {
+    uint acc = 0;
+    for (uint i = 0; i < n; ++i) {
+        acc += (i / 7) + (i % 13) + (i / 8) + (i % 8);
+    }
+    return acc;
+}
+)as";
+    const int arrLens[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 1024};
+    const int scLens[] = {INT_MIN, -5, -1, 0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 33, 1024, 4096};
+    const std::uint32_t uLens[] = {0u, 1u, 2u, 3u, 4u, 5u, 7u, 8u, 15u, 16u, 31u, 32u, 33u, 1024u};
+
+    struct Out {
+        std::vector<std::uint32_t> ints;
+        std::vector<std::uint32_t> floats;
+        std::vector<std::uint32_t> scalars;
+        std::vector<std::uint32_t> divs;
+    };
+    auto runCfg = [&](JitMode mode, bool useSsa, bool ssaAuto, bool allowAvx2, bool testTimeout) -> Out {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = testTimeout ? 2000 : 5000;
+        bcfg.budgetSteps = testTimeout ? 4096 : 50000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "avx pool");
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        opts.useSsaTier2 = useSsa;
+        opts.ssaAutoProfitable = ssaAuto;
+        opts.allowAvx2 = allowAvx2;
+        if (testTimeout) {
+            opts.ignoreSuspend = false;
+            opts.backedgeSuspendPoll = true;
+            opts.backedgePollStride = 256;
+        }
+        Require(jit.Attach(*engine, opts, err, nullptr), "avx jit");
+        engine->SetMessageCallback(asFUNCTION(+[](const asSMessageInfo* msg, void*) {
+                                       std::cerr << "[as] " << msg->section << "(" << msg->row << "," << msg->col
+                                                 << "): " << msg->message << "\n";
+                                   }),
+                                   nullptr, asCALL_CDECL);
+        asIScriptModule* mod = engine->GetModule("avx", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("avx.as", kSrc) >= 0 && mod->Build() >= 0, "avx build");
+        auto* fSumI = mod->GetFunctionByDecl("int SumInt(array<int>@)");
+        auto* fXorI = mod->GetFunctionByDecl("int XorInt(array<int>@)");
+        auto* fOrI = mod->GetFunctionByDecl("int OrInt(array<int>@)");
+        auto* fAndI = mod->GetFunctionByDecl("int AndInt(array<int>@)");
+        auto* fSumF = mod->GetFunctionByDecl("float SumFloat(array<float>@)");
+        auto* fSc = mod->GetFunctionByDecl("int ScalarLoop(int)");
+        auto* fDs = mod->GetFunctionByDecl("int DivModSigned(int)");
+        auto* fDu = mod->GetFunctionByDecl("uint DivModUnsigned(uint)");
+        asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
+        asITypeInfo* afTi = mod->GetTypeInfoByDecl("array<float>");
+
+        Out out;
+        if (testTimeout) {
+            CScriptArray* big = CScriptArray::Create(aiTi);
+            for (int i = 0; i < 100000; ++i) {
+                int v = i + 1;
+                big->InsertLast(&v);
+            }
+            for (int w = 0; w < 6; ++w) {
+                jit.NotifyFrameBoundary();
+                (void)pool.ExecuteFunction(*fSc, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); });
+            }
+            auto rArr = pool.ExecuteFunction(*fSumI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, big); });
+            auto rSc = pool.ExecuteFunction(*fSc, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 100000); });
+            Require(rArr.status == ExecutionStatus::Timeout, "avx arr timeout");
+            Require(rSc.status == ExecutionStatus::Timeout, "avx scalar timeout");
+            big->Release();
+        } else {
+            for (int len : arrLens) {
+                CScriptArray* ai = CScriptArray::Create(aiTi);
+                CScriptArray* af = CScriptArray::Create(afTi);
+                for (int i = 0; i < len; ++i) {
+                    int vi = (i * 73) - 500 + ((i & 3) * 19);
+                    float vf = static_cast<float>(i - 19) * 0.125f + (i % 5 == 0 ? 1e-4f : 0.0f);
+                    ai->InsertLast(&vi);
+                    af->InsertLast(&vf);
+                }
+                for (auto* fn : {fSumI, fXorI, fOrI, fAndI}) {
+                    asDWORD r = 0;
+                    auto st = pool.ExecuteFunction(
+                        *fn, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, ai); },
+                        [&](asIScriptContext& c) { r = c.GetReturnDWord(); });
+                    Require(st.status == ExecutionStatus::Ok, "avx int red ok");
+                    out.ints.push_back(r);
+                }
+                float rf = 0.0f;
+                auto sf = pool.ExecuteFunction(
+                    *fSumF, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, af); },
+                    [&](asIScriptContext& c) { rf = c.GetReturnFloat(); });
+                Require(sf.status == ExecutionStatus::Ok, "avx float red ok");
+                std::uint32_t fb = 0;
+                std::memcpy(&fb, &rf, sizeof(fb));
+                out.floats.push_back(fb);
+                ai->Release();
+                af->Release();
+            }
+            for (int n : scLens) {
+                asDWORD rs = 0, rd = 0;
+                auto ss = pool.ExecuteFunction(
+                    *fSc, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(n)); },
+                    [&](asIScriptContext& c) { rs = c.GetReturnDWord(); });
+                auto sd = pool.ExecuteFunction(
+                    *fDs, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(n)); },
+                    [&](asIScriptContext& c) { rd = c.GetReturnDWord(); });
+                Require(ss.status == ExecutionStatus::Ok && sd.status == ExecutionStatus::Ok, "avx scalar ok");
+                out.scalars.push_back(rs);
+                out.divs.push_back(rd);
+            }
+            for (std::uint32_t n : uLens) {
+                asDWORD ru = 0;
+                auto su = pool.ExecuteFunction(
+                    *fDu, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, n); },
+                    [&](asIScriptContext& c) { ru = c.GetReturnDWord(); });
+                Require(su.status == ExecutionStatus::Ok, "avx udiv ok");
+                out.divs.push_back(ru);
+            }
+        }
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+        return out;
+    };
+
+    const Out ref = runCfg(JitMode::Off, false, false, false, false);
+    const Out sse2 = runCfg(JitMode::MaxPerf, true, false, false, false);
+    const Out avx2 = runCfg(JitMode::MaxPerf, true, false, true, false);
+    const Out autoSsa = runCfg(JitMode::MaxPerf, false, true, true, false);
+    for (const Out* cand : {&sse2, &avx2, &autoSsa}) {
+        Require(cand->ints == ref.ints, "avx/sse2 int reduction mismatch");
+        Require(cand->floats == ref.floats, "avx/sse2 float bit-exact mismatch");
+        Require(cand->scalars == ref.scalars, "avx/sse2 scalar unroll mismatch");
+        Require(cand->divs == ref.divs, "avx/sse2 magic div/mod mismatch");
+    }
+    (void)runCfg(JitMode::AdaptiveAuto, true, false, false, true);
+    (void)runCfg(JitMode::AdaptiveAuto, true, false, true, true);
+    std::cout << "[stage19_hardening] TestSsaAvx2AndSse2FallbackAndScalarUnroll PASS\n";
+}
+
 } // namespace hl::scripting::tests::stage19_hardening
 
 int main(int argc, char** argv) {
@@ -3258,6 +3459,7 @@ int main(int argc, char** argv) {
     TestSsaIrVerifierAndParity();
     TestThinGuardedEntVarsAndVectorSroa();
     TestIpcpConstArgAndPicPgoOrdering();
+    TestSsaAvx2AndSse2FallbackAndScalarUnroll();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

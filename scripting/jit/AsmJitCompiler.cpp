@@ -59,12 +59,23 @@ const asmjit::JitAllocator::CreateParams* GetRuntimeParams() noexcept {
     return &kParams;
 }
 
-bool EnvUseSsaTier2() noexcept {
-    static const bool kEnabled = []() {
+enum class EnvSsaMode : std::uint8_t { Off = 0, Always = 1, Auto = 2 };
+
+EnvSsaMode GetEnvSsaTier2Mode() noexcept {
+    static const EnvSsaMode kMode = []() {
         const char* val = std::getenv("HL_JIT_USE_SSA_TIER2");
-        return val != nullptr && val[0] == '1';
+        if (val == nullptr || val[0] == '\0' || val[0] == '0') {
+            return EnvSsaMode::Off;
+        }
+        if (val[0] == '1') {
+            return EnvSsaMode::Always;
+        }
+        if (val[0] == 'a' || val[0] == 'A') {
+            return EnvSsaMode::Auto;
+        }
+        return EnvSsaMode::Off;
     }();
-    return kEnabled;
+    return kMode;
 }
 } // namespace runtime_detail
 
@@ -968,7 +979,11 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
     hooks.lookupThinCall = effectiveCfg.enableThinEntry ? &AsmJitCompiler::LookupThinCallThunk : nullptr;
     hooks.getObservedReceiverFreq = &AsmJitCompiler::GetObservedReceiverFreqThunk;
 
-    const bool trySsa = effectiveCfg.useSsaTier2 || runtime_detail::EnvUseSsaTier2();
+    const runtime_detail::EnvSsaMode envSsa = runtime_detail::GetEnvSsaTier2Mode();
+    const bool trySsa =
+        effectiveCfg.useSsaTier2 || effectiveCfg.ssaAutoProfitable || envSsa != runtime_detail::EnvSsaMode::Off;
+    const bool requireProfitable = !effectiveCfg.useSsaTier2 && envSsa != runtime_detail::EnvSsaMode::Always &&
+                                   (effectiveCfg.ssaAutoProfitable || envSsa == runtime_detail::EnvSsaMode::Auto);
     if (trySsa) {
         asmjit::CodeHolder ssaCode;
         if (ssaCode.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) == asmjit::Error::kOk) {
@@ -978,11 +993,13 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
             ssaCode.set_logger(&ssaLogger);
 #endif
             asmjit::x86::Compiler ssaCc(&ssaCode);
-            if (ir::EmitTier2SsaFunction(ssaCc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats, nullptr,
-                                         hooks.codeGeneration) &&
+            ir::SsaOptStats ssaStats;
+            if (ir::EmitTier2SsaFunction(ssaCc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats, &ssaStats,
+                                         hooks.codeGeneration, requireProfitable) &&
                 ssaCc.finalize() == asmjit::Error::kOk) {
 #if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
-                diag_dump_detail::DumpCodeHolder("tier2_ssa", scriptFunc, ssaCode, ssaLogger);
+                diag_dump_detail::DumpCodeHolder(ssaStats.avx2ReductionLoops > 0 ? "tier2_ssa_avx2" : "tier2_ssa",
+                                                 scriptFunc, ssaCode, ssaLogger);
 #endif
                 asJITFunction ssaFn = nullptr;
                 const asmjit::Error ssaErr = m_hotRuntime.add(&ssaFn, &ssaCode);

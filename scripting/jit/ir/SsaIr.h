@@ -162,6 +162,20 @@ struct SsaReductionLoop {
     short accSlot = 0;
 };
 
+struct SsaScalarUnrollLoop {
+    BlockId preheader = kInvalidBlock;
+    BlockId header = kInvalidBlock;
+    BlockId body = kInvalidBlock;
+    ValueId ivPhi = kInvalidValue;
+    ValueId limitVal = kInvalidValue;
+    ValueId ivNext = kInvalidValue;
+    bool isUnsignedPred = false;
+    bool hasSuspendPoll = false;
+    FrameState pollFrameState;
+    std::vector<std::pair<ValueId, ValueId>> carriedPhiNext;
+    std::vector<std::size_t> bodyOpIndices;
+};
+
 struct IrFunction {
     asIScriptFunction* func = nullptr;
     const asDWORD* bc = nullptr;
@@ -170,6 +184,7 @@ struct IrFunction {
     std::vector<short> trackedSlots;
     std::unordered_map<short, IrType> slotTypes;
     std::vector<SsaReductionLoop> reductionLoops;
+    std::vector<SsaScalarUnrollLoop> unrolledScalarLoops;
     std::uint32_t nextValueId = 1;
     bool hasCalls = false;
     bool isVoidReturn = false;
@@ -186,6 +201,9 @@ struct SsaOptStats {
     std::size_t licmHoisted = 0;
     std::size_t boundsChecksEliminated = 0;
     std::size_t unrolledLoops = 0;
+    std::size_t scalarUnrolledLoops = 0;
+    std::size_t avx2ReductionLoops = 0;
+    std::size_t sse2ReductionLoops = 0;
     std::size_t deadInstsRemoved = 0;
 };
 
@@ -207,12 +225,13 @@ bool VerifySsaFunction(IrFunction& fn, std::string& outError);
 bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const FunctionAnalysis& analysis,
                           const JitConfig& config, IrFunction& outFn);
 void RunSsaOptPasses(IrFunction& fn, const JitConfig& config, SsaOptStats* outStats = nullptr);
+bool IsSsaProfitable(const IrFunction& fn, const SsaOptStats& stats, const FunctionAnalysis& analysis) noexcept;
 bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const FunctionAnalysis& analysis,
                       const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats,
-                      std::uint32_t codeGeneration = 0u);
+                      std::uint32_t codeGeneration = 0u, SsaOptStats* outOptStats = nullptr);
 bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
                           const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
                           JitCompilerStats& stats, SsaOptStats* outOptStats = nullptr,
-                          std::uint32_t codeGeneration = 0u);
+                          std::uint32_t codeGeneration = 0u, bool requireProfitable = false);
 
 } // namespace hl::scripting::jit::ir

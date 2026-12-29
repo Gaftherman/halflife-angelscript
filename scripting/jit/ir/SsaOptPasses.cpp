@@ -1,6 +1,7 @@
 #include "scripting/jit/ir/SsaIr.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -1023,6 +1024,340 @@ void RunLoopReductionPlan(IrFunction& fn, SsaOptStats& stats) {
     }
 }
 
+void RunScalarUnrollPlan(IrFunction& fn, SsaOptStats& stats) {
+    fn.unrolledScalarLoops.clear();
+    if (fn.hasCalls) {
+        return;
+    }
+    std::unordered_set<BlockId> reductionHeaders;
+    for (const auto& rl : fn.reductionLoops) {
+        reductionHeaders.insert(rl.header);
+    }
+    auto loops = FindNaturalLoops(fn);
+    std::unordered_map<ValueId, const IrInst*> defInst;
+    std::unordered_map<ValueId, BlockId> defBlock;
+    for (const auto& blk : fn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (!ins.isDead && ins.id != kInvalidValue) {
+                defInst[ins.id] = &ins;
+                defBlock[ins.id] = blk.id;
+            }
+        }
+    }
+    auto isAllowedBodyOp = [&](const IrInst& ins) noexcept {
+        switch (ins.op) {
+        case IrOp::ConstI32:
+        case IrOp::ConstF32:
+        case IrOp::AddI32:
+        case IrOp::SubI32:
+        case IrOp::MulI32:
+        case IrOp::AndI32:
+        case IrOp::OrI32:
+        case IrOp::XorI32:
+        case IrOp::ShlI32:
+        case IrOp::ShrI32:
+        case IrOp::SarI32:
+        case IrOp::NegI32:
+        case IrOp::NotI32:
+        case IrOp::Sext8:
+        case IrOp::Sext16:
+        case IrOp::Zext8:
+        case IrOp::Zext16:
+        case IrOp::BitcastI32ToF32:
+        case IrOp::BitcastF32ToI32:
+        case IrOp::AddF32:
+        case IrOp::SubF32:
+        case IrOp::MulF32:
+        case IrOp::DivF32:
+        case IrOp::NegF32:
+        case IrOp::Cmp:
+            return true;
+        case IrOp::DivI32:
+        case IrOp::ModI32: {
+            if (ins.args.size() != 2) {
+                return false;
+            }
+            auto cit = defInst.find(ins.args[1]);
+            if (cit == defInst.end() || cit->second->op != IrOp::ConstI32) {
+                return false;
+            }
+            const std::int32_t d = static_cast<std::int32_t>(cit->second->imm);
+            return d != 0 && d != 1 && d != -1 && d != INT_MIN;
+        }
+        case IrOp::DivU32:
+        case IrOp::ModU32: {
+            if (ins.args.size() != 2) {
+                return false;
+            }
+            auto cit = defInst.find(ins.args[1]);
+            if (cit == defInst.end() || cit->second->op != IrOp::ConstI32) {
+                return false;
+            }
+            return static_cast<std::uint32_t>(cit->second->imm) != 0u;
+        }
+        default:
+            return false;
+        }
+    };
+
+    for (const auto& lp : loops) {
+        if (lp.preheader == kInvalidBlock || lp.body.size() != 2 || reductionHeaders.count(lp.header) != 0) {
+            continue;
+        }
+        const BlockId hdrId = lp.header;
+        const BlockId bodyId = lp.latch;
+        if (hdrId == bodyId || lp.body.count(bodyId) == 0) {
+            continue;
+        }
+        const IrBlock& pre = fn.blocks[lp.preheader];
+        const IrBlock& hdr = fn.blocks[hdrId];
+        const IrBlock& body = fn.blocks[bodyId];
+        if (pre.succs.size() != 1 || pre.succs[0] != hdrId || body.succs.size() != 1 || body.succs[0] != hdrId ||
+            hdr.succs.size() != 2) {
+            continue;
+        }
+        const IrInst* term = nullptr;
+        for (auto it = hdr.insts.rbegin(); it != hdr.insts.rend(); ++it) {
+            if (!it->isDead) {
+                term = &(*it);
+                break;
+            }
+        }
+        if (term == nullptr || term->op != IrOp::BranchCond || term->args.size() != 1) {
+            continue;
+        }
+        auto cmpIt = defInst.find(term->args[0]);
+        if (cmpIt == defInst.end() || cmpIt->second->op != IrOp::Cmp || cmpIt->second->args.size() != 2) {
+            continue;
+        }
+        const IrCmpPred pred = cmpIt->second->pred;
+        const bool trueIsBody = (hdr.succs[0] == bodyId && lp.body.count(hdr.succs[1]) == 0);
+        const bool falseIsBody = (hdr.succs[1] == bodyId && lp.body.count(hdr.succs[0]) == 0);
+        bool isUnsignedPred = false;
+        if (trueIsBody && (pred == IrCmpPred::Ult || pred == IrCmpPred::Slt)) {
+            isUnsignedPred = (pred == IrCmpPred::Ult);
+        } else if (falseIsBody && (pred == IrCmpPred::Uge || pred == IrCmpPred::Sge)) {
+            isUnsignedPred = (pred == IrCmpPred::Uge);
+        } else {
+            continue;
+        }
+        const ValueId ivPhiId = cmpIt->second->args[0];
+        const ValueId limitValId = cmpIt->second->args[1];
+        auto limBlkIt = defBlock.find(limitValId);
+        if (limBlkIt == defBlock.end() || lp.body.count(limBlkIt->second) != 0) {
+            continue;
+        }
+        auto limDefIt = defInst.find(limitValId);
+        if (limDefIt == defInst.end() || limDefIt->second->type != IrType::I32) {
+            continue;
+        }
+
+        std::vector<const IrInst*> hdrPhis;
+        const IrInst* hdrPoll = nullptr;
+        bool hdrClean = true;
+        for (const auto& ins : hdr.insts) {
+            if (ins.isDead) {
+                continue;
+            }
+            if (ins.op == IrOp::Phi) {
+                if (ins.type != IrType::I32 && ins.type != IrType::F32) {
+                    hdrClean = false;
+                    break;
+                }
+                hdrPhis.push_back(&ins);
+            } else if (ins.op == IrOp::SuspendPoll && hdrPoll == nullptr && ins.hasFrameState) {
+                hdrPoll = &ins;
+            } else if (&ins != cmpIt->second && &ins != term) {
+                hdrClean = false;
+                break;
+            }
+        }
+        if (!hdrClean || hdrPhis.empty() || hdrPhis.size() > 6) {
+            continue;
+        }
+        auto getPhiIncoming = [&](const IrInst* phi, BlockId predId) -> ValueId {
+            for (const auto& [pb, pv] : phi->phiIn) {
+                if (pb == predId) {
+                    return pv;
+                }
+            }
+            return kInvalidValue;
+        };
+        const IrInst* ivPhi = nullptr;
+        for (const IrInst* phi : hdrPhis) {
+            if (phi->id == ivPhiId) {
+                ivPhi = phi;
+                break;
+            }
+        }
+        if (ivPhi == nullptr || ivPhi->phiIn.size() != 2 || ivPhi->type != IrType::I32) {
+            continue;
+        }
+        const ValueId ivInit = getPhiIncoming(ivPhi, lp.preheader);
+        const ValueId ivNext = getPhiIncoming(ivPhi, bodyId);
+        if (ivInit == kInvalidValue || ivNext == kInvalidValue) {
+            continue;
+        }
+        if (!isUnsignedPred) {
+            auto initIt = defInst.find(ivInit);
+            if (initIt == defInst.end() || initIt->second->op != IrOp::ConstI32 || initIt->second->imm < 0) {
+                continue;
+            }
+        }
+        auto ivStepIt = defInst.find(ivNext);
+        if (ivStepIt == defInst.end() || ivStepIt->second->op != IrOp::AddI32 || ivStepIt->second->args.size() != 2) {
+            continue;
+        }
+        ValueId stepConst = kInvalidValue;
+        if (ivStepIt->second->args[0] == ivPhiId) {
+            stepConst = ivStepIt->second->args[1];
+        } else if (ivStepIt->second->args[1] == ivPhiId) {
+            stepConst = ivStepIt->second->args[0];
+        } else {
+            continue;
+        }
+        auto scIt = defInst.find(stepConst);
+        if (scIt == defInst.end() || scIt->second->op != IrOp::ConstI32 || scIt->second->imm != 1) {
+            continue;
+        }
+
+        std::vector<std::pair<ValueId, ValueId>> carriedPhiNext;
+        std::unordered_map<ValueId, ValueId> nextToPhi;
+        bool phiOk = true;
+        for (const IrInst* phi : hdrPhis) {
+            if (phi->phiIn.size() != 2) {
+                phiOk = false;
+                break;
+            }
+            const ValueId nxt = getPhiIncoming(phi, bodyId);
+            if (nxt == kInvalidValue) {
+                phiOk = false;
+                break;
+            }
+            carriedPhiNext.push_back({phi->id, nxt});
+            nextToPhi[nxt] = phi->id;
+        }
+        if (!phiOk) {
+            continue;
+        }
+
+        bool hasPoll = false;
+        FrameState pollFs;
+        auto acceptPoll = [&](const IrInst& pIns) -> bool {
+            if (hasPoll || !pIns.hasFrameState) {
+                return false;
+            }
+            hasPoll = true;
+            pollFs = pIns.frameState;
+            for (auto& [slot, lv] : pollFs.liveSlots) {
+                auto ntIt = nextToPhi.find(lv);
+                if (ntIt != nextToPhi.end()) {
+                    lv = ntIt->second;
+                    continue;
+                }
+                auto lbit = defBlock.find(lv);
+                if (lbit == defBlock.end() || lp.body.count(lbit->second) != 0) {
+                    bool isHdrPhi = false;
+                    for (const IrInst* phi : hdrPhis) {
+                        if (phi->id == lv) {
+                            isHdrPhi = true;
+                            break;
+                        }
+                    }
+                    if (!isHdrPhi) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        if (hdrPoll != nullptr && !acceptPoll(*hdrPoll)) {
+            continue;
+        }
+
+        std::vector<std::size_t> bodyOpIndices;
+        bool bodyOk = true;
+        std::unordered_set<ValueId> bodyVals;
+        for (std::size_t bi = 0; bi < body.insts.size(); ++bi) {
+            const IrInst& ins = body.insts[bi];
+            if (ins.isDead || ins.op == IrOp::Jump) {
+                continue;
+            }
+            if (ins.op == IrOp::SuspendPoll) {
+                if (!acceptPoll(ins)) {
+                    bodyOk = false;
+                    break;
+                }
+                continue;
+            }
+            if (!isAllowedBodyOp(ins)) {
+                bodyOk = false;
+                break;
+            }
+            if (ins.id != kInvalidValue) {
+                bodyVals.insert(ins.id);
+            }
+            if (ins.op != IrOp::ConstI32 && ins.op != IrOp::ConstF32) {
+                bodyOpIndices.push_back(bi);
+            }
+        }
+        if (!bodyOk || bodyOpIndices.empty() || bodyOpIndices.size() > 24) {
+            continue;
+        }
+        // Reject if any body-computed value escapes outside the loop body except via header phis.
+        bool escapes = false;
+        for (const auto& blk : fn.blocks) {
+            if (blk.id == bodyId || blk.id == hdrId) {
+                continue;
+            }
+            for (const auto& ins : blk.insts) {
+                if (ins.isDead) {
+                    continue;
+                }
+                for (ValueId a : ins.args) {
+                    if (bodyVals.count(a) != 0) {
+                        escapes = true;
+                        break;
+                    }
+                }
+                if (escapes) {
+                    break;
+                }
+                for (const auto& [pb, pv] : ins.phiIn) {
+                    (void)pb;
+                    if (bodyVals.count(pv) != 0) {
+                        escapes = true;
+                        break;
+                    }
+                }
+                if (escapes) {
+                    break;
+                }
+            }
+            if (escapes) {
+                break;
+            }
+        }
+        if (escapes) {
+            continue;
+        }
+        SsaScalarUnrollLoop ul;
+        ul.preheader = lp.preheader;
+        ul.header = hdrId;
+        ul.body = bodyId;
+        ul.ivPhi = ivPhiId;
+        ul.limitVal = limitValId;
+        ul.ivNext = ivNext;
+        ul.isUnsignedPred = isUnsignedPred;
+        ul.hasSuspendPoll = hasPoll;
+        ul.pollFrameState = std::move(pollFs);
+        ul.carriedPhiNext = std::move(carriedPhiNext);
+        ul.bodyOpIndices = std::move(bodyOpIndices);
+        fn.unrolledScalarLoops.push_back(std::move(ul));
+        ++stats.scalarUnrolledLoops;
+    }
+}
+
 void RunDce(IrFunction& fn, SsaOptStats& stats) {
     std::unordered_set<ValueId> live;
     std::vector<ValueId> work;
@@ -1102,6 +1437,16 @@ void RunSsaOptPasses(IrFunction& fn, const JitConfig& config, SsaOptStats* outSt
     ssa_opt_detail::RunDce(fn, stats);
     ssa_opt_detail::RunSimplifyTrivialPhis(fn);
     ssa_opt_detail::RunLoopReductionPlan(fn, stats);
+    ssa_opt_detail::RunScalarUnrollPlan(fn, stats);
+}
+
+bool IsSsaProfitable(const IrFunction& fn, const SsaOptStats& stats, const FunctionAnalysis& analysis) noexcept {
+    (void)analysis;
+    if (fn.hasCalls) {
+        return false;
+    }
+    return !fn.reductionLoops.empty() || !fn.unrolledScalarLoops.empty() || stats.boundsChecksEliminated > 0 ||
+           stats.licmHoisted > 0;
 }
 
 } // namespace hl::scripting::jit::ir

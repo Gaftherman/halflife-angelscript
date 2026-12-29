@@ -1882,7 +1882,8 @@ int SumIntArray(array<int>@ arr) {
         }
         const auto snap = jit.QueryFunctionJitState(fn);
         const char* envSsa = std::getenv("HL_JIT_USE_SSA_TIER2");
-        const bool expectedSsa = useSsa || (envSsa != nullptr && envSsa[0] == '1');
+        const bool envForcesSsa = envSsa != nullptr && (envSsa[0] == '1' || envSsa[0] == 'a' || envSsa[0] == 'A');
+        const bool expectedSsa = useSsa || envForcesSsa;
         Require(snap.usedSsaTier2 == expectedSsa, "obs ssa usedSsaTier2 mismatch");
         ScopedExecObserver obs;
         int got = 0;
