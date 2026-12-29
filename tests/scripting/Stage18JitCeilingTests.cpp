@@ -1407,7 +1407,7 @@ void TestAdaptiveInlineDependentRecovery() {
         jit.NotifyFrameBoundary();
     }
 
-    // Unload + function ID reuse negative control
+    // Verify unload followed by function ID reuse.
     w1->Release();
     w5->Release();
     pool.DiscardModuleBounded("f3_mod");
@@ -1432,7 +1432,6 @@ void TestAdaptiveInlineDependentRecovery() {
     pool.ResetAfterEngineShutdown();
     Require(rem == 0, "f3 recovery engine leaked references");
 
-    // Verify M1/M2 semantics unchanged on the same chain
     for (JitMode mode : {JitMode::SafeFast, JitMode::MaxPerf}) {
         CeilingHost mh;
         ScriptEngine me;

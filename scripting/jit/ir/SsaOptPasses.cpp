@@ -440,7 +440,6 @@ std::vector<NaturalLoop> FindNaturalLoops(IrFunction& fn) {
                         }
                     }
                 }
-                // Identify unique outside predecessor as preheader if present.
                 BlockId outsidePred = kInvalidBlock;
                 int outsideCount = 0;
                 for (BlockId p : fn.blocks[s].preds) {
@@ -857,8 +856,7 @@ void RunLoopReductionPlan(IrFunction& fn, SsaOptStats& stats) {
             continue;
         }
 
-        // Require header to contain exactly two live Phis (iv, acc), optional SuspendPoll, optional Cmp, and
-        // BranchCond.
+        // Require header to hold two live Phis (iv, acc), optional poll/Cmp, and BranchCond.
         std::vector<const IrInst*> hdrPhis;
         const IrInst* hdrPoll = nullptr;
         bool hdrClean = true;
@@ -908,7 +906,6 @@ void RunLoopReductionPlan(IrFunction& fn, SsaOptStats& stats) {
             }
         }
 
-        // Verify ivNext = AddI32(ivPhi, 1).
         auto ivStepIt = defInst.find(ivNext);
         if (ivStepIt == defInst.end() || ivStepIt->second->op != IrOp::AddI32 || ivStepIt->second->args.size() != 2) {
             continue;
@@ -926,7 +923,6 @@ void RunLoopReductionPlan(IrFunction& fn, SsaOptStats& stats) {
             continue;
         }
 
-        // Verify accNext = reduceOp(accPhi, LoadElem32(dataPtr, ivPhi)).
         auto accStepIt = defInst.find(accNext);
         if (accStepIt == defInst.end() || !isReductionOp(accStepIt->second->op) ||
             accStepIt->second->args.size() != 2) {
@@ -959,7 +955,6 @@ void RunLoopReductionPlan(IrFunction& fn, SsaOptStats& stats) {
             continue;
         }
 
-        // Verify body contains only loadElem, reduceOp, ivStep, stepConst, optional SuspendPoll, and Jump.
         bool bodyClean = true;
         bool hasPoll = false;
         FrameState pollFs;

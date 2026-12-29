@@ -309,7 +309,6 @@ struct BraunBuilder {
             return phiId;
         }
         phi->isDead = true;
-        // Rewrite references in currentDef and instructions cleanly.
         for (auto& [b, map] : currentDef) {
             (void)b;
             for (auto& [s, v] : map) {
@@ -554,7 +553,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         }
     }
     if (!convInPlaceSlots.empty()) {
-        // In-place int<->float slots require value-level type tracking; keep fallback clean for now.
+        // In-place int/float slots fall back until value-level tracking exists.
         return false;
     }
     for (short s : intSlots) {
@@ -567,7 +566,6 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
             return false;
         }
     }
-    // Propagate types across CpyVtoV4 and RDR4/WRTV4 from opIndex/LoadThisR.
     bool propChanged = true;
     while (propChanged) {
         propChanged = false;
@@ -641,7 +639,7 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
     outFn.trackedSlots.assign(slotSet.begin(), slotSet.end());
     std::sort(outFn.trackedSlots.begin(), outFn.trackedSlots.end());
 
-    // Filter OSR entries to entry point plus backedge loop headers when OSR is active.
+    // Restrict OSR entries to function entry and backedge headers.
     if (analysis.jitEntries.empty()) {
         return false;
     }
@@ -673,7 +671,6 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         }
     }
 
-    // Identify bytecode block start instruction indices.
     std::vector<bool> isLeader(analysis.insts.size(), false);
     isLeader[0] = true;
     for (std::size_t i = 0; i < analysis.insts.size(); ++i) {
@@ -715,7 +712,6 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         codeBlocks.push_back(bid);
     }
 
-    // Create entry trampoline blocks for OSR dispatch if multiple entries exist.
     std::unordered_map<BlockId, asPWORD> targetOsrArg;
     for (const auto& je : activeOsrEntries) {
         auto it = instToBlock.find(je.instIndex);
@@ -780,7 +776,6 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         bb.SealBlock(entryBlk);
     }
 
-    // Pre-build predecessor counts and backward scalar slot liveness per block.
     std::unordered_map<BlockId, std::size_t> expectedPreds;
     std::vector<std::vector<BlockId>> bcSuccs(leaderInsts.size());
     std::vector<std::unordered_set<short>> bcUse(leaderInsts.size());
@@ -961,7 +956,6 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         }
     }
 
-    // Lower each bytecode basic block.
     for (std::size_t bi = 0; bi < leaderInsts.size(); ++bi) {
         const std::size_t start = leaderInsts[bi];
         const std::size_t end = (bi + 1 < leaderInsts.size()) ? leaderInsts[bi + 1] : analysis.insts.size();
@@ -1795,7 +1789,6 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
         }
     }
 
-    // Seal any remaining loop headers after backedges are connected.
     for (BlockId bid : codeBlocks) {
         bb.SealBlock(bid);
     }

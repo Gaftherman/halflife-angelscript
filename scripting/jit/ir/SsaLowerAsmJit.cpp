@@ -644,7 +644,6 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         lctx.cc.jmp(declineExitLabel);
     });
 
-    // Record metadata and identify ConstI32 values foldable into immediate operands.
     std::unordered_map<ValueId, bool> canFoldImm;
     for (const auto& blk : fn.blocks) {
         for (const auto& ins : blk.insts) {
@@ -720,7 +719,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         }
     }
 
-    // Pre-allocate one virtual register per non-folded live SSA ValueId; coalesce NullCheck onto its input.
+    // Coalesce NullCheck onto its input value.
     std::vector<std::pair<ValueId, ValueId>> nullCheckAliases;
     for (const auto& blk : fn.blocks) {
         for (const auto& ins : blk.insts) {
@@ -781,7 +780,6 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         }
     }
 
-    // Track single-use Cmp instructions directly fused into BranchCond.
     std::unordered_map<ValueId, std::size_t> useCount;
     for (const auto& blk : fn.blocks) {
         for (const auto& ins : blk.insts) {

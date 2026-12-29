@@ -1708,7 +1708,7 @@ struct Tier2Context {
             }
         }
 
-        // Phase 1: Identify candidate SRA Vector locals (3 contiguous dwords [off, off-1, off-2]).
+        // Identify candidate SRA Vector locals at [off, off-1, off-2].
         std::unordered_set<short> candidateVecs;
         std::unordered_set<short> taintedWords;
         std::unordered_set<short> vecBlockedWords;
@@ -1970,7 +1970,7 @@ struct Tier2Context {
         }
         taintedSlots = taintedWords;
 
-        // Phase 2: Pure-loop entvars_t guard hoisting (LICM).
+        // Hoist entvars_t guards for pure loops.
         if (config.hoistLoopGuards && config.entVars.IsValid()) {
             for (const auto& loop : analysis.loops) {
                 if (loop.headerIndex >= loop.backedgeIndex || loop.backedgeIndex >= analysis.insts.size()) {
@@ -2668,7 +2668,6 @@ struct Tier2Context {
         const asDWORD* nextIp = ip + analysis.insts[index].sizeWords;
         const asDWORD funcId = ReadBcDWordArg(ip, 1);
 
-        // Try direct vStack lowering when all arguments are buffered on vStack.
         bool canUseVStack = false;
         std::size_t neededItems = 0;
         if (!vStack.empty() && plan.totalArgBytes >= 0) {
@@ -2947,7 +2946,7 @@ struct Tier2Context {
             }
         }
 
-        // General path: materialize vStack to VM stack, load arguments from SpSlot.
+        // Materialize vStack so arguments can load from SpSlot.
         FlushVStack();
         MaterializeVReg();
 
@@ -3045,7 +3044,6 @@ struct Tier2Context {
         cc.cmp(csNext, csMax);
         cc.ja(slowLabel);
 
-        // Check stack block headroom.
         asmjit::x86::Gp sbLen = cc.new_gp32("t2_dj_sblen");
         cc.mov(sbLen, asmjit::x86::dword_ptr(ctx, static_cast<std::int32_t>(kCtxStackBlocksLen)));
         cc.test(sbLen, sbLen);
@@ -7000,7 +6998,7 @@ struct Tier2Context {
             const short slot = vStack.back().slot;
             vStack.pop_back();
             if (auto vit = vecRegs.find(slot); vit != vecRegs.end()) {
-                // Dead Vector() ctor elimination: skip zero-init if immediately overwritten by VecGet/VecOp.
+                // Skip Vector zero-init when overwritten by VecGet or VecOp.
                 bool deadCtor = false;
                 for (std::size_t look = index + 1; look < std::min(index + 8, analysis.insts.size()); ++look) {
                     const auto& ni = analysis.insts[look];
@@ -11218,7 +11216,7 @@ struct Tier2Context {
                 break;
             }
             default:
-                // Any other opcode cleanly falls back to Tier 1 Baseline (full coverage).
+                // Fall back to Tier 1 for unsupported opcodes.
                 return false;
             }
             if (lastWasExit) {
@@ -11380,7 +11378,7 @@ bool EmitThinVoidFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
     const std::int32_t objSize = hasObj ? static_cast<std::int32_t>(impl->objectType->GetSize()) : 0;
     auto* engine = static_cast<asCScriptEngine*>(impl->GetEngine());
 
-    // Pre-pass: prove loop-free, no JMPP, and collect jump targets.
+    // Reject loops and JMPP while collecting jump targets.
     std::vector<asUINT> instOffs;
     std::vector<asEBCInstr> instOps;
     std::unordered_map<asUINT, std::size_t> offToIdx;
@@ -12979,7 +12977,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
         return vecSlots.emplace(slot, vs).first->second;
     };
 
-    // Pre-allocate scalar & vector local slots seen in bytecode/metadata so dominance is trivial across joins.
+    // Pre-allocate local slots so values dominate across joins.
     for (asUINT i = 0; i < impl->scriptData->variables.GetLength(); ++i) {
         const asSScriptVariable* v = impl->scriptData->variables[i];
         if (v == nullptr) {

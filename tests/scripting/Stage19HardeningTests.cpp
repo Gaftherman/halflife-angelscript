@@ -213,7 +213,7 @@ int RunCaller(ICallee@ c, int n) {
     Require(r0.status == ExecutionStatus::Ok && obj != nullptr, "make callee");
 
     int last = 0;
-    for (int it = 0; it < 20; ++it) {
+    for (int it = 0; it < 40; ++it) {
         auto r = env.pool.ExecuteFunction(
             *runFn, 2, false,
             [&](asIScriptContext& c) {
@@ -223,6 +223,7 @@ int RunCaller(ICallee@ c, int n) {
             [&](asIScriptContext& c) { last = static_cast<int>(c.GetReturnDWord()); });
         Require(r.status == ExecutionStatus::Ok, "run caller pre-discard");
     }
+    Require(env.jit.GetStats().tier2Functions >= 1, "bug1 expected RunCaller promoted to Tier 2 before discard");
     // Discard before reclaiming retired Tier 1 so stale m_tier1ByFunc entries would be reused on fallback.
     obj->Release();
     obj = nullptr;
@@ -245,14 +246,16 @@ int RunCaller(ICallee@ c, int n) {
     Require(r1.status == ExecutionStatus::Ok && obj != nullptr, "make callee2");
 
     int after = 0;
-    auto r2 = env.pool.ExecuteFunction(
-        *runFn, 2, false,
-        [&](asIScriptContext& c) {
-            c.SetArgObject(0, obj);
-            c.SetArgDWord(1, 20);
-        },
-        [&](asIScriptContext& c) { after = static_cast<int>(c.GetReturnDWord()); });
-    Require(r2.status == ExecutionStatus::Ok && after == 710, "bug1 post-discard");
+    for (int it = 0; it < 10; ++it) {
+        auto r2 = env.pool.ExecuteFunction(
+            *runFn, 2, false,
+            [&](asIScriptContext& c) {
+                c.SetArgObject(0, obj);
+                c.SetArgDWord(1, 20);
+            },
+            [&](asIScriptContext& c) { after = static_cast<int>(c.GetReturnDWord()); });
+        Require(r2.status == ExecutionStatus::Ok && after == 710, "bug1 post-discard");
+    }
     (void)last;
     obj->Release();
     env.Shutdown();
@@ -405,7 +408,7 @@ int RunBoundObj(int n) {
     asIScriptFunction* fnObj = mCaller->GetFunctionByDecl("int RunBoundObj(int)");
     int got = 0;
     int gotObj = 0;
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 10; ++pass) {
         auto r = env.pool.ExecuteFunction(
             *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
             [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
@@ -1981,29 +1984,29 @@ class Sub3 : BaseEnt { int d = 4; }
 class Sub4 : BaseEnt { int e = 5; }
 class Sub5 : BaseEnt { int f = 6; }
 class BaseVert {
-    int Val(int x) { return x; }
+    int Val(int x, int y, int z) { return x + y + z; }
 }
 class SubVertA : BaseVert {
-    int Val(int x) override { return x + 100; }
+    int Val(int x, int y, int z) override { return x + y + z + 100; }
 }
 class SubVertB : BaseVert {
-    int Val(int x) override { return x + 200; }
+    int Val(int x, int y, int z) override { return x + y + z + 200; }
 }
-class SubVert2 : BaseVert { int Val(int x) override { return x + 300; } }
-class SubVert3 : BaseVert { int Val(int x) override { return x + 400; } }
-class SubVert4 : BaseVert { int Val(int x) override { return x + 500; } }
-class SubVert5 : BaseVert { int Val(int x) override { return x + 600; } }
-class SubVert6 : BaseVert { int Val(int x) override { return x + 700; } }
-class SubVert7 : BaseVert { int Val(int x) override { return x + 800; } }
-class SubVert8 : BaseVert { int Val(int x) override { return x + 900; } }
-class SubVert9 : BaseVert { int Val(int x) override { return x + 1000; } }
-class SubVert10 : BaseVert { int Val(int x) override { return x + 1100; } }
-class SubVert11 : BaseVert { int Val(int x) override { return x + 1200; } }
-class SubVert12 : BaseVert { int Val(int x) override { return x + 1300; } }
-class SubVert13 : BaseVert { int Val(int x) override { return x + 1400; } }
-class SubVert14 : BaseVert { int Val(int x) override { return x + 1500; } }
-class SubVert15 : BaseVert { int Val(int x) override { return x + 1600; } }
-class SubVert16 : BaseVert { int Val(int x) override { return x + 1700; } }
+class SubVert2 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 300; } }
+class SubVert3 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 400; } }
+class SubVert4 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 500; } }
+class SubVert5 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 600; } }
+class SubVert6 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 700; } }
+class SubVert7 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 800; } }
+class SubVert8 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 900; } }
+class SubVert9 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1000; } }
+class SubVert10 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1100; } }
+class SubVert11 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1200; } }
+class SubVert12 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1300; } }
+class SubVert13 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1400; } }
+class SubVert14 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1500; } }
+class SubVert15 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1600; } }
+class SubVert16 : BaseVert { int Val(int x, int y, int z) override { return x + y + z + 1700; } }
 )as";
     auto runMode = [&](JitMode mode) {
         TestEnv env;
@@ -2057,8 +2060,8 @@ class SubVert16 : BaseVert { int Val(int x) override { return x + 1700; } }
             Require(fastHits >= 1200, "expected >= 1200 fast/thin entries without cache thrashing");
         }
         asITypeInfo* bvTi = mod->GetTypeInfoByName("BaseVert");
-        asIScriptFunction* valFn = bvTi->GetMethodByDecl("int Val(int)");
-        // 17 subclasses guarantee a hash collision across kFastCacheSets (16) for the same virtual stub.
+        // 3 args bypass thinCallFn so FastCacheSlot::objType is the sole dispatch guard.
+        asIScriptFunction* valFn = bvTi->GetMethodByDecl("int Val(int, int, int)");
         static const char* kVertNames[17] = {"SubVertA",  "SubVertB",  "SubVert2",  "SubVert3",  "SubVert4",
                                              "SubVert5",  "SubVert6",  "SubVert7",  "SubVert8",  "SubVert9",
                                              "SubVert10", "SubVert11", "SubVert12", "SubVert13", "SubVert14",
@@ -2078,20 +2081,27 @@ class SubVert16 : BaseVert { int Val(int x) override { return x + 1700; } }
                         [&](asIScriptContext& c) {
                             c.SetObject(vobjs[k]);
                             c.SetArgDWord(0, static_cast<asDWORD>(r));
+                            c.SetArgDWord(1, 1);
+                            c.SetArgDWord(2, 2);
                         },
                         [&](asIScriptContext& c) { v = static_cast<int>(c.GetReturnDWord()); });
                 } else {
-                    jit::FastJitArg a0 = jit::FastJitArg::MakeI32(r);
+                    jit::FastJitArg args[3] = {jit::FastJitArg::MakeI32(r), jit::FastJitArg::MakeI32(1),
+                                               jit::FastJitArg::MakeI32(2)};
                     jit::FastJitReturn ret;
                     ret.kind = jit::FastJitRetKind::I32;
                     Require(env.pool.ExecuteFastCall(
-                                *valFn, vobjs[k], 1, &a0, 1, &ret,
-                                [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(r)); },
+                                *valFn, vobjs[k], 1, args, 3, &ret,
+                                [&](asIScriptContext& c) {
+                                    c.SetArgDWord(0, static_cast<asDWORD>(r));
+                                    c.SetArgDWord(1, 1);
+                                    c.SetArgDWord(2, 2);
+                                },
                                 [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
                             "ExecuteFastCall virtual override");
                     v = ret.AsI32();
                 }
-                Require(v == r + (k + 1) * 100, "FastCacheSlot objType key mismatch got=" + std::to_string(v));
+                Require(v == r + 3 + (k + 1) * 100, "FastCacheSlot objType key mismatch got=" + std::to_string(v));
                 sum += v;
             }
         }
