@@ -73,6 +73,7 @@ struct FastJitReturn {
 using FastThinVoidFn = void (*)(void* obj);
 using FastThinCallFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1);
 using FastThinGuardedFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1, std::uint32_t* outRet);
+using FastThinArrayFn = std::uint32_t (*)(void* arrObj, std::uint32_t* outRet);
 
 struct PreparedFastCall {
     static constexpr std::size_t kMaxFastZeroSlots = 16;
@@ -89,6 +90,7 @@ struct PreparedFastCall {
     FastThinVoidFn thinVoidFn = nullptr;
     FastThinCallFn thinCallFn = nullptr;
     FastThinGuardedFn thinGuardedFn = nullptr;
+    FastThinArrayFn thinArrayFn = nullptr;
     asDWORD* byteCode = nullptr;
     std::uint32_t variableSpace = 0;
     asUINT totalNeeded = 0;

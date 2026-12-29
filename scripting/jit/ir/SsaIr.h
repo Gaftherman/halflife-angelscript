@@ -169,6 +169,9 @@ struct SsaScalarUnrollLoop {
     ValueId ivPhi = kInvalidValue;
     ValueId limitVal = kInvalidValue;
     ValueId ivNext = kInvalidValue;
+    ValueId accPhi = kInvalidValue;
+    ValueId accNext = kInvalidValue;
+    IrOp accOp = IrOp::AddI32;
     bool isUnsignedPred = false;
     bool hasSuspendPoll = false;
     FrameState pollFrameState;
@@ -233,5 +236,8 @@ bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
                           const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
                           JitCompilerStats& stats, SsaOptStats* outOptStats = nullptr,
                           std::uint32_t codeGeneration = 0u, bool requireProfitable = false);
+bool EmitThinArraySsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
+                              const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
+                              SsaOptStats* outOptStats = nullptr);
 
 } // namespace hl::scripting::jit::ir

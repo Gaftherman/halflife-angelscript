@@ -641,6 +641,30 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 slot.func = nullptr;
                 slot.objType = nullptr;
                 slot.prepared.Clear();
+            } else if (p.thinArrayFn != nullptr && argCount == 1 && !p.hasObj && obj == nullptr && fArgs != nullptr &&
+                       fArgs[0].kind == jit::FastJitArgKind::Ptr) {
+                std::uint32_t retBits = 0;
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                void* arrObj = reinterpret_cast<void*>(static_cast<std::uintptr_t>(fArgs[0].raw));
+                if (p.thinArrayFn(arrObj, &retBits) == 0u) {
+                    compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                    const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 2u);
+#endif
+                    if (fRet != nullptr) {
+                        fRet->raw = (p.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
+                    }
+                    return ExecutionStatus::Ok;
+                }
+                compiler->RecordThinMiss();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                {
+                    const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
+                    jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, p.func, snap.codeGeneration, 2u, 0u,
+                                         jit::JitFallbackReason::ThinGuardedBail);
+                }
+#endif
             } else {
                 const ExecutionStatus pst = ExecutePreparedFastCall(slot.prepared, obj, moduleId, fArgs, fRet);
                 if (pst != ExecutionStatus::EngineError) {
@@ -863,6 +887,34 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 {
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
                     jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, prepared.func, snap.codeGeneration, 1u,
+                                         0u, jit::JitFallbackReason::ThinGuardedBail);
+                }
+#endif
+            }
+        } else if (allowThinGuarded && prepared.thinArrayFn != nullptr && prepared.argCount == 1 && !prepared.hasObj &&
+                   obj == nullptr && fastArgs != nullptr && fastArgs[0].kind == jit::FastJitArgKind::Ptr) {
+            if (m_cachedCompilerOwner != nullptr && prepared.compilerOwner == m_cachedCompilerOwner &&
+                m_cachedCodeEpochPtr != nullptr &&
+                m_cachedCodeEpochPtr->load(std::memory_order_acquire) == prepared.codeEpoch) {
+                std::uint32_t retBits = 0;
+                auto* compiler = static_cast<jit::AsmJitCompiler*>(m_cachedCompilerOwner);
+                void* arrObj = reinterpret_cast<void*>(static_cast<std::uintptr_t>(fastArgs[0].raw));
+                if (prepared.thinArrayFn(arrObj, &retBits) == 0u) {
+                    compiler->RecordThinEntry();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                    const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 2u);
+#endif
+                    if (fastRet != nullptr) {
+                        fastRet->raw = (prepared.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
+                    }
+                    return ExecutionStatus::Ok;
+                }
+                compiler->RecordThinMiss();
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                {
+                    const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
+                    jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, prepared.func, snap.codeGeneration, 2u,
                                          0u, jit::JitFallbackReason::ThinGuardedBail);
                 }
 #endif

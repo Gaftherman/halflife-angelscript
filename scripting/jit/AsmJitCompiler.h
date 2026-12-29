@@ -35,6 +35,7 @@ struct Tier1OsrSlot {
 using FastThinVoidFn = void (*)(void* obj);
 using FastThinCallFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1);
 using FastThinGuardedFn = std::uint32_t (*)(void* obj, std::uint32_t a0, std::uint32_t a1, std::uint32_t* outRet);
+using FastThinArrayFn = std::uint32_t (*)(void* arrObj, std::uint32_t* outRet);
 
 class AsmJitCompiler final : public asIJITCompilerV2 {
 public:
@@ -73,6 +74,7 @@ public:
     FastThinVoidFn LookupThinVoid(asIScriptFunction* func) const noexcept;
     FastThinCallFn LookupThinCall(asIScriptFunction* func) const noexcept;
     FastThinGuardedFn LookupThinGuarded(asIScriptFunction* func) const noexcept;
+    FastThinArrayFn LookupThinArray(asIScriptFunction* func) const noexcept;
     void RecordThinEntry() noexcept {
         // Single-threaded engine execution invariant avoids locked RMW on hot thin calls.
         m_thinEntries.store(m_thinEntries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -95,6 +97,8 @@ private:
         std::size_t thinCallCodeSize = 0;
         FastThinGuardedFn thinGuardedFn = nullptr;
         std::size_t thinGuardedCodeSize = 0;
+        FastThinArrayFn thinArrayFn = nullptr;
+        std::size_t thinArrayCodeSize = 0;
         std::vector<JitInlineCacheSlot*> ownedPicSlots;
     };
 
@@ -133,6 +137,8 @@ private:
                                          const JitConfig* overrideCfg = nullptr);
     FastThinGuardedFn CompileThinGuardedLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
                                                const JitConfig* overrideCfg = nullptr);
+    FastThinArrayFn CompileThinArrayLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
+                                           const JitConfig* overrideCfg = nullptr);
     void ReleaseEntryLocked(asJITFunction jitFunc) noexcept;
     void RetireEntryLocked(asIScriptFunction* func, asJITFunction jitFunc) noexcept;
     void ReclaimRetiredLocked(std::uint64_t safeBeforeFrame) noexcept;
@@ -169,6 +175,7 @@ private:
     std::unordered_map<asIScriptFunction*, FastThinVoidFn> m_thinVoidByFunc;
     std::unordered_map<asIScriptFunction*, FastThinCallFn> m_thinCallByFunc;
     std::unordered_map<asIScriptFunction*, FastThinGuardedFn> m_thinGuardedByFunc;
+    std::unordered_map<asIScriptFunction*, FastThinArrayFn> m_thinArrayByFunc;
     std::unordered_set<asIScriptFunction*> m_ssaTier2Funcs;
     std::unordered_map<asIScriptFunction*, std::vector<RetiredEntry>> m_retiredByFunc;
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;

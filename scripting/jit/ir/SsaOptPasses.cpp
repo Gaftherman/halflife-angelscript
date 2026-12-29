@@ -1341,6 +1341,52 @@ void RunScalarUnrollPlan(IrFunction& fn, SsaOptStats& stats) {
         if (escapes) {
             continue;
         }
+        // Detect a single associative integer accumulator phi safe to split across lanes (never AddF32).
+        ValueId accPhiId = kInvalidValue;
+        ValueId accNextId = kInvalidValue;
+        IrOp accReduceOp = IrOp::AddI32;
+        if (carriedPhiNext.size() == 2) {
+            for (const auto& [phiId, nxtId] : carriedPhiNext) {
+                if (phiId == ivPhiId) {
+                    continue;
+                }
+                auto pIt = defInst.find(phiId);
+                auto nIt = defInst.find(nxtId);
+                if (pIt == defInst.end() || nIt == defInst.end() || pIt->second->type != IrType::I32) {
+                    break;
+                }
+                const IrOp rop = nIt->second->op;
+                if (rop != IrOp::AddI32 && rop != IrOp::XorI32 && rop != IrOp::OrI32 && rop != IrOp::AndI32) {
+                    break;
+                }
+                if (nIt->second->args.size() != 2 || (nIt->second->args[0] != phiId && nIt->second->args[1] != phiId) ||
+                    (nIt->second->args[0] == phiId && nIt->second->args[1] == phiId)) {
+                    break;
+                }
+                bool usedElsewhereInBody = false;
+                for (std::size_t bi : bodyOpIndices) {
+                    const IrInst& bIns = body.insts[bi];
+                    if (bIns.id == nxtId) {
+                        continue;
+                    }
+                    for (ValueId a : bIns.args) {
+                        if (a == phiId) {
+                            usedElsewhereInBody = true;
+                            break;
+                        }
+                    }
+                    if (usedElsewhereInBody) {
+                        break;
+                    }
+                }
+                if (!usedElsewhereInBody) {
+                    accPhiId = phiId;
+                    accNextId = nxtId;
+                    accReduceOp = rop;
+                }
+                break;
+            }
+        }
         SsaScalarUnrollLoop ul;
         ul.preheader = lp.preheader;
         ul.header = hdrId;
@@ -1348,6 +1394,9 @@ void RunScalarUnrollPlan(IrFunction& fn, SsaOptStats& stats) {
         ul.ivPhi = ivPhiId;
         ul.limitVal = limitValId;
         ul.ivNext = ivNext;
+        ul.accPhi = accPhiId;
+        ul.accNext = accNextId;
+        ul.accOp = accReduceOp;
         ul.isUnsignedPred = isUnsignedPred;
         ul.hasSuspendPoll = hasPoll;
         ul.pollFrameState = std::move(pollFs);

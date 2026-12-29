@@ -2635,6 +2635,7 @@ int MagicDivMod(int n) {
         opts.ssaAutoProfitable = ms.ssaAuto;
         opts.allowAvx2 = ms.allowAvx2;
         Require(jit.Attach(*engine, opts, err, nullptr), "mb jit");
+        pool.SetFastJitPolicy(ms.mode != JitMode::Off, ms.mode != JitMode::MaxPerf);
         asIScriptModule* mod = engine->GetModule("ssamb", asGM_ALWAYS_CREATE);
         Require(mod->AddScriptSection("ssamb.as", src) >= 0 && mod->Build() >= 0, "mb build");
         auto* fnSumI = mod->GetFunctionByDecl("int SumIntArray(array<int>@)");
@@ -2681,9 +2682,44 @@ int MagicDivMod(int n) {
         runCase("SumFloatArray_1024", fnSumF, [&](asIScriptContext& c) { c.SetArgObject(0, af); }, 200, false);
         runCase("XorIntArray_1024", fnXorI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
         runCase("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, 80, false);
-        runCase(
-            "MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, 100,
-            ms.label == std::string("ssa_auto_m2"));
+        runCase("MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, 100, false);
+        auto runThinArrayCase = [&](const char* cname, asIScriptFunction* fn, CScriptArray* arr,
+                                    jit::FastJitRetKind rkind, int baseIters, bool last) {
+            jit::FastJitArg arg = jit::FastJitArg::MakePtr(arr);
+            jit::FastJitReturn ret;
+            ret.kind = rkind;
+            auto prepFb = [&](asIScriptContext& c) { c.SetArgObject(0, arr); };
+            auto capFb = [&](asIScriptContext& c) { ret.raw = static_cast<std::uint32_t>(c.GetReturnDWord()); };
+            for (int w = 0; w < 10; ++w) {
+                jit.NotifyFrameBoundary();
+                Require(pool.ExecuteFastCall(*fn, nullptr, 1, &arg, 1, &ret, prepFb, capFb) == ExecutionStatus::Ok,
+                        std::string(cname) + " warm");
+            }
+            const int iters = baseIters * ms.scale;
+            std::vector<double> samples;
+            for (int s = 0; s < kSamples; ++s) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int r = 0; r < iters; ++r) {
+                    (void)pool.ExecuteFastCall(*fn, nullptr, 1, &arg, 1, &ret, prepFb, capFb);
+                }
+                const auto t1 = std::chrono::steady_clock::now();
+                samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
+            }
+            std::cout << "  {\"case\":\"" << cname << "\",\"mode\":\"" << ms.label << "\",\"isa\":\"" << jitIsa
+                      << "\",\"median_ns\":" << medianOf(samples) << "}" << (last ? "\n" : ",\n");
+        };
+        {
+            jit::FastJitArg nullArg = jit::FastJitArg::MakePtr(nullptr);
+            jit::FastJitReturn nullRet;
+            nullRet.kind = jit::FastJitRetKind::I32;
+            const auto stNull = pool.ExecuteFastCall(*fnSumI, nullptr, 1, &nullArg, 1, &nullRet,
+                                                     [&](asIScriptContext& c) { c.SetArgObject(0, nullptr); });
+            Require(stNull == ExecutionStatus::Exception, "SumIntArray_1024_thin(null) must throw");
+        }
+        runThinArrayCase("SumIntArray_1024_thin", fnSumI, ai, jit::FastJitRetKind::I32, 200, false);
+        runThinArrayCase("SumFloatArray_1024_thin", fnSumF, af, jit::FastJitRetKind::F32, 200, false);
+        runThinArrayCase("XorIntArray_1024_thin", fnXorI, ai, jit::FastJitRetKind::I32, 200,
+                         ms.label == std::string("ssa_auto_m2"));
         ai->Release();
         af->Release();
         pool.EnterShutdownMode();

@@ -99,11 +99,15 @@ AsmJitCompiler::~AsmJitCompiler() {
         if (kv.second.thinGuardedFn != nullptr) {
             m_hotRuntime.release(kv.second.thinGuardedFn);
         }
+        if (kv.second.thinArrayFn != nullptr) {
+            m_hotRuntime.release(kv.second.thinArrayFn);
+        }
     }
     m_entries.clear();
     m_thinVoidByFunc.clear();
     m_thinCallByFunc.clear();
     m_thinGuardedByFunc.clear();
+    m_thinArrayByFunc.clear();
     m_ssaTier2Funcs.clear();
     m_retiredByFunc.clear();
     for (auto& kv : m_lazySlots) {
@@ -164,7 +168,7 @@ void AsmJitCompiler::RetireEntryLocked(asIScriptFunction* func, asJITFunction ji
     auto it = m_entries.find(jitFunc);
     if (it != m_entries.end()) {
         bytes = it->second.codeSize + it->second.thinCodeSize + it->second.thinCallCodeSize +
-                it->second.thinGuardedCodeSize;
+                it->second.thinGuardedCodeSize + it->second.thinArrayCodeSize;
     }
     auto& list = m_retiredByFunc[func];
     for (const RetiredEntry& existing : list) {
@@ -239,6 +243,7 @@ void AsmJitCompiler::DemoteAdaptiveLocked(asIScriptFunction* func) noexcept {
     m_thinVoidByFunc.erase(func);
     m_thinCallByFunc.erase(func);
     m_thinGuardedByFunc.erase(func);
+    m_thinArrayByFunc.erase(func);
     m_ssaTier2Funcs.erase(func);
     if (impl->scriptData != nullptr) {
         impl->scriptData->jitFunction = fallbackTier1;
@@ -347,6 +352,15 @@ FastThinGuardedFn AsmJitCompiler::LookupThinGuarded(asIScriptFunction* func) con
     std::lock_guard<std::mutex> lock(m_mutex);
     auto it = m_thinGuardedByFunc.find(func);
     return (it != m_thinGuardedByFunc.end()) ? it->second : nullptr;
+}
+
+FastThinArrayFn AsmJitCompiler::LookupThinArray(asIScriptFunction* func) const noexcept {
+    if (func == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_thinArrayByFunc.find(func);
+    return (it != m_thinArrayByFunc.end()) ? it->second : nullptr;
 }
 
 const CpuCapabilities& AsmJitCompiler::GetCpuCapabilities() const noexcept {
@@ -596,6 +610,7 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
             m_thinVoidByFunc.erase(caller);
             m_thinCallByFunc.erase(caller);
             m_thinGuardedByFunc.erase(caller);
+            m_thinArrayByFunc.erase(caller);
             m_ssaTier2Funcs.erase(caller);
             auto* impl = static_cast<asCScriptFunction*>(caller);
             if (impl->scriptData == nullptr) {
@@ -689,6 +704,7 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
         m_thinVoidByFunc.erase(caller);
         m_thinCallByFunc.erase(caller);
         m_thinGuardedByFunc.erase(caller);
+        m_thinArrayByFunc.erase(caller);
         m_ssaTier2Funcs.erase(caller);
         auto* impl = static_cast<asCScriptFunction*>(caller);
         if (impl->scriptData != nullptr) {
@@ -868,6 +884,61 @@ FastThinGuardedFn AsmJitCompiler::CompileThinGuardedLocked(asIScriptFunction* sc
         return nullptr;
     }
     m_ssaTier2Funcs.erase(scriptFunc);
+    outCodeSize = code.code_size();
+    const auto tEnd = std::chrono::steady_clock::now();
+    m_stats.compileUs +=
+        static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(tEnd - tStart).count());
+    return thinFn;
+}
+
+FastThinArrayFn AsmJitCompiler::CompileThinArrayLocked(asIScriptFunction* scriptFunc, std::size_t& outCodeSize,
+                                                       const JitConfig* overrideCfg) {
+    const JitConfig& effectiveCfg = (overrideCfg != nullptr) ? *overrideCfg : m_config;
+    outCodeSize = 0;
+    if (!effectiveCfg.enableThinEntry || !effectiveCfg.arrayAccessFastPath || !effectiveCfg.arrayAccess.IsValid() ||
+        !m_caps.hasSse2 || scriptFunc == nullptr) {
+        return nullptr;
+    }
+    auto* impl = static_cast<asCScriptFunction*>(scriptFunc);
+    if (impl->scriptData == nullptr) {
+        return nullptr;
+    }
+    asUINT bcLen = 0;
+    asDWORD* bc = impl->GetByteCode(&bcLen);
+    if (bc == nullptr || bcLen == 0) {
+        return nullptr;
+    }
+    FunctionAnalysis analysis;
+    if (!AnalyzeBytecode(scriptFunc, effectiveCfg, analysis) || analysis.jitEntries.empty()) {
+        return nullptr;
+    }
+    const auto tStart = std::chrono::steady_clock::now();
+    asmjit::CodeHolder code;
+    if (code.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) != asmjit::Error::kOk) {
+        return nullptr;
+    }
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+    asmjit::StringLogger diagLogger;
+    diagLogger.add_flags(asmjit::FormatFlags::kMachineCode | asmjit::FormatFlags::kExplainImms);
+    code.set_logger(&diagLogger);
+#endif
+    asmjit::x86::Compiler cc(&code);
+    ir::SsaOptStats taStats;
+    if (!ir::EmitThinArraySsaFunction(cc, scriptFunc, bc, analysis, effectiveCfg, m_caps, &taStats)) {
+        return nullptr;
+    }
+    if (cc.finalize() != asmjit::Error::kOk) {
+        return nullptr;
+    }
+#if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
+    diag_dump_detail::DumpCodeHolder(m_caps.hasAvx2 && effectiveCfg.allowAvx2 ? "thin_array_avx2" : "thin_array",
+                                     scriptFunc, code, diagLogger);
+#endif
+    FastThinArrayFn thinFn = nullptr;
+    const asmjit::Error err = m_hotRuntime.add(&thinFn, &code);
+    if (err != asmjit::Error::kOk || thinFn == nullptr) {
+        return nullptr;
+    }
     outCodeSize = code.code_size();
     const auto tEnd = std::chrono::steady_clock::now();
     m_stats.compileUs +=
@@ -1162,6 +1233,15 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                     m_stats.totalCodeBytes += thinGuardedCodeSize;
                     m_stats.activeCodeBytes += thinGuardedCodeSize;
                 }
+                std::size_t thinArrayCodeSize = 0;
+                FastThinArrayFn thinArrayFn = (thinFn == nullptr && thinCallFn == nullptr && thinGuardedFn == nullptr)
+                                                  ? CompileThinArrayLocked(slot->func, thinArrayCodeSize, cfgPtr)
+                                                  : nullptr;
+                if (thinArrayFn != nullptr) {
+                    m_thinArrayByFunc[slot->func] = thinArrayFn;
+                    m_stats.totalCodeBytes += thinArrayCodeSize;
+                    m_stats.activeCodeBytes += thinArrayCodeSize;
+                }
                 m_entries[tier2] = CompiledEntry{slot->func,
                                                  tier2,
                                                  codeSize,
@@ -1172,6 +1252,8 @@ asDWORD AsmJitCompiler::HandleTier2Osr(asSVMRegisters* regs, Tier1OsrSlot* slot,
                                                  thinCallCodeSize,
                                                  thinGuardedFn,
                                                  thinGuardedCodeSize,
+                                                 thinArrayFn,
+                                                 thinArrayCodeSize,
                                                  std::move(ownedPicSlots)};
                 ++m_stats.compiledFunctions;
                 ++m_stats.tier2Functions;
@@ -1349,6 +1431,15 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
                 m_stats.totalCodeBytes += thinGuardedCodeSize;
                 m_stats.activeCodeBytes += thinGuardedCodeSize;
             }
+            std::size_t thinArrayCodeSize = 0;
+            FastThinArrayFn thinArrayFn = (thinFn == nullptr && thinCallFn == nullptr && thinGuardedFn == nullptr)
+                                              ? CompileThinArrayLocked(scriptFunc, thinArrayCodeSize)
+                                              : nullptr;
+            if (thinArrayFn != nullptr) {
+                m_thinArrayByFunc[scriptFunc] = thinArrayFn;
+                m_stats.totalCodeBytes += thinArrayCodeSize;
+                m_stats.activeCodeBytes += thinArrayCodeSize;
+            }
             impl->scriptData->jitFunction = compiled;
 #if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
             impl->scriptData->jitThinFunction = reinterpret_cast<void*>(thinFn);
@@ -1364,6 +1455,8 @@ void AsmJitCompiler::NewFunction(asIScriptFunction* scriptFunc) {
                                                 thinCallCodeSize,
                                                 thinGuardedFn,
                                                 thinGuardedCodeSize,
+                                                thinArrayFn,
+                                                thinArrayCodeSize,
                                                 std::move(ownedPicSlots)};
             ++m_stats.compiledFunctions;
             ++m_stats.tier2Functions;
@@ -1498,6 +1591,20 @@ void AsmJitCompiler::ReleaseEntryLocked(asJITFunction jitFunc) noexcept {
             }
         }
     }
+    if (it->second.thinArrayFn != nullptr) {
+        if (m_stats.activeCodeBytes >= it->second.thinArrayCodeSize) {
+            m_stats.activeCodeBytes -= it->second.thinArrayCodeSize;
+        } else {
+            m_stats.activeCodeBytes = 0;
+        }
+        m_hotRuntime.release(it->second.thinArrayFn);
+        if (it->second.func != nullptr) {
+            auto taIt = m_thinArrayByFunc.find(it->second.func);
+            if (taIt != m_thinArrayByFunc.end() && taIt->second == it->second.thinArrayFn) {
+                m_thinArrayByFunc.erase(taIt);
+            }
+        }
+    }
     if (it->second.code != nullptr) {
         if (m_stats.activeCodeBytes >= it->second.codeSize) {
             m_stats.activeCodeBytes -= it->second.codeSize;
@@ -1534,6 +1641,7 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     m_thinVoidByFunc.erase(scriptFunc);
     m_thinCallByFunc.erase(scriptFunc);
     m_thinGuardedByFunc.erase(scriptFunc);
+    m_thinArrayByFunc.erase(scriptFunc);
     m_ssaTier2Funcs.erase(scriptFunc);
 #if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
     if (scriptFunc != nullptr) {
@@ -1676,7 +1784,8 @@ FunctionJitStateSnapshot AsmJitCompiler::QueryFunctionJitState(asIScriptFunction
     }
     snap.hasThinEntry = (m_thinVoidByFunc.find(func) != m_thinVoidByFunc.end()) ||
                         (m_thinCallByFunc.find(func) != m_thinCallByFunc.end()) ||
-                        (m_thinGuardedByFunc.find(func) != m_thinGuardedByFunc.end());
+                        (m_thinGuardedByFunc.find(func) != m_thinGuardedByFunc.end()) ||
+                        (m_thinArrayByFunc.find(func) != m_thinArrayByFunc.end());
     snap.hasThinGuarded = (m_thinGuardedByFunc.find(func) != m_thinGuardedByFunc.end());
     snap.usedSsaTier2 = (m_ssaTier2Funcs.find(func) != m_ssaTier2Funcs.end());
     return snap;

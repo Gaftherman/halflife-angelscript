@@ -12811,8 +12811,18 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
         cc.test(mr.rawReg, mr.rawReg);
         cc.jz(bailLabel);
         if (!config.entVars.unchecked) {
+            // Issue independent wrapper pointer loads upfront before serializing null/value checks.
             asmjit::x86::Gp epPtr = cc.new_gp_ptr("tg_epp");
+            asmjit::x86::Gp freePtr = cc.new_gp_ptr("tg_frp");
+            asmjit::x86::Gp serPtr = cc.new_gp_ptr("tg_srp");
+            asmjit::x86::Gp ldPtr = cc.new_gp_ptr("tg_ldp");
             cc.mov(epPtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.liveEpochPtrOffset),
+                                           static_cast<std::uint32_t>(kPtrBytes)));
+            cc.mov(freePtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.liveFreePtrOffset),
+                                             static_cast<std::uint32_t>(kPtrBytes)));
+            cc.mov(serPtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.liveSerialPtrOffset),
+                                            static_cast<std::uint32_t>(kPtrBytes)));
+            cc.mov(ldPtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.isLoadingPtrOffset),
                                            static_cast<std::uint32_t>(kPtrBytes)));
             cc.test(epPtr, epPtr);
             cc.jz(bailLabel);
@@ -12834,27 +12844,18 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                                                   static_cast<std::int32_t>(config.entVars.cachedEpochOffset) + 4));
                 cc.jne(bailLabel);
             }
-            asmjit::x86::Gp freePtr = cc.new_gp_ptr("tg_frp");
-            cc.mov(freePtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.liveFreePtrOffset),
-                                             static_cast<std::uint32_t>(kPtrBytes)));
             cc.test(freePtr, freePtr);
             cc.jz(bailLabel);
             cc.cmp(asmjit::x86::dword_ptr(freePtr), asmjit::imm(0));
             cc.jne(bailLabel);
-            asmjit::x86::Gp serPtr = cc.new_gp_ptr("tg_srp");
-            asmjit::x86::Gp serVal = cc.new_gp32("tg_srv");
-            cc.mov(serPtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.liveSerialPtrOffset),
-                                            static_cast<std::uint32_t>(kPtrBytes)));
             cc.test(serPtr, serPtr);
             cc.jz(bailLabel);
+            asmjit::x86::Gp serVal = cc.new_gp32("tg_srv");
             cc.mov(serVal, asmjit::x86::dword_ptr(serPtr));
             cc.cmp(serVal,
                    asmjit::x86::dword_ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.cachedSerialOffset)));
             cc.jne(bailLabel);
-            asmjit::x86::Gp ldPtr = cc.new_gp_ptr("tg_ldp");
             asmjit::Label ldOk = cc.new_label();
-            cc.mov(ldPtr, asmjit::x86::ptr(mr.wrapReg, static_cast<std::int32_t>(config.entVars.isLoadingPtrOffset),
-                                           static_cast<std::uint32_t>(kPtrBytes)));
             cc.test(ldPtr, ldPtr);
             cc.jz(ldOk);
             cc.cmp(asmjit::x86::byte_ptr(ldPtr), asmjit::imm(0));
@@ -12865,6 +12866,80 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
         evRegs[mOff] = mr;
     }
 
+    // Collect slots unconditionally written or unused before first branch so we skip dead prologue zeros.
+    std::unordered_set<short> skipPreZeroSlots;
+    std::unordered_set<short> skipPreZeroVecs;
+    {
+        std::unordered_set<short> touchedScalars;
+        std::unordered_set<short> touchedVecs;
+        for (std::size_t i = 0; i < instOffs.size(); ++i) {
+            if (isTarget[i]) {
+                break;
+            }
+            const asDWORD* ip = bc + instOffs[i];
+            const asEBCInstr op = instOps[i];
+            if (op == asBC_JMP || op == asBC_JZ || op == asBC_JNZ || op == asBC_JS || op == asBC_JNS || op == asBC_JP ||
+                op == asBC_JNP || op == asBC_JLowZ || op == asBC_JLowNZ || op == asBC_RET) {
+                break;
+            }
+            if (op == asBC_SetV1 || op == asBC_SetV2 || op == asBC_SetV4 || op == asBC_CpyGtoV4 ||
+                op == asBC_CpyRtoV4 || op == asBC_RDR1 || op == asBC_RDR2 || op == asBC_RDR4) {
+                const short s = ReadBcSWordArg0(ip);
+                if (touchedScalars.insert(s).second) {
+                    skipPreZeroSlots.insert(s);
+                }
+            } else if (op == asBC_CpyVtoV4) {
+                touchedScalars.insert(ReadBcSWordArg1(ip));
+                const short d = ReadBcSWordArg0(ip);
+                if (touchedScalars.insert(d).second) {
+                    skipPreZeroSlots.insert(d);
+                }
+            } else if (op == asBC_CpyVtoR4 || op == asBC_PshV4 || op == asBC_IncVi || op == asBC_DecVi ||
+                       op == asBC_NEGi || op == asBC_BNOT || op == asBC_NOT || op == asBC_NEGf || op == asBC_iTOf ||
+                       op == asBC_fTOi || op == asBC_WRTV1 || op == asBC_WRTV2 || op == asBC_WRTV4) {
+                touchedScalars.insert(ReadBcSWordArg0(ip));
+            } else if (op == asBC_ADDi || op == asBC_SUBi || op == asBC_MULi || op == asBC_BAND || op == asBC_BOR ||
+                       op == asBC_BXOR || op == asBC_BSLL || op == asBC_BSRL || op == asBC_BSRA || op == asBC_ADDf ||
+                       op == asBC_SUBf || op == asBC_MULf || op == asBC_DIVf) {
+                touchedScalars.insert(ReadBcSWordArg1(ip));
+                touchedScalars.insert(ReadBcSWordArg2(ip));
+                const short d = ReadBcSWordArg0(ip);
+                if (touchedScalars.insert(d).second) {
+                    skipPreZeroSlots.insert(d);
+                }
+            } else if (op == asBC_ADDIi || op == asBC_SUBIi || op == asBC_MULIi || op == asBC_ADDIf ||
+                       op == asBC_SUBIf || op == asBC_MULIf) {
+                touchedScalars.insert(ReadBcSWordArg1(ip));
+                const short d = ReadBcSWordArg0(ip);
+                if (touchedScalars.insert(d).second) {
+                    skipPreZeroSlots.insert(d);
+                }
+            } else if (op == asBC_CMPi || op == asBC_CMPu || op == asBC_CMPf) {
+                touchedScalars.insert(ReadBcSWordArg0(ip));
+                touchedScalars.insert(ReadBcSWordArg1(ip));
+            } else if (op == asBC_CMPIi || op == asBC_CMPIu || op == asBC_CMPIf) {
+                touchedScalars.insert(ReadBcSWordArg0(ip));
+            } else if (op == asBC_CALLSYS && engine != nullptr) {
+                const int fid = ReadBcIntArg(ip, 1);
+                if (fid >= 0 && static_cast<asUINT>(fid) < engine->scriptFunctions.GetLength()) {
+                    const VecOpKind vk = classifyVec(engine->scriptFunctions[fid]);
+                    if (vk == VecOpKind::ZeroInit && i > 0 && instOps[i - 1] == asBC_PSF) {
+                        const short vs = ReadBcSWordArg0(bc + instOffs[i - 1]);
+                        if (touchedVecs.insert(vs).second) {
+                            skipPreZeroVecs.insert(vs);
+                        }
+                    }
+                }
+            }
+        }
+        if (paramCount >= 1) {
+            skipPreZeroSlots.insert(static_cast<short>(-static_cast<int>(kPtrWords)));
+        }
+        if (paramCount >= 2) {
+            skipPreZeroSlots.insert(static_cast<short>(-static_cast<int>(kPtrWords + 1)));
+        }
+    }
+
     std::unordered_map<short, asmjit::x86::Gp> slotRegs;
     auto getSlot = [&](short slot) -> asmjit::x86::Gp {
         auto it = slotRegs.find(slot);
@@ -12872,7 +12947,9 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
             return it->second;
         }
         asmjit::x86::Gp g = cc.new_gp32("tg_s");
-        cc.xor_(g, g);
+        if (skipPreZeroSlots.count(slot) == 0) {
+            cc.xor_(g, g);
+        }
         slotRegs[slot] = g;
         return g;
     };
@@ -12883,6 +12960,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
         asmjit::x86::Vec z;
     };
     std::unordered_map<short, VecSroa> vecSlots;
+    std::unordered_set<short> zeroedVecs;
     auto getVec = [&](short slot) -> VecSroa& {
         auto it = vecSlots.find(slot);
         if (it != vecSlots.end()) {
@@ -12892,9 +12970,12 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
         vs.x = cc.new_xmm_ss("tg_vx");
         vs.y = cc.new_xmm_ss("tg_vy");
         vs.z = cc.new_xmm_ss("tg_vz");
-        cc.xorps(vs.x, vs.x);
-        cc.xorps(vs.y, vs.y);
-        cc.xorps(vs.z, vs.z);
+        if (skipPreZeroVecs.count(slot) == 0) {
+            cc.xorps(vs.x, vs.x);
+            cc.xorps(vs.y, vs.y);
+            cc.xorps(vs.z, vs.z);
+            zeroedVecs.insert(slot);
+        }
         return vecSlots.emplace(slot, vs).first->second;
     };
 
@@ -13082,6 +13163,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
             vRegIsPtr = false;
             vRegPtrKind = PtrKind::None;
             lastCmpEvNull = false;
+            zeroedVecs.clear();
             cc.bind(targetLabels[i]);
         }
         if (!reachable) {
@@ -13200,6 +13282,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                 } else {
                     return false;
                 }
+                zeroedVecs.erase(vRegSlot);
             } else {
                 return false;
             }
@@ -13390,6 +13473,44 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
             if ((ait != cur.evAlias.end() && bNull) || (bit != cur.evAlias.end() && aNull)) {
                 const std::int32_t mOff = (ait != cur.evAlias.end()) ? ait->second : bit->second;
                 asmjit::x86::Gp wReg = evRegs[mOff].wrapReg;
+                // Fuse CmpPtr(ev, null) -> optional TZ/TNZ -> JZ/JNZ/JLowZ/JLowNZ directly into test+jcc.
+                if (i + 1 < instOffs.size() && !isTarget[i + 1]) {
+                    const asEBCInstr nOp = instOps[i + 1];
+                    const bool isT = (nOp == asBC_TZ || nOp == asBC_TNZ);
+                    const std::size_t jIdx = isT ? (i + 2) : (i + 1);
+                    if ((!isT || (jIdx < instOffs.size() && !isTarget[jIdx])) && jIdx < instOffs.size()) {
+                        const asEBCInstr jOp = instOps[jIdx];
+                        if (jOp == asBC_JZ || jOp == asBC_JNZ || jOp == asBC_JLowZ || jOp == asBC_JLowNZ) {
+                            const bool inv = isT && (nOp == asBC_TZ);
+                            const bool isEqJump = (jOp == asBC_JZ || jOp == asBC_JLowZ);
+                            const bool jumpWhenNull = inv ? !isEqJump : isEqJump;
+                            const asDWORD* jIp = bc + instOffs[jIdx];
+                            const int jSz = asBCTypeSize[asBCInfo[jOp].type];
+                            const asUINT dstOff =
+                                instOffs[jIdx] + static_cast<asUINT>(jSz) + static_cast<asUINT>(ReadBcIntArg(jIp, 1));
+                            const std::size_t dstIdx = offToIdx[dstOff];
+                            FlowState takenSt = cur;
+                            FlowState fallSt = cur;
+                            if (jumpWhenNull) {
+                                fallSt.nullChecked[mOff] = true;
+                            } else {
+                                takenSt.nullChecked[mOff] = true;
+                            }
+                            mergeEdgeState(dstIdx, takenSt);
+                            cur = std::move(fallSt);
+                            cc.test(wReg, wReg);
+                            if (jumpWhenNull) {
+                                cc.jz(targetLabels[dstIdx]);
+                            } else {
+                                cc.jnz(targetLabels[dstIdx]);
+                            }
+                            thisAddrValid = false;
+                            vRegIsPtr = false;
+                            i = jIdx;
+                            break;
+                        }
+                    }
+                }
                 asmjit::x86::Gp tmp = cc.new_gp32("tg_cpn");
                 cc.xor_(vReg, vReg);
                 cc.test(wReg, wReg);
@@ -13500,6 +13621,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                 }
                 if (dst.ptrKind == PtrKind::LocalPtr) {
                     invalidateNullCmpSlot(dst.slot);
+                    zeroedVecs.erase(dst.slot);
                     VecSroa& dv = getVec(dst.slot);
                     cc.movss(dv.x, tmp.x);
                     cc.movss(dv.y, tmp.y);
@@ -13812,14 +13934,58 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
         case asBC_CMPIf: {
             asmjit::x86::Vec a = cc.new_xmm_ss("tg_cfa");
             asmjit::x86::Vec b = cc.new_xmm_ss("tg_cfb");
-            asmjit::x86::Gp tmp = cc.new_gp32("tg_cft");
-            asmjit::Label done = cc.new_label();
             cc.movd(a, getSlot(ReadBcSWordArg0(ip)));
             if (op == asBC_CMPIf) {
                 cc.movss(b, cc.new_float_const(asmjit::ConstPoolScope::kLocal, ReadBcFloatArg(ip, 1)));
             } else {
                 cc.movd(b, getSlot(ReadBcSWordArg1(ip)));
             }
+            // Fuse single-use float compare + branch directly while preserving NaN ordering (NaN -> vReg=1).
+            if (i + 1 < instOffs.size() && !isTarget[i + 1]) {
+                const asEBCInstr jOp = instOps[i + 1];
+                if (jOp == asBC_JP || jOp == asBC_JNP || jOp == asBC_JS || jOp == asBC_JNS || jOp == asBC_JZ ||
+                    jOp == asBC_JNZ) {
+                    const asDWORD* jIp = bc + instOffs[i + 1];
+                    const int jSz = asBCTypeSize[asBCInfo[jOp].type];
+                    const asUINT dstOff =
+                        instOffs[i + 1] + static_cast<asUINT>(jSz) + static_cast<asUINT>(ReadBcIntArg(jIp, 1));
+                    const std::size_t dstIdx = offToIdx[dstOff];
+                    asmjit::Label dstLbl = targetLabels[dstIdx];
+                    mergeEdgeState(dstIdx, cur);
+                    cc.ucomiss(a, b);
+                    if (jOp == asBC_JP) {
+                        cc.jp(dstLbl);
+                        cc.ja(dstLbl);
+                    } else if (jOp == asBC_JNP) {
+                        asmjit::Label fallLbl = cc.new_label();
+                        cc.jp(fallLbl);
+                        cc.jbe(dstLbl);
+                        cc.bind(fallLbl);
+                    } else if (jOp == asBC_JS) {
+                        asmjit::Label fallLbl = cc.new_label();
+                        cc.jp(fallLbl);
+                        cc.jb(dstLbl);
+                        cc.bind(fallLbl);
+                    } else if (jOp == asBC_JNS) {
+                        cc.jp(dstLbl);
+                        cc.jae(dstLbl);
+                    } else if (jOp == asBC_JZ) {
+                        asmjit::Label fallLbl = cc.new_label();
+                        cc.jp(fallLbl);
+                        cc.je(dstLbl);
+                        cc.bind(fallLbl);
+                    } else {
+                        cc.jp(dstLbl);
+                        cc.jne(dstLbl);
+                    }
+                    thisAddrValid = false;
+                    vRegIsPtr = false;
+                    ++i;
+                    break;
+                }
+            }
+            asmjit::x86::Gp tmp = cc.new_gp32("tg_cft");
+            asmjit::Label done = cc.new_label();
             cc.mov(vReg, asmjit::imm(1));
             cc.ucomiss(a, b);
             cc.jp(done);
@@ -13948,6 +14114,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                     if (!ensureEvNonNull(wrap.off)) {
                         return false;
                     }
+                    zeroedVecs.erase(ret.slot);
                     asmjit::x86::Gp raw = evRegs[wrap.off].rawReg;
                     VecSroa& dv = getVec(ret.slot);
                     const std::int32_t baseOff = static_cast<std::int32_t>(ev.rawOffset);
@@ -14029,10 +14196,12 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                     if (p.ptrKind != PtrKind::LocalPtr) {
                         return false;
                     }
-                    VecSroa& dv = getVec(p.slot);
-                    cc.xorps(dv.x, dv.x);
-                    cc.xorps(dv.y, dv.y);
-                    cc.xorps(dv.z, dv.z);
+                    if (zeroedVecs.insert(p.slot).second) {
+                        VecSroa& dv = getVec(p.slot);
+                        cc.xorps(dv.x, dv.x);
+                        cc.xorps(dv.y, dv.y);
+                        cc.xorps(dv.z, dv.z);
+                    }
                     break;
                 }
                 if (vk == VecOpKind::InitXYZ && stack.size() >= 4) {
@@ -14048,6 +14217,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                         sz.ptrKind != PtrKind::None) {
                         return false;
                     }
+                    zeroedVecs.erase(p.slot);
                     VecSroa& dv = getVec(p.slot);
                     auto loadF = [&](asmjit::x86::Vec& dst, const StackVal& sv) {
                         if (sv.isConst) {
@@ -14076,6 +14246,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                     }
                     VecSroa& av = getVec(a.slot);
                     VecSroa& bv = getVec(b.slot);
+                    zeroedVecs.erase(r.slot);
                     VecSroa& rv = getVec(r.slot);
                     asmjit::x86::Vec tx = cc.new_xmm_ss("tg_vax");
                     asmjit::x86::Vec ty = cc.new_xmm_ss("tg_vay");
@@ -14109,6 +14280,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                         return false;
                     }
                     VecSroa& av = getVec(a.slot);
+                    zeroedVecs.erase(r.slot);
                     VecSroa& rv = getVec(r.slot);
                     asmjit::x86::Vec sc = cc.new_xmm_ss("tg_vsc");
                     if (s.isConst) {
@@ -14147,6 +14319,7 @@ bool EmitThinGuardedFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func,
                         return false;
                     }
                     VecSroa& av = getVec(a.slot);
+                    zeroedVecs.erase(r.slot);
                     VecSroa& rv = getVec(r.slot);
                     asmjit::x86::Vec sgn = cc.new_xmm_ss("tg_nsgn");
                     asmjit::x86::Gp bits = cc.new_gp32("tg_nb");

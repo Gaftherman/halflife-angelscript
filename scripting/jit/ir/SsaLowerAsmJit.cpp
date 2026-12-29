@@ -92,24 +92,82 @@ UnsignedDivMagic ComputeUnsignedDivMagic(std::uint32_t d) noexcept {
     return UnsignedDivMagic{q2 + 1u, add, p - 32};
 }
 
+void EmitAddImmNoPrefix(asmjit::x86::Compiler& cc, const asmjit::x86::Gp& dst, const asmjit::x86::Gp& src,
+                        std::int32_t immVal) {
+    if (immVal == 0) {
+        if (dst.id() != src.id()) {
+            cc.mov(dst, src);
+        }
+        return;
+    }
+    if (dst.id() == src.id()) {
+        if (immVal == 1) {
+            cc.inc(dst);
+        } else if (immVal == -1) {
+            cc.dec(dst);
+        } else {
+            cc.add(dst, asmjit::imm(immVal));
+        }
+        return;
+    }
+    if constexpr (kPtrBytes == 8) {
+        cc.lea(dst.r64(), asmjit::x86::ptr(src.r64(), immVal));
+    } else {
+        cc.lea(dst, asmjit::x86::ptr(src, immVal));
+    }
+}
+
 void EmitConstSignedDivMod(asmjit::x86::Compiler& cc, bool isMod, const asmjit::x86::Gp& lhs, std::int32_t d,
-                           const asmjit::x86::Gp& dst) {
+                           const asmjit::x86::Gp& dst, const asmjit::x86::Gp* preloadedMul = nullptr) {
     const SignedDivMagic mg = ComputeSignedDivMagic(d);
-    asmjit::x86::Gp hi = cc.new_gp32("ssa_md_hi");
-    asmjit::x86::Gp lo = cc.new_gp32("ssa_md_lo");
-    asmjit::x86::Gp mul = cc.new_gp32("ssa_md_m");
+    asmjit::x86::Gp hi;
+    if constexpr (kPtrBytes == 8) {
+        const bool needsFix = (d > 0 && mg.multiplier < 0) || (d < 0 && mg.multiplier > 0);
+        asmjit::x86::Gp prod64 = cc.new_gp64("ssa_md_p64");
+        cc.movsxd(prod64, lhs);
+        if (preloadedMul != nullptr) {
+            cc.imul(prod64, *preloadedMul);
+        } else {
+            asmjit::x86::Gp mul64 = cc.new_gp64("ssa_md_m64");
+            cc.mov(mul64, asmjit::imm(static_cast<std::int64_t>(mg.multiplier)));
+            cc.imul(prod64, mul64);
+        }
+        if (!needsFix && mg.shift > 0) {
+            cc.sar(prod64, asmjit::imm(32 + mg.shift));
+            hi = prod64.r32();
+        } else {
+            cc.sar(prod64, asmjit::imm(32));
+            hi = prod64.r32();
+            if (d > 0 && mg.multiplier < 0) {
+                cc.add(hi, lhs);
+            } else if (d < 0 && mg.multiplier > 0) {
+                cc.sub(hi, lhs);
+            }
+            if (mg.shift > 0) {
+                cc.sar(hi, asmjit::imm(mg.shift));
+            }
+        }
+    } else {
+        hi = cc.new_gp32("ssa_md_hi");
+        asmjit::x86::Gp lo = cc.new_gp32("ssa_md_lo");
+        cc.mov(lo, lhs);
+        if (preloadedMul != nullptr) {
+            cc.imul(hi, lo, *preloadedMul);
+        } else {
+            asmjit::x86::Gp mul = cc.new_gp32("ssa_md_m");
+            cc.mov(mul, asmjit::imm(mg.multiplier));
+            cc.imul(hi, lo, mul);
+        }
+        if (d > 0 && mg.multiplier < 0) {
+            cc.add(hi, lhs);
+        } else if (d < 0 && mg.multiplier > 0) {
+            cc.sub(hi, lhs);
+        }
+        if (mg.shift > 0) {
+            cc.sar(hi, asmjit::imm(mg.shift));
+        }
+    }
     asmjit::x86::Gp sgn = cc.new_gp32("ssa_md_s");
-    cc.mov(lo, lhs);
-    cc.mov(mul, asmjit::imm(mg.multiplier));
-    cc.imul(hi, lo, mul);
-    if (d > 0 && mg.multiplier < 0) {
-        cc.add(hi, lhs);
-    } else if (d < 0 && mg.multiplier > 0) {
-        cc.sub(hi, lhs);
-    }
-    if (mg.shift > 0) {
-        cc.sar(hi, asmjit::imm(mg.shift));
-    }
     cc.mov(sgn, hi);
     cc.shr(sgn, asmjit::imm(31));
     cc.add(hi, sgn);
@@ -124,7 +182,7 @@ void EmitConstSignedDivMod(asmjit::x86::Compiler& cc, bool isMod, const asmjit::
 }
 
 void EmitConstUnsignedDivMod(asmjit::x86::Compiler& cc, bool isMod, const asmjit::x86::Gp& lhs, std::uint32_t d,
-                             const asmjit::x86::Gp& dst) {
+                             const asmjit::x86::Gp& dst, const asmjit::x86::Gp* preloadedMul = nullptr) {
     if (d == 1u) {
         if (isMod) {
             cc.xor_(dst, dst);
@@ -150,23 +208,55 @@ void EmitConstUnsignedDivMod(asmjit::x86::Compiler& cc, bool isMod, const asmjit
         return;
     }
     const UnsignedDivMagic mg = ComputeUnsignedDivMagic(d);
-    asmjit::x86::Gp hi = cc.new_gp32("ssa_umd_hi");
-    asmjit::x86::Gp lo = cc.new_gp32("ssa_umd_lo");
-    asmjit::x86::Gp mul = cc.new_gp32("ssa_umd_m");
-    cc.mov(lo, lhs);
-    cc.mov(mul, asmjit::imm(mg.multiplier));
-    cc.mul(hi, lo, mul);
-    if (mg.add) {
-        asmjit::x86::Gp t = cc.new_gp32("ssa_umd_t");
-        cc.mov(t, lhs);
-        cc.sub(t, hi);
-        cc.shr(t, asmjit::imm(1));
-        cc.add(hi, t);
-        if (mg.shift > 1) {
-            cc.shr(hi, asmjit::imm(mg.shift - 1));
+    asmjit::x86::Gp hi;
+    if constexpr (kPtrBytes == 8) {
+        asmjit::x86::Gp prod64 = cc.new_gp64("ssa_umd_p64");
+        cc.mov(prod64.r32(), lhs);
+        if (preloadedMul != nullptr) {
+            cc.imul(prod64, *preloadedMul);
+        } else {
+            asmjit::x86::Gp mul64 = cc.new_gp64("ssa_umd_m64");
+            cc.mov(mul64, asmjit::imm(static_cast<std::uint64_t>(mg.multiplier)));
+            cc.imul(prod64, mul64);
         }
-    } else if (mg.shift > 0) {
-        cc.shr(hi, asmjit::imm(mg.shift));
+        if (!mg.add) {
+            cc.shr(prod64, asmjit::imm(32 + mg.shift));
+            hi = prod64.r32();
+        } else {
+            cc.shr(prod64, asmjit::imm(32));
+            hi = prod64.r32();
+            asmjit::x86::Gp t = cc.new_gp32("ssa_umd_t");
+            cc.mov(t, lhs);
+            cc.sub(t, hi);
+            cc.shr(t, asmjit::imm(1));
+            cc.add(hi, t);
+            if (mg.shift > 1) {
+                cc.shr(hi, asmjit::imm(mg.shift - 1));
+            }
+        }
+    } else {
+        hi = cc.new_gp32("ssa_umd_hi");
+        asmjit::x86::Gp lo = cc.new_gp32("ssa_umd_lo");
+        cc.mov(lo, lhs);
+        if (preloadedMul != nullptr) {
+            cc.mul(hi, lo, *preloadedMul);
+        } else {
+            asmjit::x86::Gp mul = cc.new_gp32("ssa_umd_m");
+            cc.mov(mul, asmjit::imm(mg.multiplier));
+            cc.mul(hi, lo, mul);
+        }
+        if (mg.add) {
+            asmjit::x86::Gp t = cc.new_gp32("ssa_umd_t");
+            cc.mov(t, lhs);
+            cc.sub(t, hi);
+            cc.shr(t, asmjit::imm(1));
+            cc.add(hi, t);
+            if (mg.shift > 1) {
+                cc.shr(hi, asmjit::imm(mg.shift - 1));
+            }
+        } else if (mg.shift > 0) {
+            cc.shr(hi, asmjit::imm(mg.shift));
+        }
     }
     if (!isMod) {
         cc.mov(dst, hi);
@@ -202,6 +292,7 @@ struct LowerCtx {
     std::unordered_map<ValueId, std::int64_t> constInts;
     std::unordered_set<ValueId> immFolded;
     std::unordered_map<ValueId, const IrInst*> defInsts;
+    std::unordered_map<ValueId, asmjit::x86::Gp> cachedArrBuf;
 
     asmjit::x86::Mem RegPtr(std::size_t off, std::uint32_t sz) noexcept {
         return asmjit::x86::ptr(regsPtr, static_cast<std::int32_t>(off), sz);
@@ -234,6 +325,11 @@ struct LowerCtx {
                     cc.mov(FpSlot(slot, static_cast<std::uint32_t>(kPtrBytes)), it->second);
                 }
             } else {
+                auto cit = constInts.find(val);
+                if (cit != constInts.end() && immFolded.count(val) != 0) {
+                    cc.mov(FpSlot(slot, 4), asmjit::imm(static_cast<std::int32_t>(cit->second)));
+                    continue;
+                }
                 auto it = gpVals.find(val);
                 if (it != gpVals.end()) {
                     cc.mov(FpSlot(slot, 4), it->second);
@@ -578,10 +674,13 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                 (void)pb;
                 disallowImm(pv);
             }
+            // FrameState materializes folded ConstI32 values directly on cold traps.
             if (ins.hasFrameState) {
                 for (const auto& [slot, lv] : ins.frameState.liveSlots) {
                     (void)slot;
-                    disallowImm(lv);
+                    if (lctx.valTypes.count(lv) != 0 && lctx.valTypes.at(lv) != IrType::I32) {
+                        disallowImm(lv);
+                    }
                 }
             }
             const bool rhsImmOk =
@@ -621,10 +720,15 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         }
     }
 
-    // Pre-allocate one virtual register per non-folded live SSA ValueId.
+    // Pre-allocate one virtual register per non-folded live SSA ValueId; coalesce NullCheck onto its input.
+    std::vector<std::pair<ValueId, ValueId>> nullCheckAliases;
     for (const auto& blk : fn.blocks) {
         for (const auto& ins : blk.insts) {
             if (ins.isDead || ins.id == kInvalidValue || lctx.immFolded.count(ins.id) != 0) {
+                continue;
+            }
+            if (ins.op == IrOp::NullCheck && ins.args.size() == 1) {
+                nullCheckAliases.push_back({ins.id, ins.args[0]});
                 continue;
             }
             if (ins.type == IrType::F32) {
@@ -636,6 +740,23 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
             } else {
                 return false;
             }
+        }
+    }
+    for (const auto& [dstId, srcId] : nullCheckAliases) {
+        ValueId root = srcId;
+        std::size_t guard = 0;
+        while (lctx.gpVals.find(root) == lctx.gpVals.end() && guard++ < nullCheckAliases.size()) {
+            auto dit = lctx.defInsts.find(root);
+            if (dit == lctx.defInsts.end() || dit->second->op != IrOp::NullCheck || dit->second->args.size() != 1) {
+                break;
+            }
+            root = dit->second->args[0];
+        }
+        auto rit = lctx.gpVals.find(root);
+        if (rit == lctx.gpVals.end()) {
+            lctx.gpVals[dstId] = cc.new_gp_ptr("sv_nc");
+        } else {
+            lctx.gpVals[dstId] = rit->second;
         }
     }
 
@@ -693,6 +814,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
             continue;
         }
         const IrBlock& blk = fn.blocks[bi];
+        lctx.cachedArrBuf.clear();
         cc.bind(lctx.blockLabels[bi]);
         if (bi == 0 && blk.insts.size() >= 1 && blk.insts[0].op != IrOp::OsrDispatch && blk.osrJitArg != 0) {
             cc.cmp(lctx.jitArg, asmjit::imm(blk.osrJitArg));
@@ -754,9 +876,9 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                     if (ins.op == IrOp::MulI32) {
                         cc.imul(dst, lctx.gpVals.at(ins.args[0]), asmjit::imm(rv));
                     } else if (ins.op == IrOp::AddI32) {
-                        cc.lea(dst, asmjit::x86::ptr(lctx.gpVals.at(ins.args[0]), rv));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, dst, lctx.gpVals.at(ins.args[0]), rv);
                     } else if (ins.op == IrOp::SubI32 && rv != INT_MIN) {
-                        cc.lea(dst, asmjit::x86::ptr(lctx.gpVals.at(ins.args[0]), -rv));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, dst, lctx.gpVals.at(ins.args[0]), -rv);
                     } else {
                         cc.mov(dst, lctx.gpVals.at(ins.args[0]));
                         if (ins.op == IrOp::SubI32) {
@@ -844,7 +966,6 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
             case IrOp::DivI32:
             case IrOp::ModI32: {
                 const asmjit::x86::Gp& lhs = lctx.gpVals.at(ins.args[0]);
-                const asmjit::x86::Gp& rhs = lctx.gpVals.at(ins.args[1]);
                 const asmjit::x86::Gp& dst = lctx.gpVals.at(ins.id);
                 const FrameState fs = ins.frameState;
                 auto cit = lctx.constInts.find(ins.args[1]);
@@ -855,6 +976,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         break;
                     }
                 }
+                const asmjit::x86::Gp& rhs = lctx.gpVals.at(ins.args[1]);
                 asmjit::Label ok = cc.new_label();
                 asmjit::Label norm = cc.new_label();
                 asmjit::Label dz = lctx.AddCold([&lctx, fs]() {
@@ -986,6 +1108,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                 break;
             }
             case IrOp::FreeSlot: {
+                lctx.cachedArrBuf.clear();
                 const asmjit::x86::Gp& p = lctx.gpVals.at(ins.args[0]);
                 asmjit::Label skipFree = cc.new_label();
                 cc.test(p, p);
@@ -1014,16 +1137,27 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                 });
                 cc.test(p, p);
                 cc.jz(fail);
-                cc.mov(lctx.gpVals.at(ins.id), p);
+                const asmjit::x86::Gp& dst = lctx.gpVals.at(ins.id);
+                if (dst.id() != p.id()) {
+                    cc.mov(dst, p);
+                }
                 break;
             }
             case IrOp::ArrayDataLoad: {
-                asmjit::x86::Gp buf = cc.new_gp_ptr("ssa_abuf");
+                const ValueId arrId = ins.args[0];
+                asmjit::x86::Gp buf;
+                auto bit = lctx.cachedArrBuf.find(arrId);
+                if (bit != lctx.cachedArrBuf.end()) {
+                    buf = bit->second;
+                } else {
+                    buf = cc.new_gp_ptr("ssa_abuf");
+                    cc.mov(buf, asmjit::x86::ptr(lctx.gpVals.at(arrId),
+                                                 static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                                 static_cast<std::uint32_t>(kPtrBytes)));
+                    lctx.cachedArrBuf[arrId] = buf;
+                }
                 asmjit::Label zLbl = cc.new_label();
                 asmjit::Label dLbl = cc.new_label();
-                cc.mov(buf, asmjit::x86::ptr(lctx.gpVals.at(ins.args[0]),
-                                             static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
-                                             static_cast<std::uint32_t>(kPtrBytes)));
                 cc.test(buf, buf);
                 cc.jz(zLbl);
                 cc.lea(lctx.gpVals.at(ins.id),
@@ -1035,12 +1169,20 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                 break;
             }
             case IrOp::ArrayLenLoad: {
-                asmjit::x86::Gp buf = cc.new_gp_ptr("ssa_lbuf");
+                const ValueId arrId = ins.args[0];
+                asmjit::x86::Gp buf;
+                auto bit = lctx.cachedArrBuf.find(arrId);
+                if (bit != lctx.cachedArrBuf.end()) {
+                    buf = bit->second;
+                } else {
+                    buf = cc.new_gp_ptr("ssa_lbuf");
+                    cc.mov(buf, asmjit::x86::ptr(lctx.gpVals.at(arrId),
+                                                 static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                                 static_cast<std::uint32_t>(kPtrBytes)));
+                    lctx.cachedArrBuf[arrId] = buf;
+                }
                 asmjit::Label zLbl = cc.new_label();
                 asmjit::Label dLbl = cc.new_label();
-                cc.mov(buf, asmjit::x86::ptr(lctx.gpVals.at(ins.args[0]),
-                                             static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
-                                             static_cast<std::uint32_t>(kPtrBytes)));
                 cc.test(buf, buf);
                 cc.jz(zLbl);
                 cc.mov(lctx.gpVals.at(ins.id),
@@ -1117,6 +1259,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                 break;
             }
             case IrOp::SuspendPoll: {
+                lctx.cachedArrBuf.clear();
                 asmjit::Label skip = cc.new_label();
                 cc.dec(lctx.pollCounter);
                 cc.jnz(skip);
@@ -1190,7 +1333,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         const asmjit::x86::Vec& acc = lctx.xmmVals.at(rl.accPhi);
                         cc.cmp(lenVal, asmjit::imm(8));
                         cc.jb(tryVec4);
-                        cc.lea(lenM, asmjit::x86::ptr(lenVal, -8));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -8);
                         cc.cmp(iv, lenM);
                         cc.ja(tryVec4);
                         cc.bind(vecLoop8);
@@ -1231,7 +1374,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         cc.bind(tryVec4);
                         cc.cmp(lenVal, asmjit::imm(4));
                         cc.jb(skipVec);
-                        cc.lea(lenM, asmjit::x86::ptr(lenVal, -4));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -4);
                         cc.cmp(iv, lenM);
                         cc.ja(skipVec);
                         cc.bind(vecLoop4);
@@ -1256,8 +1399,6 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         asmjit::x86::Vec v1 = cc.new_ymm("v256_a1");
                         asmjit::x86::Vec v2 = cc.new_ymm("v256_a2");
                         asmjit::x86::Vec v3 = cc.new_ymm("v256_a3");
-                        asmjit::x86::Vec vt0 = cc.new_ymm("v256_t0");
-                        asmjit::x86::Vec vt1 = cc.new_ymm("v256_t1");
                         asmjit::x86::Gp hsum = cc.new_gp32("v256_hsum");
                         asmjit::x86::Gp lenM = cc.new_gp32("v256_lm");
                         asmjit::Label tryTail8 = cc.new_label();
@@ -1269,6 +1410,17 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                                 cc.vpcmpeqd(v, v, v);
                             } else {
                                 cc.vpxor(v, v, v);
+                            }
+                        };
+                        auto applyYmmMem = [&](const asmjit::x86::Vec& d, const asmjit::x86::Mem& m) {
+                            if (rl.reduceOp == IrOp::AddI32) {
+                                cc.vpaddd(d, d, m);
+                            } else if (rl.reduceOp == IrOp::XorI32) {
+                                cc.vpxor(d, d, m);
+                            } else if (rl.reduceOp == IrOp::OrI32) {
+                                cc.vpor(d, d, m);
+                            } else {
+                                cc.vpand(d, d, m);
                             }
                         };
                         auto applyYmm = [&](const asmjit::x86::Vec& d, const asmjit::x86::Vec& s) {
@@ -1331,7 +1483,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         resetYmm(v3);
                         cc.cmp(lenVal, asmjit::imm(32));
                         cc.jb(tryTail8);
-                        cc.lea(lenM, asmjit::x86::ptr(lenVal, -32));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -32);
                         cc.cmp(iv, lenM);
                         cc.ja(tryTail8);
                         cc.bind(loop32);
@@ -1340,7 +1492,8 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                             cc.sub(lctx.pollCounter, asmjit::imm(32));
                             cc.jg(skipPoll);
                             cc.mov(lctx.pollCounter, asmjit::imm(pollStride));
-                            foldYmmToAcc(true);
+                            // Fold and drop ymm accumulators before the poll call to avoid 32B alignment spills.
+                            foldYmmToAcc(false);
                             cc.vzeroupper();
                             lctx.SyncFrameState(rl.pollFrameState);
                             asmjit::x86::Gp stop = cc.new_gp32("v256_pstop");
@@ -1353,6 +1506,10 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                             pCall->set_ret(0, stop);
                             cc.test(stop, stop);
                             cc.jnz(lctx.exitLabel);
+                            resetYmm(v0);
+                            resetYmm(v1);
+                            resetYmm(v2);
+                            resetYmm(v3);
                             cc.bind(skipPoll);
                         }
                         if constexpr (kPtrBytes == 8) {
@@ -1360,19 +1517,15 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         } else {
                             cc.mov(idxZ, iv);
                         }
-                        cc.vmovdqu(vt0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 0));
-                        applyYmm(v0, vt0);
-                        cc.vmovdqu(vt1, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 32));
-                        applyYmm(v1, vt1);
-                        cc.vmovdqu(vt0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 64));
-                        applyYmm(v2, vt0);
-                        cc.vmovdqu(vt1, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 96));
-                        applyYmm(v3, vt1);
+                        applyYmmMem(v0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 0));
+                        applyYmmMem(v1, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 32));
+                        applyYmmMem(v2, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 64));
+                        applyYmmMem(v3, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 96));
                         cc.add(iv, asmjit::imm(32));
                         cc.cmp(iv, lenM);
                         cc.jbe(loop32);
                         cc.bind(tryTail8);
-                        cc.lea(lenM, asmjit::x86::ptr(lenVal, -8));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -8);
                         cc.cmp(iv, lenM);
                         cc.ja(foldExit);
                         cc.bind(loop8);
@@ -1381,8 +1534,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         } else {
                             cc.mov(idxZ, iv);
                         }
-                        cc.vmovdqu(vt0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 0));
-                        applyYmm(v0, vt0);
+                        applyYmmMem(v0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 0));
                         cc.add(iv, asmjit::imm(8));
                         cc.cmp(iv, lenM);
                         cc.jbe(loop8);
@@ -1457,7 +1609,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         resetXmm(v3);
                         cc.cmp(lenVal, asmjit::imm(16));
                         cc.jb(tryTail4);
-                        cc.lea(lenM, asmjit::x86::ptr(lenVal, -16));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -16);
                         cc.cmp(iv, lenM);
                         cc.ja(tryTail4);
                         cc.bind(loop16);
@@ -1466,7 +1618,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                             cc.sub(lctx.pollCounter, asmjit::imm(16));
                             cc.jg(skipPoll);
                             cc.mov(lctx.pollCounter, asmjit::imm(pollStride));
-                            foldXmmToAcc(true);
+                            foldXmmToAcc(false);
                             lctx.SyncFrameState(rl.pollFrameState);
                             asmjit::x86::Gp stop = cc.new_gp32("v128_pstop");
                             asmjit::InvokeNode* pCall = nullptr;
@@ -1478,6 +1630,10 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                             pCall->set_ret(0, stop);
                             cc.test(stop, stop);
                             cc.jnz(lctx.exitLabel);
+                            resetXmm(v0);
+                            resetXmm(v1);
+                            resetXmm(v2);
+                            resetXmm(v3);
                             cc.bind(skipPoll);
                         }
                         if constexpr (kPtrBytes == 8) {
@@ -1497,7 +1653,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         cc.cmp(iv, lenM);
                         cc.jbe(loop16);
                         cc.bind(tryTail4);
-                        cc.lea(lenM, asmjit::x86::ptr(lenVal, -4));
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -4);
                         cc.cmp(iv, lenM);
                         cc.ja(foldExit);
                         cc.bind(loop4);
@@ -1531,12 +1687,107 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                     } else {
                         cc.jl(skipUnroll);
                     }
-                    cc.lea(limM4, asmjit::x86::ptr(lim, -4));
+                    ssa_lower_detail::EmitAddImmNoPrefix(cc, limM4, lim, -4);
                     cc.cmp(iv, limM4);
                     if (ul.isUnsignedPred) {
                         cc.ja(skipUnroll);
                     } else {
                         cc.jg(skipUnroll);
+                    }
+                    // Hoist invariant constant-divisor magic multipliers out of the unrolled loop.
+                    std::unordered_map<std::uint64_t, asmjit::x86::Gp> hoistedMagic;
+                    const std::size_t maxHoisted = (kPtrBytes == 8) ? 4u : (ul.carriedPhiNext.size() <= 3u ? 1u : 0u);
+                    for (std::size_t opIdx : ul.bodyOpIndices) {
+                        if (hoistedMagic.size() >= maxHoisted) {
+                            break;
+                        }
+                        const IrInst& bIns = bodyBlk.insts[opIdx];
+                        if (bIns.op != IrOp::DivI32 && bIns.op != IrOp::ModI32 && bIns.op != IrOp::DivU32 &&
+                            bIns.op != IrOp::ModU32) {
+                            continue;
+                        }
+                        auto cit = lctx.constInts.find(bIns.args[1]);
+                        if (cit == lctx.constInts.end()) {
+                            continue;
+                        }
+                        const bool isUnsigned = (bIns.op == IrOp::DivU32 || bIns.op == IrOp::ModU32);
+                        const std::uint32_t rawDiv = static_cast<std::uint32_t>(cit->second);
+                        if (isUnsigned && (rawDiv <= 1u || (rawDiv & (rawDiv - 1u)) == 0u)) {
+                            continue;
+                        }
+                        const std::uint64_t key = (static_cast<std::uint64_t>(isUnsigned ? 1u : 0u) << 32) | rawDiv;
+                        if (hoistedMagic.count(key) != 0) {
+                            continue;
+                        }
+                        asmjit::x86::Gp mReg;
+                        if constexpr (kPtrBytes == 8) {
+                            mReg = cc.new_gp64("su_mag64");
+                            if (isUnsigned) {
+                                const auto mg = ssa_lower_detail::ComputeUnsignedDivMagic(rawDiv);
+                                cc.mov(mReg, asmjit::imm(static_cast<std::uint64_t>(mg.multiplier)));
+                            } else {
+                                const auto mg =
+                                    ssa_lower_detail::ComputeSignedDivMagic(static_cast<std::int32_t>(rawDiv));
+                                cc.mov(mReg, asmjit::imm(static_cast<std::int64_t>(mg.multiplier)));
+                            }
+                        } else {
+                            mReg = cc.new_gp32("su_mag32");
+                            if (isUnsigned) {
+                                const auto mg = ssa_lower_detail::ComputeUnsignedDivMagic(rawDiv);
+                                cc.mov(mReg, asmjit::imm(mg.multiplier));
+                            } else {
+                                const auto mg =
+                                    ssa_lower_detail::ComputeSignedDivMagic(static_cast<std::int32_t>(rawDiv));
+                                cc.mov(mReg, asmjit::imm(mg.multiplier));
+                            }
+                        }
+                        hoistedMagic[key] = mReg;
+                    }
+                    // Keep x86-32 spill-free (8 GPRs total): parallel IVs and multi-acc split only on x64.
+                    const bool parallelIv = (kPtrBytes == 8);
+                    const bool splitIntAcc = (ul.accPhi != kInvalidValue && ul.accNext != kInvalidValue &&
+                                              (ul.accOp == IrOp::AddI32 || ul.accOp == IrOp::XorI32 ||
+                                               ul.accOp == IrOp::OrI32 || ul.accOp == IrOp::AndI32));
+                    const int accLanes = (kPtrBytes == 8) ? 4 : 1;
+                    asmjit::x86::Gp accRegs[4];
+                    auto applyAccOp = [&](const asmjit::x86::Gp& d, const asmjit::x86::Gp& s) {
+                        if (ul.accOp == IrOp::AddI32) {
+                            cc.add(d, s);
+                        } else if (ul.accOp == IrOp::XorI32) {
+                            cc.xor_(d, s);
+                        } else if (ul.accOp == IrOp::OrI32) {
+                            cc.or_(d, s);
+                        } else {
+                            cc.and_(d, s);
+                        }
+                    };
+                    auto resetAccLane = [&](const asmjit::x86::Gp& d) {
+                        if (ul.accOp == IrOp::AndI32) {
+                            cc.mov(d, asmjit::imm(-1));
+                        } else {
+                            cc.xor_(d, d);
+                        }
+                    };
+                    auto foldSplitAcc = [&](bool doReset) {
+                        if (accLanes == 4) {
+                            applyAccOp(accRegs[0], accRegs[1]);
+                            applyAccOp(accRegs[2], accRegs[3]);
+                            applyAccOp(accRegs[0], accRegs[2]);
+                        } else if (accLanes == 2) {
+                            applyAccOp(accRegs[0], accRegs[1]);
+                        }
+                        if (doReset) {
+                            for (int a = 1; a < accLanes; ++a) {
+                                resetAccLane(accRegs[a]);
+                            }
+                        }
+                    };
+                    if (splitIntAcc) {
+                        accRegs[0] = lctx.gpVals.at(ul.accPhi);
+                        for (int a = 1; a < accLanes; ++a) {
+                            accRegs[a] = cc.new_gp32("su_acc");
+                            resetAccLane(accRegs[a]);
+                        }
                     }
                     cc.bind(unrollLoop);
                     if (ul.hasSuspendPoll) {
@@ -1544,6 +1795,9 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         cc.sub(lctx.pollCounter, asmjit::imm(4));
                         cc.jg(skipPoll);
                         cc.mov(lctx.pollCounter, asmjit::imm(pollStride));
+                        if (splitIntAcc) {
+                            foldSplitAcc(true);
+                        }
                         lctx.SyncFrameState(ul.pollFrameState);
                         asmjit::x86::Gp stop = cc.new_gp32("su_pstop");
                         asmjit::InvokeNode* pCall = nullptr;
@@ -1557,10 +1811,26 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         cc.jnz(lctx.exitLabel);
                         cc.bind(skipPoll);
                     }
+                    // On x64 derive iv+1..iv+3 from header iv; on x86-32 step iv in place to avoid spills.
+                    asmjit::x86::Gp ivLanes[4];
+                    ivLanes[0] = iv;
+                    if (parallelIv) {
+                        for (int u = 1; u < 4; ++u) {
+                            ivLanes[u] = cc.new_gp32("su_iv");
+                            ssa_lower_detail::EmitAddImmNoPrefix(cc, ivLanes[u], iv, u);
+                        }
+                    } else {
+                        for (int u = 1; u < 4; ++u) {
+                            ivLanes[u] = iv;
+                        }
+                    }
                     std::unordered_map<ValueId, asmjit::x86::Gp> curGp;
                     std::unordered_map<ValueId, asmjit::x86::Vec> curXmm;
                     for (const auto& [phiId, nxtId] : ul.carriedPhiNext) {
                         (void)nxtId;
+                        if (phiId == ul.ivPhi || (splitIntAcc && phiId == ul.accPhi)) {
+                            continue;
+                        }
                         if (lctx.valTypes.at(phiId) == IrType::F32) {
                             curXmm[phiId] = lctx.xmmVals.at(phiId);
                         } else {
@@ -1597,11 +1867,70 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         }
                         return false;
                     };
+                    bool ivNextUsedInBody = false;
+                    bool ivPhiUsedAfterIvNext = false;
+                    bool seenIvNext = false;
+                    for (std::size_t opIdx : ul.bodyOpIndices) {
+                        const IrInst& bIns = bodyBlk.insts[opIdx];
+                        if (bIns.id == ul.ivNext) {
+                            seenIvNext = true;
+                            continue;
+                        }
+                        for (ValueId a : bIns.args) {
+                            if (a == ul.ivNext) {
+                                ivNextUsedInBody = true;
+                            }
+                            if (seenIvNext && a == ul.ivPhi) {
+                                ivPhiUsedAfterIvNext = true;
+                            }
+                        }
+                    }
+                    const bool stepIvInPlace = (!parallelIv && !ivNextUsedInBody && !ivPhiUsedAfterIvNext);
                     for (int u = 0; u < 4; ++u) {
                         std::unordered_map<ValueId, asmjit::x86::Gp> locGp;
                         std::unordered_map<ValueId, asmjit::x86::Vec> locXmm;
+                        if (parallelIv || stepIvInPlace) {
+                            locGp[ul.ivPhi] = parallelIv ? ivLanes[u] : iv;
+                        }
+                        if (parallelIv && u < 3) {
+                            locGp[ul.ivNext] = ivLanes[u + 1];
+                        }
                         for (std::size_t opIdx : ul.bodyOpIndices) {
                             const IrInst& bIns = bodyBlk.insts[opIdx];
+                            if (bIns.id == ul.ivNext) {
+                                if (parallelIv) {
+                                    if (u == 3 && ivNextUsedInBody) {
+                                        asmjit::x86::Gp iv4 = cc.new_gp32("su_iv4");
+                                        ssa_lower_detail::EmitAddImmNoPrefix(cc, iv4, iv, 4);
+                                        locGp[ul.ivNext] = iv4;
+                                    }
+                                    continue;
+                                }
+                                if (stepIvInPlace) {
+                                    cc.inc(iv);
+                                    continue;
+                                }
+                            }
+                            if (splitIntAcc && bIns.id == ul.accNext) {
+                                const ValueId termId = (bIns.args[0] == ul.accPhi) ? bIns.args[1] : bIns.args[0];
+                                const asmjit::x86::Gp targetAcc = accRegs[u % accLanes];
+                                std::int32_t immTerm = 0;
+                                if (getConstI32(termId, immTerm)) {
+                                    if (ul.accOp == IrOp::AddI32) {
+                                        cc.add(targetAcc, asmjit::imm(immTerm));
+                                    } else if (ul.accOp == IrOp::XorI32) {
+                                        cc.xor_(targetAcc, asmjit::imm(immTerm));
+                                    } else if (ul.accOp == IrOp::OrI32) {
+                                        cc.or_(targetAcc, asmjit::imm(immTerm));
+                                    } else {
+                                        cc.and_(targetAcc, asmjit::imm(immTerm));
+                                    }
+                                } else {
+                                    applyAccOp(targetAcc, resolveGp(termId, locGp));
+                                }
+                                locGp[ul.accNext] = targetAcc;
+                                continue;
+                            }
                             if (bIns.type == IrType::F32) {
                                 asmjit::x86::Vec dst = cc.new_xmm("su_f");
                                 locXmm[bIns.id] = dst;
@@ -1633,7 +1962,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                             switch (bIns.op) {
                             case IrOp::AddI32:
                                 if (getConstI32(bIns.args[1], immR)) {
-                                    cc.lea(dst, asmjit::x86::ptr(resolveGp(bIns.args[0], locGp), immR));
+                                    ssa_lower_detail::EmitAddImmNoPrefix(cc, dst, resolveGp(bIns.args[0], locGp), immR);
                                 } else {
                                     cc.mov(dst, resolveGp(bIns.args[0], locGp));
                                     cc.add(dst, resolveGp(bIns.args[1], locGp));
@@ -1641,7 +1970,8 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                                 break;
                             case IrOp::SubI32:
                                 if (getConstI32(bIns.args[1], immR) && immR != INT_MIN) {
-                                    cc.lea(dst, asmjit::x86::ptr(resolveGp(bIns.args[0], locGp), -immR));
+                                    ssa_lower_detail::EmitAddImmNoPrefix(cc, dst, resolveGp(bIns.args[0], locGp),
+                                                                         -immR);
                                 } else {
                                     cc.mov(dst, resolveGp(bIns.args[0], locGp));
                                     if (getConstI32(bIns.args[1], immR)) {
@@ -1735,18 +2065,26 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                                 cc.movd(dst, resolveXmm(bIns.args[0], locXmm));
                                 break;
                             case IrOp::DivI32:
-                            case IrOp::ModI32:
+                            case IrOp::ModI32: {
                                 (void)getConstI32(bIns.args[1], immR);
+                                const std::uint64_t mKey = static_cast<std::uint32_t>(immR);
+                                auto mit = hoistedMagic.find(mKey);
+                                const asmjit::x86::Gp* mp = (mit != hoistedMagic.end()) ? &mit->second : nullptr;
                                 ssa_lower_detail::EmitConstSignedDivMod(cc, bIns.op == IrOp::ModI32,
-                                                                        resolveGp(bIns.args[0], locGp), immR, dst);
+                                                                        resolveGp(bIns.args[0], locGp), immR, dst, mp);
                                 break;
+                            }
                             case IrOp::DivU32:
-                            case IrOp::ModU32:
+                            case IrOp::ModU32: {
                                 (void)getConstI32(bIns.args[1], immR);
+                                const std::uint64_t mKey = (1ULL << 32) | static_cast<std::uint32_t>(immR);
+                                auto mit = hoistedMagic.find(mKey);
+                                const asmjit::x86::Gp* mp = (mit != hoistedMagic.end()) ? &mit->second : nullptr;
                                 ssa_lower_detail::EmitConstUnsignedDivMod(cc, bIns.op == IrOp::ModU32,
                                                                           resolveGp(bIns.args[0], locGp),
-                                                                          static_cast<std::uint32_t>(immR), dst);
+                                                                          static_cast<std::uint32_t>(immR), dst, mp);
                                 break;
+                            }
                             case IrOp::Cmp: {
                                 const IrType lt = lctx.valTypes.at(bIns.args[0]);
                                 if (lt == IrType::F32) {
@@ -1810,6 +2148,10 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                         std::unordered_map<ValueId, asmjit::x86::Gp> nextGp;
                         std::unordered_map<ValueId, asmjit::x86::Vec> nextXmm;
                         for (const auto& [phiId, nxtId] : ul.carriedPhiNext) {
+                            if (((parallelIv || stepIvInPlace) && phiId == ul.ivPhi) ||
+                                (splitIntAcc && phiId == ul.accPhi)) {
+                                continue;
+                            }
                             if (lctx.valTypes.at(phiId) == IrType::F32) {
                                 nextXmm[phiId] = resolveXmm(nxtId, locXmm);
                             } else {
@@ -1821,17 +2163,27 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                     }
                     for (const auto& [phiId, nxtId] : ul.carriedPhiNext) {
                         (void)nxtId;
+                        if (((parallelIv || stepIvInPlace) && phiId == ul.ivPhi) ||
+                            (splitIntAcc && phiId == ul.accPhi)) {
+                            continue;
+                        }
                         if (lctx.valTypes.at(phiId) == IrType::F32) {
                             cc.movaps(lctx.xmmVals.at(phiId), curXmm.at(phiId));
                         } else {
                             cc.mov(lctx.gpVals.at(phiId), curGp.at(phiId));
                         }
                     }
+                    if (parallelIv) {
+                        cc.add(iv, asmjit::imm(4));
+                    }
                     cc.cmp(iv, limM4);
                     if (ul.isUnsignedPred) {
                         cc.jbe(unrollLoop);
                     } else {
                         cc.jle(unrollLoop);
+                    }
+                    if (splitIntAcc && accLanes > 1) {
+                        foldSplitAcc(false);
                     }
                     cc.bind(skipUnroll);
                 }
@@ -1965,6 +2317,856 @@ bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
         return false;
     }
     return LowerSsaToAsmJit(cc, irFn, analysis, config, caps, stats, codeGeneration, &optStats);
+}
+
+bool EmitThinArraySsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
+                              const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
+                              SsaOptStats* outOptStats) {
+    if (!config.enableThinEntry || !config.arrayAccessFastPath || !config.arrayAccess.IsValid() || func == nullptr ||
+        bc == nullptr || !caps.hasSse2) {
+        return false;
+    }
+    auto* impl = static_cast<asCScriptFunction*>(func);
+    if (impl->funcType != asFUNC_SCRIPT || impl->scriptData == nullptr || impl->objectType != nullptr ||
+        impl->DoesReturnOnStack() || impl->scriptData->tryCatchInfo.GetLength() != 0 ||
+        impl->parameterTypes.GetLength() != 1) {
+        return false;
+    }
+    const asCDataType& pt = impl->parameterTypes[0];
+    if (!pt.IsObjectHandle() || pt.IsReference()) {
+        return false;
+    }
+    const asCObjectType* ot = static_cast<const asCObjectType*>(pt.GetTypeInfo());
+    if (ot == nullptr || ot->GetName() == nullptr || config.arrayAccess.templateName != ot->GetName() ||
+        ot->templateSubTypes.GetLength() != 1) {
+        return false;
+    }
+    const asCDataType& sub = ot->templateSubTypes[0];
+    if (sub.IsObject() || sub.IsObjectHandle() || sub.IsReference() || sub.GetSizeInMemoryBytes() != 4) {
+        return false;
+    }
+    const asCDataType& rt = impl->returnType;
+    if (rt.GetTokenType() == ttVoid || rt.IsObject() || rt.IsObjectHandle() || rt.IsReference() || rt.IsDoubleType() ||
+        rt.GetSizeInMemoryBytes() != 4) {
+        return false;
+    }
+
+    IrFunction irFn;
+    if (!BuildSsaFromBytecode(func, bc, analysis, config, irFn) || irFn.hasCalls || irFn.isVoidReturn) {
+        return false;
+    }
+    SsaOptStats localStats;
+    SsaOptStats& optStats = (outOptStats != nullptr) ? *outOptStats : localStats;
+    RunSsaOptPasses(irFn, config, &optStats);
+    if (!IsSsaProfitable(irFn, optStats, analysis)) {
+        return false;
+    }
+    std::string err;
+    if (!VerifySsaFunction(irFn, err) || irFn.blocks.empty() || irFn.idom.size() != irFn.blocks.size()) {
+        return false;
+    }
+
+    // Reject polls, OSR dispatch, and writes so any bail returns cleanly with zero side effects.
+    for (const auto& blk : irFn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (ins.isDead) {
+                continue;
+            }
+            switch (ins.op) {
+            case IrOp::ConstI32:
+            case IrOp::ConstF32:
+            case IrOp::Phi:
+            case IrOp::AddI32:
+            case IrOp::SubI32:
+            case IrOp::MulI32:
+            case IrOp::AndI32:
+            case IrOp::OrI32:
+            case IrOp::XorI32:
+            case IrOp::ShlI32:
+            case IrOp::ShrI32:
+            case IrOp::SarI32:
+            case IrOp::NegI32:
+            case IrOp::NotI32:
+            case IrOp::AddF32:
+            case IrOp::SubF32:
+            case IrOp::MulF32:
+            case IrOp::DivF32:
+            case IrOp::NegF32:
+            case IrOp::Cmp:
+            case IrOp::NullCheck:
+            case IrOp::FreeSlot:
+            case IrOp::ArrayDataLoad:
+            case IrOp::ArrayLenLoad:
+            case IrOp::BoundsCheck:
+            case IrOp::LoadElem32:
+            case IrOp::Jump:
+            case IrOp::BranchCond:
+            case IrOp::Return:
+                break;
+            case IrOp::LoadSlotPtr:
+                if (ins.imm != 0) {
+                    return false;
+                }
+                break;
+            default:
+                return false;
+            }
+        }
+    }
+
+    asmjit::FuncNode* fnNode = cc.add_func(asmjit::FuncSignature::build<std::uint32_t, void*, std::uint32_t*>());
+    asmjit::x86::Gp arrArg = cc.new_gp_ptr("ta_arr");
+    asmjit::x86::Gp outRet = cc.new_gp_ptr("ta_out");
+    fnNode->set_arg(0, arrArg);
+    fnNode->set_arg(1, outRet);
+
+    asmjit::Label bailLabel = cc.new_label();
+    asmjit::Label exitLabel = cc.new_label();
+    asmjit::x86::Gp retCode = cc.new_gp32("ta_rc");
+    cc.test(arrArg, arrArg);
+    cc.jz(bailLabel);
+
+    std::vector<asmjit::Label> blockLabels(irFn.blocks.size());
+    for (std::size_t i = 0; i < irFn.blocks.size(); ++i) {
+        blockLabels[i] = cc.new_label();
+    }
+
+    std::unordered_map<ValueId, asmjit::x86::Gp> gpVals;
+    std::unordered_map<ValueId, asmjit::x86::Vec> xmmVals;
+    std::unordered_map<ValueId, IrType> valTypes;
+    std::unordered_map<ValueId, std::int64_t> constInts;
+    std::unordered_set<ValueId> immFolded;
+    std::unordered_map<ValueId, const IrInst*> defInsts;
+    std::unordered_map<ValueId, bool> canFoldImm;
+
+    for (const auto& blk : irFn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (ins.isDead || ins.id == kInvalidValue) {
+                continue;
+            }
+            valTypes[ins.id] = ins.type;
+            defInsts[ins.id] = &ins;
+            if (ins.op == IrOp::ConstI32) {
+                constInts[ins.id] = ins.imm;
+                canFoldImm[ins.id] = true;
+            }
+        }
+    }
+    auto disallowImm = [&](ValueId v) {
+        auto it = canFoldImm.find(v);
+        if (it != canFoldImm.end()) {
+            it->second = false;
+        }
+    };
+    for (const auto& blk : irFn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (ins.isDead) {
+                continue;
+            }
+            for (const auto& [pb, pv] : ins.phiIn) {
+                (void)pb;
+                disallowImm(pv);
+            }
+            const bool rhsImmOk =
+                (ins.op == IrOp::AddI32 || ins.op == IrOp::SubI32 || ins.op == IrOp::MulI32 || ins.op == IrOp::AndI32 ||
+                 ins.op == IrOp::OrI32 || ins.op == IrOp::XorI32 || ins.op == IrOp::ShlI32 || ins.op == IrOp::ShrI32 ||
+                 ins.op == IrOp::SarI32 || ins.op == IrOp::Cmp);
+            for (std::size_t ai = 0; ai < ins.args.size(); ++ai) {
+                if (ai == 1 && rhsImmOk && (ins.op != IrOp::Cmp || valTypes.at(ins.args[0]) == IrType::I32)) {
+                    continue;
+                }
+                disallowImm(ins.args[ai]);
+            }
+        }
+    }
+    for (const auto& [vid, ok] : canFoldImm) {
+        if (ok) {
+            immFolded.insert(vid);
+        }
+    }
+
+    std::vector<std::pair<ValueId, ValueId>> nullAliases;
+    for (const auto& blk : irFn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (ins.isDead || ins.id == kInvalidValue || immFolded.count(ins.id) != 0) {
+                continue;
+            }
+            if (ins.op == IrOp::LoadSlotPtr && ins.imm == 0) {
+                gpVals[ins.id] = arrArg;
+                continue;
+            }
+            if (ins.op == IrOp::NullCheck && ins.args.size() == 1) {
+                nullAliases.push_back({ins.id, ins.args[0]});
+                continue;
+            }
+            if (ins.type == IrType::F32) {
+                xmmVals[ins.id] = cc.new_xmm("ta_f");
+            } else if (ins.type == IrType::Ptr) {
+                gpVals[ins.id] = cc.new_gp_ptr("ta_p");
+            } else {
+                gpVals[ins.id] = cc.new_gp32("ta_i");
+            }
+        }
+    }
+    for (const auto& [dstId, srcId] : nullAliases) {
+        ValueId root = srcId;
+        std::size_t guard = 0;
+        while (gpVals.find(root) == gpVals.end() && guard++ < nullAliases.size()) {
+            auto dit = defInsts.find(root);
+            if (dit == defInsts.end() || dit->second->op != IrOp::NullCheck || dit->second->args.size() != 1) {
+                break;
+            }
+            root = dit->second->args[0];
+        }
+        gpVals[dstId] = (gpVals.find(root) != gpVals.end()) ? gpVals[root] : arrArg;
+    }
+
+    std::unordered_map<BlockId, const SsaReductionLoop*> reductionByPreheader;
+    for (const auto& rl : irFn.reductionLoops) {
+        reductionByPreheader[rl.preheader] = &rl;
+    }
+    std::vector<BlockId> nextReachable(irFn.blocks.size(), kInvalidBlock);
+    {
+        BlockId nextLive = kInvalidBlock;
+        for (std::size_t bi = irFn.blocks.size(); bi-- > 0;) {
+            nextReachable[bi] = nextLive;
+            if (irFn.idom[bi] != kInvalidBlock) {
+                nextLive = static_cast<BlockId>(bi);
+            }
+        }
+    }
+    std::unordered_map<ValueId, std::size_t> useCount;
+    for (const auto& blk : irFn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (ins.isDead) {
+                continue;
+            }
+            for (ValueId a : ins.args) {
+                ++useCount[a];
+            }
+            for (const auto& [pb, pv] : ins.phiIn) {
+                (void)pb;
+                ++useCount[pv];
+            }
+        }
+    }
+    std::unordered_set<ValueId> fusedCmps;
+    for (const auto& blk : irFn.blocks) {
+        for (const auto& ins : blk.insts) {
+            if (!ins.isDead && ins.op == IrOp::BranchCond && ins.args.size() == 1) {
+                auto dit = defInsts.find(ins.args[0]);
+                if (dit != defInsts.end() && dit->second->op == IrOp::Cmp && useCount[ins.args[0]] == 1) {
+                    fusedCmps.insert(ins.args[0]);
+                }
+            }
+        }
+    }
+
+    auto emitPhiMoves = [&](BlockId fromBlk, BlockId toBlk) {
+        const IrBlock& dst = irFn.blocks[toBlk];
+        for (const auto& ins : dst.insts) {
+            if (ins.isDead) {
+                continue;
+            }
+            if (ins.op != IrOp::Phi) {
+                break;
+            }
+            for (const auto& [pb, pv] : ins.phiIn) {
+                if (pb == fromBlk && pv != ins.id) {
+                    if (ins.type == IrType::F32) {
+                        cc.movaps(xmmVals.at(ins.id), xmmVals.at(pv));
+                    } else {
+                        cc.mov(gpVals.at(ins.id), gpVals.at(pv));
+                    }
+                    break;
+                }
+            }
+        }
+    };
+    auto hasPhiMoves = [&](BlockId fromBlk, BlockId toBlk) -> bool {
+        const IrBlock& dst = irFn.blocks[toBlk];
+        for (const auto& ins : dst.insts) {
+            if (ins.isDead) {
+                continue;
+            }
+            if (ins.op != IrOp::Phi) {
+                break;
+            }
+            for (const auto& [pb, pv] : ins.phiIn) {
+                if (pb == fromBlk && pv != ins.id) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    auto emitCondJmp = [&](IrCmpPred pred, const asmjit::Label& tLbl, const asmjit::Label& fLbl, bool emitFalse) {
+        switch (pred) {
+        case IrCmpPred::Eq:
+            cc.je(tLbl);
+            break;
+        case IrCmpPred::Ne:
+            cc.jne(tLbl);
+            break;
+        case IrCmpPred::Slt:
+            cc.jl(tLbl);
+            break;
+        case IrCmpPred::Sle:
+            cc.jle(tLbl);
+            break;
+        case IrCmpPred::Sgt:
+            cc.jg(tLbl);
+            break;
+        case IrCmpPred::Sge:
+            cc.jge(tLbl);
+            break;
+        case IrCmpPred::Ult:
+            cc.jb(tLbl);
+            break;
+        case IrCmpPred::Ule:
+            cc.jbe(tLbl);
+            break;
+        case IrCmpPred::Ugt:
+            cc.ja(tLbl);
+            break;
+        default:
+            cc.jae(tLbl);
+            break;
+        }
+        if (emitFalse) {
+            cc.jmp(fLbl);
+        }
+    };
+
+    std::unordered_map<ValueId, asmjit::x86::Gp> cachedArrBuf;
+    for (std::size_t bi = 0; bi < irFn.blocks.size(); ++bi) {
+        if (irFn.idom[bi] == kInvalidBlock) {
+            continue;
+        }
+        cachedArrBuf.clear();
+        const IrBlock& blk = irFn.blocks[bi];
+        cc.bind(blockLabels[bi]);
+        for (const auto& ins : blk.insts) {
+            if (ins.isDead || ins.op == IrOp::Phi || ins.op == IrOp::FreeSlot || ins.op == IrOp::LoadSlotPtr ||
+                fusedCmps.count(ins.id) != 0 || immFolded.count(ins.id) != 0) {
+                continue;
+            }
+            switch (ins.op) {
+            case IrOp::ConstI32:
+                cc.mov(gpVals.at(ins.id), asmjit::imm(static_cast<std::int32_t>(ins.imm)));
+                break;
+            case IrOp::ConstF32: {
+                asmjit::x86::Gp bits = cc.new_gp32("ta_cfb");
+                cc.mov(bits, asmjit::imm(static_cast<std::uint32_t>(ins.imm)));
+                cc.movd(xmmVals.at(ins.id), bits);
+                break;
+            }
+            case IrOp::NullCheck: {
+                const asmjit::x86::Gp& p = gpVals.at(ins.args[0]);
+                if (p.id() != arrArg.id()) {
+                    cc.test(p, p);
+                    cc.jz(bailLabel);
+                }
+                break;
+            }
+            case IrOp::ArrayDataLoad:
+            case IrOp::ArrayLenLoad: {
+                const ValueId arrId = ins.args[0];
+                asmjit::x86::Gp buf;
+                auto bit = cachedArrBuf.find(arrId);
+                if (bit != cachedArrBuf.end()) {
+                    buf = bit->second;
+                } else {
+                    buf = cc.new_gp_ptr("ta_abuf");
+                    cc.mov(buf, asmjit::x86::ptr(gpVals.at(arrId),
+                                                 static_cast<std::int32_t>(config.arrayAccess.bufferOffset),
+                                                 static_cast<std::uint32_t>(kPtrBytes)));
+                    cachedArrBuf[arrId] = buf;
+                }
+                asmjit::Label zLbl = cc.new_label();
+                asmjit::Label dLbl = cc.new_label();
+                cc.test(buf, buf);
+                cc.jz(zLbl);
+                if (ins.op == IrOp::ArrayDataLoad) {
+                    cc.lea(gpVals.at(ins.id),
+                           asmjit::x86::ptr(buf, static_cast<std::int32_t>(config.arrayAccess.dataOffset)));
+                } else {
+                    cc.mov(gpVals.at(ins.id),
+                           asmjit::x86::dword_ptr(buf, static_cast<std::int32_t>(config.arrayAccess.countOffset)));
+                }
+                cc.jmp(dLbl);
+                cc.bind(zLbl);
+                cc.xor_(gpVals.at(ins.id), gpVals.at(ins.id));
+                cc.bind(dLbl);
+                break;
+            }
+            case IrOp::BoundsCheck:
+                cc.cmp(gpVals.at(ins.args[0]), gpVals.at(ins.args[1]));
+                cc.jae(bailLabel);
+                break;
+            case IrOp::LoadElem32: {
+                asmjit::x86::Gp idxZ = cc.new_gp_ptr("ta_eiz");
+                if constexpr (kPtrBytes == 8) {
+                    cc.mov(idxZ.r32(), gpVals.at(ins.args[1]));
+                } else {
+                    cc.mov(idxZ, gpVals.at(ins.args[1]));
+                }
+                const asmjit::x86::Mem mem = asmjit::x86::dword_ptr(gpVals.at(ins.args[0]), idxZ, 2u, 0);
+                if (ins.type == IrType::F32) {
+                    cc.movss(xmmVals.at(ins.id), mem);
+                } else {
+                    cc.mov(gpVals.at(ins.id), mem);
+                }
+                break;
+            }
+            case IrOp::AddI32:
+            case IrOp::SubI32:
+            case IrOp::MulI32:
+            case IrOp::AndI32:
+            case IrOp::OrI32:
+            case IrOp::XorI32: {
+                const asmjit::x86::Gp& dst = gpVals.at(ins.id);
+                if (immFolded.count(ins.args[1]) != 0) {
+                    const std::int32_t rv = static_cast<std::int32_t>(constInts.at(ins.args[1]));
+                    if (ins.op == IrOp::AddI32) {
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, dst, gpVals.at(ins.args[0]), rv);
+                    } else if (ins.op == IrOp::SubI32 && rv != INT_MIN) {
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, dst, gpVals.at(ins.args[0]), -rv);
+                    } else if (ins.op == IrOp::MulI32) {
+                        cc.imul(dst, gpVals.at(ins.args[0]), asmjit::imm(rv));
+                    } else {
+                        cc.mov(dst, gpVals.at(ins.args[0]));
+                        if (ins.op == IrOp::SubI32) {
+                            cc.sub(dst, asmjit::imm(rv));
+                        } else if (ins.op == IrOp::AndI32) {
+                            cc.and_(dst, asmjit::imm(rv));
+                        } else if (ins.op == IrOp::OrI32) {
+                            cc.or_(dst, asmjit::imm(rv));
+                        } else {
+                            cc.xor_(dst, asmjit::imm(rv));
+                        }
+                    }
+                    break;
+                }
+                cc.mov(dst, gpVals.at(ins.args[0]));
+                const asmjit::x86::Gp& rhs = gpVals.at(ins.args[1]);
+                if (ins.op == IrOp::AddI32) {
+                    cc.add(dst, rhs);
+                } else if (ins.op == IrOp::SubI32) {
+                    cc.sub(dst, rhs);
+                } else if (ins.op == IrOp::MulI32) {
+                    cc.imul(dst, rhs);
+                } else if (ins.op == IrOp::AndI32) {
+                    cc.and_(dst, rhs);
+                } else if (ins.op == IrOp::OrI32) {
+                    cc.or_(dst, rhs);
+                } else {
+                    cc.xor_(dst, rhs);
+                }
+                break;
+            }
+            case IrOp::ShlI32:
+            case IrOp::ShrI32:
+            case IrOp::SarI32: {
+                const asmjit::x86::Gp& dst = gpVals.at(ins.id);
+                cc.mov(dst, gpVals.at(ins.args[0]));
+                if (immFolded.count(ins.args[1]) != 0) {
+                    const std::uint32_t sh = static_cast<std::uint32_t>(constInts.at(ins.args[1])) & 31u;
+                    if (ins.op == IrOp::ShlI32) {
+                        cc.shl(dst, asmjit::imm(sh));
+                    } else if (ins.op == IrOp::ShrI32) {
+                        cc.shr(dst, asmjit::imm(sh));
+                    } else {
+                        cc.sar(dst, asmjit::imm(sh));
+                    }
+                } else {
+                    asmjit::x86::Gp cnt = cc.new_gp32("ta_shc");
+                    cc.mov(cnt, gpVals.at(ins.args[1]));
+                    if (ins.op == IrOp::ShlI32) {
+                        cc.shl(dst, cnt);
+                    } else if (ins.op == IrOp::ShrI32) {
+                        cc.shr(dst, cnt);
+                    } else {
+                        cc.sar(dst, cnt);
+                    }
+                }
+                break;
+            }
+            case IrOp::NegI32:
+                cc.mov(gpVals.at(ins.id), gpVals.at(ins.args[0]));
+                cc.neg(gpVals.at(ins.id));
+                break;
+            case IrOp::NotI32:
+                cc.mov(gpVals.at(ins.id), gpVals.at(ins.args[0]));
+                cc.not_(gpVals.at(ins.id));
+                break;
+            case IrOp::AddF32:
+            case IrOp::SubF32:
+            case IrOp::MulF32:
+            case IrOp::DivF32: {
+                const asmjit::x86::Vec& dst = xmmVals.at(ins.id);
+                cc.movaps(dst, xmmVals.at(ins.args[0]));
+                const asmjit::x86::Vec& rhs = xmmVals.at(ins.args[1]);
+                if (ins.op == IrOp::AddF32) {
+                    cc.addss(dst, rhs);
+                } else if (ins.op == IrOp::SubF32) {
+                    cc.subss(dst, rhs);
+                } else if (ins.op == IrOp::MulF32) {
+                    cc.mulss(dst, rhs);
+                } else {
+                    cc.divss(dst, rhs);
+                }
+                break;
+            }
+            case IrOp::NegF32: {
+                asmjit::x86::Gp b = cc.new_gp32("ta_nf");
+                cc.movd(b, xmmVals.at(ins.args[0]));
+                cc.xor_(b, asmjit::imm(0x80000000u));
+                cc.movd(xmmVals.at(ins.id), b);
+                break;
+            }
+            case IrOp::Jump: {
+                const BlockId tgt = blk.succs[0];
+                emitPhiMoves(static_cast<BlockId>(bi), tgt);
+                auto rit = reductionByPreheader.find(static_cast<BlockId>(bi));
+                if (rit != reductionByPreheader.end() && rit->second->header == tgt) {
+                    const SsaReductionLoop& rl = *rit->second;
+                    const asmjit::x86::Gp& dataPtr = gpVals.at(rl.dataPtr);
+                    const asmjit::x86::Gp& lenVal = gpVals.at(rl.lenVal);
+                    const asmjit::x86::Gp& iv = gpVals.at(rl.ivPhi);
+                    asmjit::Label skipVec = cc.new_label();
+                    asmjit::x86::Gp idxZ = cc.new_gp_ptr("ta_vidx");
+                    if (rl.reduceOp == IrOp::AddF32) {
+                        asmjit::Label vecLoop8 = cc.new_label();
+                        asmjit::Label tryVec4 = cc.new_label();
+                        asmjit::Label vecLoop4 = cc.new_label();
+                        asmjit::x86::Gp lenM = cc.new_gp32("ta_lmf");
+                        const asmjit::x86::Vec& acc = xmmVals.at(rl.accPhi);
+                        cc.cmp(lenVal, asmjit::imm(8));
+                        cc.jb(tryVec4);
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -8);
+                        cc.cmp(iv, lenM);
+                        cc.ja(tryVec4);
+                        cc.bind(vecLoop8);
+                        if constexpr (kPtrBytes == 8) {
+                            cc.mov(idxZ.r32(), iv);
+                        } else {
+                            cc.mov(idxZ, iv);
+                        }
+                        for (int off = 0; off < 32; off += 4) {
+                            cc.addss(acc, asmjit::x86::dword_ptr(dataPtr, idxZ, 2u, off));
+                        }
+                        cc.add(iv, asmjit::imm(8));
+                        cc.cmp(iv, lenM);
+                        cc.jbe(vecLoop8);
+                        cc.bind(tryVec4);
+                        cc.cmp(lenVal, asmjit::imm(4));
+                        cc.jb(skipVec);
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -4);
+                        cc.cmp(iv, lenM);
+                        cc.ja(skipVec);
+                        cc.bind(vecLoop4);
+                        if constexpr (kPtrBytes == 8) {
+                            cc.mov(idxZ.r32(), iv);
+                        } else {
+                            cc.mov(idxZ, iv);
+                        }
+                        for (int off = 0; off < 16; off += 4) {
+                            cc.addss(acc, asmjit::x86::dword_ptr(dataPtr, idxZ, 2u, off));
+                        }
+                        cc.add(iv, asmjit::imm(4));
+                        cc.cmp(iv, lenM);
+                        cc.jbe(vecLoop4);
+                    } else if (caps.hasAvx2 && config.allowAvx2) {
+                        const asmjit::x86::Gp& acc = gpVals.at(rl.accPhi);
+                        asmjit::x86::Vec v0 = cc.new_ymm("ta_y0");
+                        asmjit::x86::Vec v1 = cc.new_ymm("ta_y1");
+                        asmjit::x86::Vec v2 = cc.new_ymm("ta_y2");
+                        asmjit::x86::Vec v3 = cc.new_ymm("ta_y3");
+                        asmjit::x86::Gp hsum = cc.new_gp32("ta_hs");
+                        asmjit::x86::Gp lenM = cc.new_gp32("ta_lm");
+                        asmjit::Label tryTail8 = cc.new_label();
+                        asmjit::Label loop32 = cc.new_label();
+                        asmjit::Label loop8 = cc.new_label();
+                        asmjit::Label foldExit = cc.new_label();
+                        auto resetYmm = [&](const asmjit::x86::Vec& v) {
+                            if (rl.reduceOp == IrOp::AndI32) {
+                                cc.vpcmpeqd(v, v, v);
+                            } else {
+                                cc.vpxor(v, v, v);
+                            }
+                        };
+                        auto applyYmmMem = [&](const asmjit::x86::Vec& d, const asmjit::x86::Mem& m) {
+                            if (rl.reduceOp == IrOp::AddI32) {
+                                cc.vpaddd(d, d, m);
+                            } else if (rl.reduceOp == IrOp::XorI32) {
+                                cc.vpxor(d, d, m);
+                            } else if (rl.reduceOp == IrOp::OrI32) {
+                                cc.vpor(d, d, m);
+                            } else {
+                                cc.vpand(d, d, m);
+                            }
+                        };
+                        auto applyYmm = [&](const asmjit::x86::Vec& d, const asmjit::x86::Vec& s) {
+                            if (rl.reduceOp == IrOp::AddI32) {
+                                cc.vpaddd(d, d, s);
+                            } else if (rl.reduceOp == IrOp::XorI32) {
+                                cc.vpxor(d, d, s);
+                            } else if (rl.reduceOp == IrOp::OrI32) {
+                                cc.vpor(d, d, s);
+                            } else {
+                                cc.vpand(d, d, s);
+                            }
+                        };
+                        cc.cmp(lenVal, asmjit::imm(8));
+                        cc.jb(skipVec);
+                        resetYmm(v0);
+                        resetYmm(v1);
+                        resetYmm(v2);
+                        resetYmm(v3);
+                        cc.cmp(lenVal, asmjit::imm(32));
+                        cc.jb(tryTail8);
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -32);
+                        cc.cmp(iv, lenM);
+                        cc.ja(tryTail8);
+                        cc.bind(loop32);
+                        if constexpr (kPtrBytes == 8) {
+                            cc.mov(idxZ.r32(), iv);
+                        } else {
+                            cc.mov(idxZ, iv);
+                        }
+                        applyYmmMem(v0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 0));
+                        applyYmmMem(v1, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 32));
+                        applyYmmMem(v2, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 64));
+                        applyYmmMem(v3, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 96));
+                        cc.add(iv, asmjit::imm(32));
+                        cc.cmp(iv, lenM);
+                        cc.jbe(loop32);
+                        cc.bind(tryTail8);
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -8);
+                        cc.cmp(iv, lenM);
+                        cc.ja(foldExit);
+                        cc.bind(loop8);
+                        if constexpr (kPtrBytes == 8) {
+                            cc.mov(idxZ.r32(), iv);
+                        } else {
+                            cc.mov(idxZ, iv);
+                        }
+                        applyYmmMem(v0, asmjit::x86::ymmword_ptr(dataPtr, idxZ, 2u, 0));
+                        cc.add(iv, asmjit::imm(8));
+                        cc.cmp(iv, lenM);
+                        cc.jbe(loop8);
+                        cc.bind(foldExit);
+                        applyYmm(v0, v1);
+                        applyYmm(v2, v3);
+                        applyYmm(v0, v2);
+                        asmjit::x86::Vec lo = v0.xmm();
+                        asmjit::x86::Vec hi = cc.new_xmm("ta_hi");
+                        asmjit::x86::Vec sh = cc.new_xmm("ta_sh");
+                        cc.vextracti128(hi, v0, asmjit::imm(1));
+                        applyYmm(lo, hi);
+                        cc.vpshufd(sh, lo, asmjit::imm(0x4E));
+                        applyYmm(lo, sh);
+                        cc.vpshufd(sh, lo, asmjit::imm(0xB1));
+                        applyYmm(lo, sh);
+                        cc.vmovd(hsum, lo);
+                        if (rl.reduceOp == IrOp::AddI32) {
+                            cc.add(acc, hsum);
+                        } else if (rl.reduceOp == IrOp::XorI32) {
+                            cc.xor_(acc, hsum);
+                        } else if (rl.reduceOp == IrOp::OrI32) {
+                            cc.or_(acc, hsum);
+                        } else {
+                            cc.and_(acc, hsum);
+                        }
+                        cc.vzeroupper();
+                    } else {
+                        const asmjit::x86::Gp& acc = gpVals.at(rl.accPhi);
+                        asmjit::x86::Vec v0 = cc.new_xmm("ta_x0");
+                        asmjit::x86::Vec v1 = cc.new_xmm("ta_x1");
+                        asmjit::x86::Vec v2 = cc.new_xmm("ta_x2");
+                        asmjit::x86::Vec v3 = cc.new_xmm("ta_x3");
+                        asmjit::x86::Vec vt0 = cc.new_xmm("ta_xt0");
+                        asmjit::x86::Vec vt1 = cc.new_xmm("ta_xt1");
+                        asmjit::x86::Gp hsum = cc.new_gp32("ta_hs");
+                        asmjit::x86::Gp lenM = cc.new_gp32("ta_lm");
+                        asmjit::Label tryTail4 = cc.new_label();
+                        asmjit::Label loop16 = cc.new_label();
+                        asmjit::Label loop4 = cc.new_label();
+                        asmjit::Label foldExit = cc.new_label();
+                        auto resetXmm = [&](const asmjit::x86::Vec& v) {
+                            if (rl.reduceOp == IrOp::AndI32) {
+                                cc.pcmpeqd(v, v);
+                            } else {
+                                cc.pxor(v, v);
+                            }
+                        };
+                        auto applyXmm = [&](const asmjit::x86::Vec& d, const asmjit::x86::Vec& s) {
+                            if (rl.reduceOp == IrOp::AddI32) {
+                                cc.paddd(d, s);
+                            } else if (rl.reduceOp == IrOp::XorI32) {
+                                cc.pxor(d, s);
+                            } else if (rl.reduceOp == IrOp::OrI32) {
+                                cc.por(d, s);
+                            } else {
+                                cc.pand(d, s);
+                            }
+                        };
+                        cc.cmp(lenVal, asmjit::imm(4));
+                        cc.jb(skipVec);
+                        resetXmm(v0);
+                        resetXmm(v1);
+                        resetXmm(v2);
+                        resetXmm(v3);
+                        cc.cmp(lenVal, asmjit::imm(16));
+                        cc.jb(tryTail4);
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -16);
+                        cc.cmp(iv, lenM);
+                        cc.ja(tryTail4);
+                        cc.bind(loop16);
+                        if constexpr (kPtrBytes == 8) {
+                            cc.mov(idxZ.r32(), iv);
+                        } else {
+                            cc.mov(idxZ, iv);
+                        }
+                        cc.movdqu(vt0, asmjit::x86::xmmword_ptr(dataPtr, idxZ, 2u, 0));
+                        applyXmm(v0, vt0);
+                        cc.movdqu(vt1, asmjit::x86::xmmword_ptr(dataPtr, idxZ, 2u, 16));
+                        applyXmm(v1, vt1);
+                        cc.movdqu(vt0, asmjit::x86::xmmword_ptr(dataPtr, idxZ, 2u, 32));
+                        applyXmm(v2, vt0);
+                        cc.movdqu(vt1, asmjit::x86::xmmword_ptr(dataPtr, idxZ, 2u, 48));
+                        applyXmm(v3, vt1);
+                        cc.add(iv, asmjit::imm(16));
+                        cc.cmp(iv, lenM);
+                        cc.jbe(loop16);
+                        cc.bind(tryTail4);
+                        ssa_lower_detail::EmitAddImmNoPrefix(cc, lenM, lenVal, -4);
+                        cc.cmp(iv, lenM);
+                        cc.ja(foldExit);
+                        cc.bind(loop4);
+                        if constexpr (kPtrBytes == 8) {
+                            cc.mov(idxZ.r32(), iv);
+                        } else {
+                            cc.mov(idxZ, iv);
+                        }
+                        cc.movdqu(vt0, asmjit::x86::xmmword_ptr(dataPtr, idxZ, 2u, 0));
+                        applyXmm(v0, vt0);
+                        cc.add(iv, asmjit::imm(4));
+                        cc.cmp(iv, lenM);
+                        cc.jbe(loop4);
+                        cc.bind(foldExit);
+                        applyXmm(v0, v1);
+                        applyXmm(v2, v3);
+                        applyXmm(v0, v2);
+                        cc.pshufd(vt0, v0, asmjit::imm(0x4E));
+                        applyXmm(v0, vt0);
+                        cc.pshufd(vt0, v0, asmjit::imm(0xB1));
+                        applyXmm(v0, vt0);
+                        cc.movd(hsum, v0);
+                        if (rl.reduceOp == IrOp::AddI32) {
+                            cc.add(acc, hsum);
+                        } else if (rl.reduceOp == IrOp::XorI32) {
+                            cc.xor_(acc, hsum);
+                        } else if (rl.reduceOp == IrOp::OrI32) {
+                            cc.or_(acc, hsum);
+                        } else {
+                            cc.and_(acc, hsum);
+                        }
+                    }
+                    cc.bind(skipVec);
+                }
+                if (tgt != nextReachable[bi]) {
+                    cc.jmp(blockLabels[tgt]);
+                }
+                break;
+            }
+            case IrOp::BranchCond: {
+                const BlockId tBlk = blk.succs[0];
+                const BlockId fBlk = blk.succs[1];
+                const bool tMoves = hasPhiMoves(static_cast<BlockId>(bi), tBlk);
+                const bool fMoves = hasPhiMoves(static_cast<BlockId>(bi), fBlk);
+                const bool fFall = (!tMoves && !fMoves && fBlk == nextReachable[bi]);
+                asmjit::Label tEdge = tMoves ? cc.new_label() : blockLabels[tBlk];
+                asmjit::Label fEdge = fMoves ? cc.new_label() : blockLabels[fBlk];
+                if (fusedCmps.count(ins.args[0]) != 0) {
+                    const IrInst* cmp = defInsts.at(ins.args[0]);
+                    if (valTypes.at(cmp->args[0]) == IrType::F32) {
+                        cc.ucomiss(xmmVals.at(cmp->args[0]), xmmVals.at(cmp->args[1]));
+                        if (cmp->pred == IrCmpPred::Fgt) {
+                            cc.jp(tEdge);
+                            cc.ja(tEdge);
+                        } else if (cmp->pred == IrCmpPred::Fle) {
+                            cc.jp(fEdge);
+                            cc.jbe(tEdge);
+                        } else if (cmp->pred == IrCmpPred::Flt) {
+                            cc.jp(fEdge);
+                            cc.jb(tEdge);
+                        } else if (cmp->pred == IrCmpPred::Fge) {
+                            cc.jp(tEdge);
+                            cc.jae(tEdge);
+                        } else if (cmp->pred == IrCmpPred::Feq) {
+                            cc.jp(fEdge);
+                            cc.je(tEdge);
+                        } else {
+                            cc.jp(tEdge);
+                            cc.jne(tEdge);
+                        }
+                        if (!fFall) {
+                            cc.jmp(fEdge);
+                        }
+                    } else if (immFolded.count(cmp->args[1]) != 0) {
+                        cc.cmp(gpVals.at(cmp->args[0]),
+                               asmjit::imm(static_cast<std::int32_t>(constInts.at(cmp->args[1]))));
+                        emitCondJmp(cmp->pred, tEdge, fEdge, !fFall);
+                    } else {
+                        cc.cmp(gpVals.at(cmp->args[0]), gpVals.at(cmp->args[1]));
+                        emitCondJmp(cmp->pred, tEdge, fEdge, !fFall);
+                    }
+                } else {
+                    cc.test(gpVals.at(ins.args[0]), gpVals.at(ins.args[0]));
+                    cc.jnz(tEdge);
+                    if (!fFall) {
+                        cc.jmp(fEdge);
+                    }
+                }
+                if (tMoves) {
+                    cc.bind(tEdge);
+                    emitPhiMoves(static_cast<BlockId>(bi), tBlk);
+                    cc.jmp(blockLabels[tBlk]);
+                }
+                if (fMoves) {
+                    cc.bind(fEdge);
+                    emitPhiMoves(static_cast<BlockId>(bi), fBlk);
+                    if (fBlk != nextReachable[bi]) {
+                        cc.jmp(blockLabels[fBlk]);
+                    }
+                }
+                break;
+            }
+            case IrOp::Return: {
+                const ValueId rv = ins.args[0];
+                if (valTypes.at(rv) == IrType::F32) {
+                    cc.movss(asmjit::x86::dword_ptr(outRet), xmmVals.at(rv));
+                } else {
+                    cc.mov(asmjit::x86::dword_ptr(outRet), gpVals.at(rv));
+                }
+                cc.xor_(retCode, retCode);
+                cc.jmp(exitLabel);
+                break;
+            }
+            default:
+                return false;
+            }
+        }
+    }
+
+    cc.bind(bailLabel);
+    cc.mov(retCode, asmjit::imm(1));
+    cc.bind(exitLabel);
+    cc.ret(retCode);
+    cc.end_func();
+    return true;
 }
 
 } // namespace hl::scripting::jit::ir

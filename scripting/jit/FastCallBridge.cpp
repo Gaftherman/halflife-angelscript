@@ -384,6 +384,32 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     if (fn->parameterTypes.GetLength() != static_cast<asUINT>(argCount) || fn->DoesReturnOnStack()) {
         return false;
     }
+    auto* engine = static_cast<asCScriptEngine*>(fn->GetEngine());
+    auto* compiler = (engine != nullptr) ? static_cast<AsmJitCompiler*>(engine->GetJITCompiler()) : nullptr;
+    // Allow single-handle array functions solely via their verified thin_array fast entry.
+    if (argCount == 1 && argKinds[0] == FastJitArgKind::Ptr && fn->objectType == nullptr && obj == nullptr &&
+        fn->parameterTypes[0].IsObjectHandle() && !fn->parameterTypes[0].IsReference() &&
+        fast_bridge_detail::ValidateReturn(fn->returnType, retKind) && fn->scriptData->tryCatchInfo.GetLength() == 0 &&
+        compiler != nullptr) {
+        if (FastThinArrayFn taFn = compiler->LookupThinArray(fn); taFn != nullptr) {
+            out.engine = engine;
+            out.compilerOwner = compiler;
+            out.codeEpochPtr = compiler->GetCodeEpochPtr();
+            out.codeEpoch = (out.codeEpochPtr != nullptr) ? out.codeEpochPtr->load(std::memory_order_acquire) : 0;
+            out.func = rawFn;
+            out.resolvedFunc = fn;
+            out.resolvedFuncId = fn->id;
+            out.jitFn = nullptr;
+            out.thinArrayFn = taFn;
+            out.argCount = 1;
+            out.argKinds[0] = FastJitArgKind::Ptr;
+            out.retKind = retKind;
+            out.hasObj = false;
+            out.valid = true;
+            return true;
+        }
+        return false;
+    }
     if (argCount == 0 && retKind == FastJitRetKind::Void) {
         if (fn->returnType.GetTokenType() != ttVoid) {
             return false;
@@ -407,8 +433,6 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     const int argWords = (argCount == 0) ? 0 : fn->GetSpaceNeededForArguments();
     const asUINT needSize = fn->scriptData->stackNeeded + RESERVE_STACK + static_cast<asUINT>(AS_PTR_SIZE) +
                             static_cast<asUINT>(argWords) + 16u;
-    auto* engine = static_cast<asCScriptEngine*>(fn->GetEngine());
-    auto* compiler = (engine != nullptr) ? static_cast<AsmJitCompiler*>(engine->GetJITCompiler()) : nullptr;
     const bool hasPtrArg = [&]() {
         for (std::size_t i = 0; i < argCount; ++i) {
             if (argKinds[i] == FastJitArgKind::Ptr) {
@@ -427,6 +451,10 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
         (compiler != nullptr && thinFn == nullptr && thinCallFn == nullptr && argCount <= 2 && !hasPtrArg)
             ? compiler->LookupThinGuarded(fn)
             : nullptr;
+    FastThinArrayFn thinArrayFn = (compiler != nullptr && thinFn == nullptr && thinCallFn == nullptr &&
+                                   thinGuardedFn == nullptr && argCount == 1 && hasPtrArg && fn->objectType == nullptr)
+                                      ? compiler->LookupThinArray(fn)
+                                      : nullptr;
     out.engine = engine;
     out.compilerOwner = compiler;
     out.codeEpochPtr = (compiler != nullptr) ? compiler->GetCodeEpochPtr() : nullptr;
@@ -439,6 +467,7 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     out.thinVoidFn = thinFn;
     out.thinCallFn = thinCallFn;
     out.thinGuardedFn = thinGuardedFn;
+    out.thinArrayFn = thinArrayFn;
     out.byteCode = fn->scriptData->byteCode.AddressOf();
     out.variableSpace = fn->scriptData->variableSpace;
     out.totalNeeded = needSize + RESERVE_STACK;
@@ -568,7 +597,7 @@ bool ExecuteThinTypedCall(asIScriptEngine* engine, const PreparedFastCall& prepa
 
 int ExecutePreparedFastJitCall(asIScriptContext* rawCtx, const PreparedFastCall& prepared, asIScriptObject* obj,
                                const FastJitArg* args, FastJitReturn* outRet, bool allowSuspendPoll) noexcept {
-    if (!prepared.valid || rawCtx == nullptr || prepared.func == nullptr) {
+    if (!prepared.valid || prepared.jitFn == nullptr || rawCtx == nullptr || prepared.func == nullptr) {
         return -1;
     }
     if (prepared.argCount > 0 && args == nullptr) {
