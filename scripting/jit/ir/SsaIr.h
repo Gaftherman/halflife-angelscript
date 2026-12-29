@@ -208,9 +208,11 @@ bool BuildSsaFromBytecode(asIScriptFunction* func, const asDWORD* bc, const Func
                           const JitConfig& config, IrFunction& outFn);
 void RunSsaOptPasses(IrFunction& fn, const JitConfig& config, SsaOptStats* outStats = nullptr);
 bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const FunctionAnalysis& analysis,
-                      const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats);
+                      const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats,
+                      std::uint32_t codeGeneration = 0u);
 bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
                           const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
-                          JitCompilerStats& stats, SsaOptStats* outOptStats = nullptr);
+                          JitCompilerStats& stats, SsaOptStats* outOptStats = nullptr,
+                          std::uint32_t codeGeneration = 0u);
 
 } // namespace hl::scripting::jit::ir

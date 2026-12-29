@@ -1545,7 +1545,8 @@ struct HardeningVarsWrap {
         }
     }
     float GetHealth() const noexcept {
-        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
             (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
             if (asIScriptContext* ctx = asGetActiveContext()) {
                 ctx->SetException("stale entvars");
@@ -1555,7 +1556,8 @@ struct HardeningVarsWrap {
         return rawPtr->health;
     }
     void SetHealth(float v) noexcept {
-        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
             (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial) ||
             (isLoadingPtr != nullptr && *isLoadingPtr != 0)) {
             if (asIScriptContext* ctx = asGetActiveContext()) {
@@ -1566,7 +1568,8 @@ struct HardeningVarsWrap {
         rawPtr->health = v;
     }
     Vec3Value GetOrigin() const noexcept {
-        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
             (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
             if (asIScriptContext* ctx = asGetActiveContext()) {
                 ctx->SetException("stale entvars");
@@ -1576,7 +1579,8 @@ struct HardeningVarsWrap {
         return rawPtr->origin;
     }
     void SetOrigin(const Vec3Value& v) noexcept {
-        if (rawPtr == nullptr || (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
             (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial) ||
             (isLoadingPtr != nullptr && *isLoadingPtr != 0)) {
             if (asIScriptContext* ctx = asGetActiveContext()) {
@@ -2500,8 +2504,12 @@ int ScalarLoop(int n) {
     }
     return s;
 }
-int MagicDivMod(int x) {
-    return (x / 7) + (x % 13);
+int MagicDivMod(int n) {
+    int acc = 0;
+    for (int i = 0; i < n; ++i) {
+        acc += (i / 7) + (i % 13);
+    }
+    return acc;
 }
 )as";
     constexpr int kArrLen = 1024;
@@ -2514,6 +2522,15 @@ int MagicDivMod(int x) {
         cppInts[i] = (i * 73) - 500 + ((i & 3) * 19);
         cppFloats[i] = static_cast<float>(i - 37) * 0.125f;
     }
+    int cppDivExpected = 0;
+    for (int i = 0; i < kDivIters; ++i) {
+        cppDivExpected += (i / 7) + (i % 13);
+    }
+#if defined(__AVX2__)
+    const char* kCppIsa = "avx2";
+#else
+    const char* kCppIsa = "sse2";
+#endif
     auto medianOf = [](std::vector<double>& v) {
         std::sort(v.begin(), v.end());
         return v[v.size() / 2];
@@ -2530,7 +2547,8 @@ int MagicDivMod(int x) {
             const auto t1 = std::chrono::steady_clock::now();
             samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
         }
-        std::cout << "  {\"case\":\"" << name << "\",\"mode\":\"cpp\",\"median_ns\":" << medianOf(samples) << "},\n";
+        std::cout << "  {\"case\":\"" << name << "\",\"mode\":\"cpp\",\"isa\":\"" << kCppIsa
+                  << "\",\"median_ns\":" << medianOf(samples) << "},\n";
     };
     std::cout << "{\"cases\":[\n";
     benchCpp(
@@ -2625,6 +2643,7 @@ int MagicDivMod(int x) {
             ai->InsertLast(&cppInts[i]);
             af->InsertLast(&cppFloats[i]);
         }
+        const char* jitIsa = ms.mode == JitMode::Off ? "vm" : (ms.useSsa ? "sse2" : "sse2");
         auto runCase = [&](const char* cname, asIScriptFunction* fn, auto&& prep, int baseIters, bool last) {
             for (int w = 0; w < 10; ++w) {
                 jit.NotifyFrameBoundary();
@@ -2640,16 +2659,23 @@ int MagicDivMod(int x) {
                 const auto t1 = std::chrono::steady_clock::now();
                 samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
             }
-            std::cout << "  {\"case\":\"" << cname << "\",\"mode\":\"" << ms.label
+            std::cout << "  {\"case\":\"" << cname << "\",\"mode\":\"" << ms.label << "\",\"isa\":\"" << jitIsa
                       << "\",\"median_ns\":" << medianOf(samples) << "}" << (last ? "\n" : ",\n");
         };
         (void)firstDone;
+        {
+            int gotDiv = 0;
+            auto rDiv = pool.ExecuteFunction(
+                *fnDiv, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); },
+                [&](asIScriptContext& c) { gotDiv = static_cast<int>(c.GetReturnDWord()); });
+            Require(rDiv.status == ExecutionStatus::Ok && gotDiv == cppDivExpected, "MagicDivMod_1024 parity");
+        }
         runCase("SumIntArray_1024", fnSumI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
         runCase("SumFloatArray_1024", fnSumF, [&](asIScriptContext& c) { c.SetArgObject(0, af); }, 200, false);
         runCase("XorIntArray_1024", fnXorI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
         runCase("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, 80, false);
         runCase(
-            "MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, 12345); }, 800,
+            "MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, 100,
             ms.label == std::string("ssa_m2"));
         ai->Release();
         af->Release();
@@ -2664,6 +2690,539 @@ int MagicDivMod(int x) {
     (void)sinkI;
     (void)sinkF;
     std::cout << "]}\n";
+}
+
+void TestThinGuardedEntVarsAndVectorSroa() {
+    static const char* kSrc = R"as(
+class GuardedEnt {
+    MockVars@ pev;
+    float accum;
+    int ammo;
+    GuardedEnt(MockVars@ p, int a) {
+        @pev = p;
+        accum = 0.0f;
+        ammo = a;
+    }
+    void Think() {
+        if (pev is null) return;
+        Vector o = pev.origin;
+        Vector v = o * 0.5f + Vector(1.0f, 2.0f, 3.0f);
+        pev.origin = v;
+        pev.health = PureNoDestroy(pev.health) + 1.0f;
+        if (ammo > 0) {
+            accum += v.Length() * 0.01f;
+        }
+    }
+    bool CheckAttack(float dot, float dist) {
+        if (dist > 100.0f || dot < 0.5f) return false;
+        return ammo > 0 && pev.health > 0.0f;
+    }
+    void OverwriteNullFlag() {
+        bool b = (pev is null);
+        b = false;
+        if (b) return;
+        pev.health = 1.0f;
+    }
+    void ParamSlotReuse(int flag) {
+        bool isNull = (pev is null);
+        if (flag != 0) {
+            flag = flag + 1;
+        }
+        if (flag == 0) return;
+        if (isNull && flag < 0) return;
+        pev.health = 2.0f;
+    }
+    void BranchOverwrite(int cond) {
+        if (cond != 0) {
+            if (pev is null) return;
+        }
+        pev.health = 3.0f;
+    }
+    void MutateBeforeDeref() {
+        accum += 1.0f;
+        pev.health = 4.0f;
+    }
+}
+)as";
+
+    struct ModeSnap {
+        ExecutionStatus thinkNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus atkNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus staleEpochSt = ExecutionStatus::EngineError;
+        ExecutionStatus freeSt = ExecutionStatus::EngineError;
+        ExecutionStatus serSt = ExecutionStatus::EngineError;
+        ExecutionStatus loadingSt = ExecutionStatus::EngineError;
+        ExecutionStatus ovfNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus paramNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus paramZeroSt = ExecutionStatus::EngineError;
+        ExecutionStatus branchNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus branchGuardNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus mutNullSt = ExecutionStatus::EngineError;
+        ExecutionStatus mutStaleSt = ExecutionStatus::EngineError;
+        float mutNullAccum = 0.0f;
+        float mutStaleAccum = 0.0f;
+        float health = 0.0f;
+        Vec3Value origin{};
+        float accum = 0.0f;
+        bool atkLive = false;
+        bool atkZeroDist = false;
+    };
+
+    auto runMode = [&](JitMode mode) -> ModeSnap {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterStdString(engine);
+        std::string err;
+        Require(RegisterVectorAndMath(*engine, err) >= 0, "tg vec");
+        Require(engine->RegisterObjectType("MockVars", 0, asOBJ_REF) >= 0, "tg mv");
+        Require(engine->RegisterObjectBehaviour("MockVars", asBEHAVE_ADDREF, "void f()",
+                                                asMETHOD(HardeningVarsWrap, AddRef), asCALL_THISCALL) >= 0,
+                "tg addref");
+        Require(engine->RegisterObjectBehaviour("MockVars", asBEHAVE_RELEASE, "void f()",
+                                                asMETHOD(HardeningVarsWrap, Release), asCALL_THISCALL) >= 0,
+                "tg release");
+        Require(engine->RegisterObjectMethod("MockVars", "float get_health() const property",
+                                             asMETHOD(HardeningVarsWrap, GetHealth), asCALL_THISCALL) >= 0,
+                "tg gh");
+        Require(engine->RegisterObjectMethod("MockVars", "void set_health(float) property",
+                                             asMETHOD(HardeningVarsWrap, SetHealth), asCALL_THISCALL) >= 0,
+                "tg sh");
+        Require(engine->RegisterObjectMethod("MockVars", "Vector get_origin() const property",
+                                             asMETHOD(HardeningVarsWrap, GetOrigin), asCALL_THISCALL) >= 0,
+                "tg go");
+        Require(engine->RegisterObjectMethod("MockVars", "void set_origin(const Vector &in) property",
+                                             asMETHOD(HardeningVarsWrap, SetOrigin), asCALL_THISCALL) >= 0,
+                "tg so");
+        Require(engine->RegisterGlobalFunction("float PureNoDestroy(float)", asFUNCTION(PureNoDestroyHelper),
+                                               asCALL_CDECL) >= 0,
+                "tg pure");
+
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "tg pool");
+        JitIntrinsicDescriptors desc;
+        FillVec3JitDescriptors(desc.vec3, desc.podCtors);
+        FillMathJitDescriptors(desc.mathIntrinsics);
+        desc.nativeEffectDecls.push_back({"float PureNoDestroy(float)", jit::NativeEffectFlags::kThinCallSafe |
+                                                                            jit::NativeEffectFlags::kNoMemoryWrites |
+                                                                            jit::NativeEffectFlags::kNoEntityDestroy});
+        desc.entVars.typeName = "MockVars";
+        desc.entVars.unchecked = false;
+        desc.entVars.inlineRefcount = true;
+        desc.entVars.rawPtrOffset = offsetof(HardeningVarsWrap, rawPtr);
+        desc.entVars.liveEpochPtrOffset = offsetof(HardeningVarsWrap, liveEpochPtr);
+        desc.entVars.cachedEpochOffset = offsetof(HardeningVarsWrap, cachedEpoch);
+        desc.entVars.liveFreePtrOffset = offsetof(HardeningVarsWrap, liveFreePtr);
+        desc.entVars.liveSerialPtrOffset = offsetof(HardeningVarsWrap, liveSerialPtr);
+        desc.entVars.cachedSerialOffset = offsetof(HardeningVarsWrap, cachedSerial);
+        desc.entVars.isLoadingPtrOffset = offsetof(HardeningVarsWrap, isLoadingPtr);
+        desc.entVars.refCountOffset = offsetof(HardeningVarsWrap, refCount);
+        desc.entVars.fields = {
+            {"get_health", jit::EntVarsFieldKind::FloatGet, offsetof(HardeningVars, health)},
+            {"set_health", jit::EntVarsFieldKind::FloatSet, offsetof(HardeningVars, health)},
+            {"get_origin", jit::EntVarsFieldKind::VecGet, offsetof(HardeningVars, origin)},
+            {"set_origin", jit::EntVarsFieldKind::VecSet, offsetof(HardeningVars, origin)},
+        };
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        opts.entVarsUnchecked = false;
+        Require(jit.Attach(*engine, opts, err, &desc), "tg jit");
+        pool.SetFastJitPolicy(mode != JitMode::Off, mode != JitMode::MaxPerf);
+
+        asIScriptModule* mod = engine->GetModule("tgev", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("tgev.as", kSrc) >= 0 && mod->Build() >= 0, "tg build");
+        asITypeInfo* ti = mod->GetTypeInfoByName("GuardedEnt");
+        auto* fac = ti->GetFactoryByDecl("GuardedEnt@ GuardedEnt(MockVars@, int)");
+        auto* fnThink = ti->GetMethodByDecl("void Think()");
+        auto* fnAtk = ti->GetMethodByDecl("bool CheckAttack(float, float)");
+        auto* fnOvf = ti->GetMethodByDecl("void OverwriteNullFlag()");
+        auto* fnParam = ti->GetMethodByDecl("void ParamSlotReuse(int)");
+        auto* fnBranch = ti->GetMethodByDecl("void BranchOverwrite(int)");
+        auto* fnMut = ti->GetMethodByDecl("void MutateBeforeDeref()");
+        Require(fac && fnThink && fnAtk && fnOvf && fnParam && fnBranch && fnMut, "tg decls");
+
+        auto spawn = [&](HardeningVarsWrap* w, int ammo) -> asIScriptObject* {
+            asIScriptObject* obj = nullptr;
+            auto res = pool.ExecuteFunction(
+                *fac, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, w);
+                    c.SetArgDWord(1, static_cast<asDWORD>(ammo));
+                },
+                [&](asIScriptContext& c) {
+                    auto* o = static_cast<asIScriptObject*>(c.GetReturnObject());
+                    if (o != nullptr) {
+                        o->AddRef();
+                    }
+                    obj = o;
+                });
+            Require(res.status == ExecutionStatus::Ok && obj != nullptr, "tg spawn");
+            return obj;
+        };
+
+        std::uint64_t epoch = 1;
+        int isFree = 0;
+        int serial = 1;
+        std::uint8_t isLoading = 0;
+        HardeningVars raw{};
+        raw.health = 50.0f;
+        raw.origin = {4.0f, 8.0f, 12.0f};
+        auto* w = new HardeningVarsWrap();
+        w->rawPtr = &raw;
+        w->liveEpochPtr = &epoch;
+        w->cachedEpoch = 1;
+        w->liveFreePtr = &isFree;
+        w->liveSerialPtr = &serial;
+        w->cachedSerial = 1;
+        w->isLoadingPtr = &isLoading;
+
+        asIScriptObject* liveObj = spawn(w, 5);
+        asIScriptObject* nullObj = spawn(nullptr, 5);
+        const int refBefore = w->refCount;
+
+        for (int i = 0; i < 64; ++i) {
+            jit.NotifyFrameBoundary();
+            Require(pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1) == ExecutionStatus::Ok, "tg warm think");
+            jit::FastJitArg args[2] = {jit::FastJitArg::MakeF32(0.8f), jit::FastJitArg::MakeF32(50.0f)};
+            jit::FastJitReturn ret{};
+            ret.kind = jit::FastJitRetKind::Bool;
+            Require(pool.ExecuteFastCall(
+                        *fnAtk, liveObj, 1, args, 2, &ret,
+                        [&](asIScriptContext& c) {
+                            c.SetArgFloat(0, 0.8f);
+                            c.SetArgFloat(1, 50.0f);
+                        },
+                        [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); }) == ExecutionStatus::Ok,
+                    "tg warm atk");
+        }
+        Require(w->refCount == refBefore, "tg refcount leak");
+
+        if (jit.GetOptions().enableThinEntry) {
+            Require(jit.GetStats().thinEntries > 0, "tg thinEntries");
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+            Require(jit.QueryFunctionJitState(fnThink).hasThinEntry, "tg fnThink thin_guarded");
+            Require(jit.QueryFunctionJitState(fnAtk).hasThinEntry, "tg fnAtk thin_guarded");
+#endif
+        }
+
+        ModeSnap snap;
+        snap.health = raw.health;
+        snap.origin = raw.origin;
+        std::memcpy(&snap.accum, liveObj->GetAddressOfProperty(1), sizeof(float));
+
+        {
+            jit::FastJitArg args[2] = {jit::FastJitArg::MakeF32(0.8f), jit::FastJitArg::MakeF32(50.0f)};
+            jit::FastJitReturn ret{};
+            ret.kind = jit::FastJitRetKind::Bool;
+            Require(pool.ExecuteFastCall(
+                        *fnAtk, liveObj, 1, args, 2, &ret,
+                        [&](asIScriptContext& c) {
+                            c.SetArgFloat(0, 0.8f);
+                            c.SetArgFloat(1, 50.0f);
+                        },
+                        [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); }) == ExecutionStatus::Ok,
+                    "tg atk live");
+            snap.atkLive = ret.AsBool();
+        }
+        {
+            jit::FastJitArg args[2] = {jit::FastJitArg::MakeF32(0.8f), jit::FastJitArg::MakeF32(200.0f)};
+            jit::FastJitReturn ret{};
+            ret.kind = jit::FastJitRetKind::Bool;
+            Require(pool.ExecuteFastCall(
+                        *fnAtk, nullObj, 1, args, 2, &ret,
+                        [&](asIScriptContext& c) {
+                            c.SetArgFloat(0, 0.8f);
+                            c.SetArgFloat(1, 200.0f);
+                        },
+                        [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); }) == ExecutionStatus::Ok,
+                    "tg atk short-circuit null");
+            snap.atkZeroDist = ret.AsBool();
+        }
+
+        snap.thinkNullSt = pool.ExecuteVoidNoArgFast(*fnThink, nullObj, 1);
+        {
+            jit::FastJitArg args[2] = {jit::FastJitArg::MakeF32(0.8f), jit::FastJitArg::MakeF32(50.0f)};
+            jit::FastJitReturn ret{};
+            ret.kind = jit::FastJitRetKind::Bool;
+            snap.atkNullSt = pool.ExecuteFastCall(
+                *fnAtk, nullObj, 1, args, 2, &ret,
+                [&](asIScriptContext& c) {
+                    c.SetArgFloat(0, 0.8f);
+                    c.SetArgFloat(1, 50.0f);
+                },
+                [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); });
+        }
+
+        const float preHealth = raw.health;
+        epoch = 2;
+        snap.staleEpochSt = pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1);
+        Require(raw.health == preHealth,
+                "tg stale epoch partial mutation mode=" + std::to_string(static_cast<int>(mode)) +
+                    " st=" + std::to_string(static_cast<int>(snap.staleEpochSt)) + " pre=" + std::to_string(preHealth) +
+                    " got=" + std::to_string(raw.health));
+        epoch = 1;
+
+        isFree = 1;
+        snap.freeSt = pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1);
+        Require(raw.health == preHealth, "tg free partial mutation");
+        isFree = 0;
+
+        serial = 99;
+        snap.serSt = pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1);
+        Require(raw.health == preHealth, "tg serial partial mutation");
+        serial = 1;
+
+        isLoading = 1;
+        snap.loadingSt = pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1);
+        isLoading = 0;
+
+        for (int i = 0; i < 40; ++i) {
+            jit.NotifyFrameBoundary();
+            jit::FastJitArg a1[1] = {jit::FastJitArg::MakeI32(1)};
+            Require(pool.ExecuteVoidNoArgFast(*fnOvf, liveObj, 1) == ExecutionStatus::Ok, "tg warm ovf");
+            Require(pool.ExecuteFastCall(*fnParam, liveObj, 1, a1, 1, nullptr,
+                                         [&](asIScriptContext& c) { c.SetArgDWord(0, 1); }, {}) == ExecutionStatus::Ok,
+                    "tg warm param");
+            Require(pool.ExecuteFastCall(*fnBranch, liveObj, 1, a1, 1, nullptr,
+                                         [&](asIScriptContext& c) { c.SetArgDWord(0, 1); }, {}) == ExecutionStatus::Ok,
+                    "tg warm branch");
+            Require(pool.ExecuteVoidNoArgFast(*fnMut, liveObj, 1) == ExecutionStatus::Ok, "tg warm mut");
+        }
+        snap.ovfNullSt = pool.ExecuteVoidNoArgFast(*fnOvf, nullObj, 1);
+        {
+            jit::FastJitArg a1[1] = {jit::FastJitArg::MakeI32(1)};
+            jit::FastJitArg a0[1] = {jit::FastJitArg::MakeI32(0)};
+            snap.paramNullSt = pool.ExecuteFastCall(*fnParam, nullObj, 1, a1, 1, nullptr,
+                                                    [&](asIScriptContext& c) { c.SetArgDWord(0, 1); }, {});
+            snap.paramZeroSt = pool.ExecuteFastCall(*fnParam, nullObj, 1, a0, 1, nullptr,
+                                                    [&](asIScriptContext& c) { c.SetArgDWord(0, 0); }, {});
+            snap.branchNullSt = pool.ExecuteFastCall(*fnBranch, nullObj, 1, a0, 1, nullptr,
+                                                     [&](asIScriptContext& c) { c.SetArgDWord(0, 0); }, {});
+            snap.branchGuardNullSt = pool.ExecuteFastCall(*fnBranch, nullObj, 1, a1, 1, nullptr,
+                                                          [&](asIScriptContext& c) { c.SetArgDWord(0, 1); }, {});
+        }
+        {
+            float zero = 0.0f;
+            std::memcpy(nullObj->GetAddressOfProperty(1), &zero, sizeof(float));
+            snap.mutNullSt = pool.ExecuteVoidNoArgFast(*fnMut, nullObj, 1);
+            std::memcpy(&snap.mutNullAccum, nullObj->GetAddressOfProperty(1), sizeof(float));
+
+            std::memcpy(liveObj->GetAddressOfProperty(1), &zero, sizeof(float));
+            epoch = 2;
+            snap.mutStaleSt = pool.ExecuteVoidNoArgFast(*fnMut, liveObj, 1);
+            std::memcpy(&snap.mutStaleAccum, liveObj->GetAddressOfProperty(1), sizeof(float));
+            epoch = 1;
+        }
+
+        liveObj->Release();
+        nullObj->Release();
+        w->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+        return snap;
+    };
+
+    const ModeSnap ref = runMode(JitMode::Off);
+    for (JitMode m : {JitMode::SafeFast, JitMode::MaxPerf, JitMode::AdaptiveAuto}) {
+        const ModeSnap got = runMode(m);
+        Require(got.thinkNullSt == ExecutionStatus::Ok, "tg thinkNull Ok");
+        Require(got.atkNullSt == ref.atkNullSt, "tg atkNull parity");
+        Require(got.staleEpochSt == ref.staleEpochSt, "tg staleEpoch parity");
+        Require(got.freeSt == ref.freeSt, "tg free parity");
+        Require(got.serSt == ref.serSt, "tg serial parity");
+        Require(got.loadingSt == ref.loadingSt, "tg loading parity");
+        Require(got.ovfNullSt == ref.ovfNullSt, "tg ovfNull parity");
+        Require(got.paramNullSt == ref.paramNullSt, "tg paramNull parity");
+        Require(got.paramZeroSt == ref.paramZeroSt, "tg paramZero parity");
+        Require(got.branchNullSt == ref.branchNullSt, "tg branchNull parity");
+        Require(got.branchGuardNullSt == ref.branchGuardNullSt, "tg branchGuardNull parity");
+        Require(got.mutNullSt == ref.mutNullSt, "tg mutNull parity");
+        Require(got.mutStaleSt == ref.mutStaleSt, "tg mutStale parity");
+        Require(std::memcmp(&got.mutNullAccum, &ref.mutNullAccum, sizeof(float)) == 0, "tg mutNull accum");
+        Require(std::memcmp(&got.mutStaleAccum, &ref.mutStaleAccum, sizeof(float)) == 0, "tg mutStale accum");
+        Require(got.atkLive == ref.atkLive && got.atkZeroDist == ref.atkZeroDist, "tg atk parity");
+        Require(std::memcmp(&got.health, &ref.health, sizeof(float)) == 0, "tg health bits");
+        Require(std::memcmp(&got.origin, &ref.origin, sizeof(Vec3Value)) == 0, "tg origin bits");
+        Require(std::memcmp(&got.accum, &ref.accum, sizeof(float)) == 0, "tg accum bits");
+    }
+    std::cout << "[stage19_hardening] TestThinGuardedEntVarsAndVectorSroa PASS\n";
+}
+
+void TestIpcpConstArgAndPicPgoOrdering() {
+    static const char* kSrc = R"as(
+int DivModHelper(int x, int d) {
+    return (x / d) + (x % d);
+}
+uint DivModHelperU(uint x, uint d) {
+    return (x / d) + (x % d);
+}
+int OverwriteParam(int x, int d) {
+    d = (x & 7) + 3;
+    return (x / d) + (x % d);
+}
+int TestConstArgs(int n) {
+    int acc = 0;
+    for (int i = -16; i <= n; ++i) {
+        acc += DivModHelper(i, 2);
+        acc += DivModHelper(i, -2);
+        acc += DivModHelper(i, 3);
+        acc += DivModHelper(i, -3);
+        acc += DivModHelper(i, 7);
+        acc += DivModHelper(i, -7);
+        acc += DivModHelper(i, 13);
+        acc += DivModHelper(i, 1);
+        acc += DivModHelper(i, -1);
+        acc += OverwriteParam(i, 5);
+    }
+    return acc;
+}
+uint TestConstArgsU(uint n) {
+    uint acc = 0;
+    for (uint i = 0; i <= n; ++i) {
+        acc += DivModHelperU(i, 2);
+        acc += DivModHelperU(i, 3);
+        acc += DivModHelperU(i, 7);
+        acc += DivModHelperU(i, 13);
+        acc += DivModHelperU(i, 1);
+    }
+    return acc;
+}
+int TestVarDiv(int x, int d) {
+    return DivModHelper(x, d);
+}
+interface IRecv {
+    int Step(int x);
+}
+class RecvA : IRecv { int Step(int x) { return x + 1; } }
+class RecvB : IRecv { int Step(int x) { return x * 2 + 3; } }
+class RecvC : IRecv { int Step(int x) { return x * 3 - 5; } }
+int RunSkewedPic(array<IRecv@>@ arr, int iters) {
+    int acc = 0;
+    uint n = arr.length();
+    for (int r = 0; r < iters; ++r) {
+        for (uint i = 0; i < n; ++i) {
+            acc += arr[i].Step(r + int(i));
+        }
+    }
+    return acc;
+}
+)as";
+
+    struct ModeOut {
+        int sVal = 0;
+        std::uint32_t uVal = 0;
+        ExecutionStatus div0St = ExecutionStatus::Ok;
+        ExecutionStatus ovfSt = ExecutionStatus::Ok;
+        int picVal = 0;
+    };
+
+    auto runMode = [&](JitMode mode) -> ModeOut {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 500;
+        bcfg.budgetSteps = 5000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "ipcp pool");
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        Require(jit.Attach(*engine, opts, err, nullptr), "ipcp jit");
+        asIScriptModule* mod = engine->GetModule("ipcp", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("ipcp.as", kSrc) >= 0 && mod->Build() >= 0, "ipcp build");
+        auto* fnS = mod->GetFunctionByDecl("int TestConstArgs(int)");
+        auto* fnU = mod->GetFunctionByDecl("uint TestConstArgsU(uint)");
+        auto* fnV = mod->GetFunctionByDecl("int TestVarDiv(int, int)");
+        auto* fnPic = mod->GetFunctionByDecl("int RunSkewedPic(array<IRecv@>@, int)");
+        asITypeInfo* arrTi = mod->GetTypeInfoByDecl("array<IRecv@>");
+        CScriptArray* arr = CScriptArray::Create(arrTi);
+        auto makeInst = [&](const char* cls) -> asIScriptObject* {
+            asITypeInfo* ti = mod->GetTypeInfoByName(cls);
+            std::string decl = std::string(cls) + "@ " + cls + "()";
+            auto* fac = ti->GetFactoryByDecl(decl.c_str());
+            asIScriptObject* obj = nullptr;
+            auto res = pool.ExecuteFunction(*fac, 1, false, {}, [&](asIScriptContext& c) {
+                obj = static_cast<asIScriptObject*>(c.GetReturnObject());
+                if (obj) {
+                    obj->AddRef();
+                }
+            });
+            Require(res.status == ExecutionStatus::Ok && obj != nullptr, "ipcp inst");
+            return obj;
+        };
+        asIScriptObject* rA = makeInst("RecvA");
+        asIScriptObject* rB = makeInst("RecvB");
+        asIScriptObject* rC = makeInst("RecvC");
+        for (int i = 0; i < 100; ++i) {
+            asIScriptObject* pick = (i == 0) ? rA : ((i < 5) ? rB : rC);
+            arr->InsertLast(&pick);
+        }
+        rA->Release();
+        rB->Release();
+        rC->Release();
+
+        ModeOut out;
+        for (int w = 0; w < 24; ++w) {
+            jit.NotifyFrameBoundary();
+            auto rs = pool.ExecuteFunction(
+                *fnS, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); },
+                [&](asIScriptContext& c) { out.sVal = static_cast<int>(c.GetReturnDWord()); });
+            Require(rs.status == ExecutionStatus::Ok, "ipcp s");
+            auto ru = pool.ExecuteFunction(
+                *fnU, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); },
+                [&](asIScriptContext& c) { out.uVal = c.GetReturnDWord(); });
+            Require(ru.status == ExecutionStatus::Ok, "ipcp u");
+            auto rp = pool.ExecuteFunction(
+                *fnPic, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, arr);
+                    c.SetArgDWord(1, 4);
+                },
+                [&](asIScriptContext& c) { out.picVal = static_cast<int>(c.GetReturnDWord()); });
+            Require(rp.status == ExecutionStatus::Ok, "ipcp pic");
+        }
+        out.div0St = pool.ExecuteFunction(*fnV, 1, false,
+                                          [&](asIScriptContext& c) {
+                                              c.SetArgDWord(0, 42);
+                                              c.SetArgDWord(1, 0);
+                                          })
+                         .status;
+        out.ovfSt = pool.ExecuteFunction(*fnV, 1, false,
+                                         [&](asIScriptContext& c) {
+                                             c.SetArgDWord(0, static_cast<asDWORD>(INT_MIN));
+                                             c.SetArgDWord(1, static_cast<asDWORD>(-1));
+                                         })
+                        .status;
+        arr->Release();
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+        return out;
+    };
+
+    const ModeOut ref = runMode(JitMode::Off);
+    for (JitMode m : {JitMode::SafeFast, JitMode::MaxPerf, JitMode::AdaptiveAuto}) {
+        const ModeOut got = runMode(m);
+        Require(got.sVal == ref.sVal, "ipcp signed mismatch mode=" + std::to_string(static_cast<int>(m)) +
+                                          " ref=" + std::to_string(ref.sVal) + " got=" + std::to_string(got.sVal));
+        Require(got.uVal == ref.uVal, "ipcp unsigned mismatch");
+        Require(got.div0St == ref.div0St, "ipcp div0 parity");
+        Require(got.ovfSt == ref.ovfSt, "ipcp ovf parity");
+        Require(got.picVal == ref.picVal, "ipcp pic mismatch");
+    }
+    std::cout << "[stage19_hardening] TestIpcpConstArgAndPicPgoOrdering PASS\n";
 }
 
 } // namespace hl::scripting::tests::stage19_hardening
@@ -2697,6 +3256,8 @@ int main(int argc, char** argv) {
     TestFastCacheSetAssociativeNoCollision();
     TestDirectThinJitToJitCallAndInvalidation();
     TestSsaIrVerifierAndParity();
+    TestThinGuardedEntVarsAndVectorSroa();
+    TestIpcpConstArgAndPicPgoOrdering();
     std::cout << "[stage19_hardening_tests] PASS\n";
     return 0;
 }

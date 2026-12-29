@@ -79,6 +79,7 @@ struct JitInlineCacheSlot {
     asDWORD cachedVarSpace[kPicWays] = {};
     asDWORD cachedStackNeed[kPicWays] = {};
     asDWORD* cachedBc[kPicWays] = {};
+    std::uint32_t hitCount[kPicWays] = {};
     int cachedBoundId = -1;
     std::uint8_t nextVictim = 0;
 };

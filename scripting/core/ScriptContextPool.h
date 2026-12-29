@@ -157,7 +157,7 @@ public:
 #ifdef HL_ENABLE_JIT
     ExecutionStatus ExecutePreparedFastCall(const jit::PreparedFastCall& prepared, asIScriptObject* obj,
                                             std::uint64_t moduleId, const jit::FastJitArg* fastArgs,
-                                            jit::FastJitReturn* fastRet);
+                                            jit::FastJitReturn* fastRet, bool allowThinGuarded = true);
 #endif
 
     ExecutionStatus ExecuteFastCall(asIScriptFunction& function, asIScriptObject* obj, std::uint64_t moduleId,

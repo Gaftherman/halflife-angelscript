@@ -28,6 +28,7 @@ enum class JitFallbackReason : std::uint8_t {
     AdaptiveDemotion = 3,
     Tier1CompileFallback = 4,
     UnexpectedBail = 5,
+    ThinGuardedBail = 6,
 };
 
 struct JitExecEvent {
@@ -50,6 +51,8 @@ struct FunctionJitStateSnapshot {
     bool osrFailed = false;
     bool hardCompileFailed = false;
     bool hasThinEntry = false;
+    bool hasThinGuarded = false;
+    bool usedSsaTier2 = false;
     std::uint64_t cooldownUntilFrame = 0;
     std::uint32_t guardMissCount = 0;
     std::uint32_t instabilityCount = 0;

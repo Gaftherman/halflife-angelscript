@@ -7,6 +7,7 @@
 
 #include "scripting/jit/BytecodeHelpers.h"
 #include "scripting/jit/ContextLayout.h"
+#include "scripting/jit/JitExecObserver.h"
 
 namespace hl::scripting::jit::ir {
 
@@ -364,10 +365,14 @@ struct LowerCtx {
 } // namespace ssa_lower_detail
 
 bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const FunctionAnalysis& analysis,
-                      const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats) {
+                      const JitConfig& config, const CpuCapabilities& caps, JitCompilerStats& stats,
+                      std::uint32_t codeGeneration) {
     (void)analysis;
     (void)caps;
     (void)stats;
+#if !(defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER)
+    (void)codeGeneration;
+#endif
     if (fn.blocks.empty() || fn.idom.size() != fn.blocks.size()) {
         return false;
     }
@@ -409,10 +414,11 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         lctx.hasPollCounter = true;
     }
 
-    asmjit::Label declineEntry = lctx.AddCold([&lctx]() {
+    asmjit::Label declineExitLabel = cc.new_label();
+    asmjit::Label declineEntry = lctx.AddCold([&lctx, declineExitLabel]() {
         lctx.cc.add(lctx.RegPtr(kRegProgramPointer, static_cast<std::uint32_t>(kPtrBytes)),
                     asmjit::imm(static_cast<std::int32_t>((1u + kPtrWords) * kWordBytes)));
-        lctx.cc.jmp(lctx.exitLabel);
+        lctx.cc.jmp(declineExitLabel);
     });
 
     // Record metadata and identify ConstI32 values foldable into immediate operands.
@@ -545,6 +551,19 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
             cc.cmp(lctx.jitArg, asmjit::imm(blk.osrJitArg));
             cc.jne(declineEntry);
         }
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+        if (bi == 0 && (blk.insts.empty() || blk.insts[0].op != IrOp::OsrDispatch)) {
+            asmjit::InvokeNode* obsCall = nullptr;
+            cc.invoke(asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+                      asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t,
+                                                   std::uint32_t, std::uint32_t>());
+            obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier2Entry)));
+            obsCall->set_arg(1, asmjit::imm(fn.func));
+            obsCall->set_arg(2, asmjit::imm(codeGeneration));
+            obsCall->set_arg(3, asmjit::imm(1u));
+            obsCall->set_arg(4, asmjit::imm(0u));
+        }
+#endif
         for (const auto& ins : blk.insts) {
             if (ins.isDead || ins.op == IrOp::Phi) {
                 continue;
@@ -986,11 +1005,38 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                 break;
             }
             case IrOp::OsrDispatch: {
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                asmjit::Label osrMatched = cc.new_label();
+                for (const auto& [arg, tgtBlk] : ins.osrTargets) {
+                    (void)tgtBlk;
+                    cc.cmp(lctx.jitArg, asmjit::imm(arg));
+                    cc.je(osrMatched);
+                }
+                cc.jmp(declineEntry);
+                cc.bind(osrMatched);
+                {
+                    asmjit::InvokeNode* obsCall = nullptr;
+                    cc.invoke(asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
+                              asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t,
+                                                           std::uint32_t, std::uint32_t>());
+                    obsCall->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier2Entry)));
+                    obsCall->set_arg(1, asmjit::imm(fn.func));
+                    obsCall->set_arg(2, asmjit::imm(codeGeneration));
+                    obsCall->set_arg(3, asmjit::imm(1u));
+                    obsCall->set_arg(4, asmjit::imm(0u));
+                }
                 for (const auto& [arg, tgtBlk] : ins.osrTargets) {
                     cc.cmp(lctx.jitArg, asmjit::imm(arg));
                     cc.je(lctx.blockLabels[tgtBlk]);
                 }
                 cc.jmp(declineEntry);
+#else
+                for (const auto& [arg, tgtBlk] : ins.osrTargets) {
+                    cc.cmp(lctx.jitArg, asmjit::imm(arg));
+                    cc.je(lctx.blockLabels[tgtBlk]);
+                }
+                cc.jmp(declineEntry);
+#endif
                 break;
             }
             case IrOp::Jump: {
@@ -1210,13 +1256,27 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         cs.emit();
     }
     cc.bind(lctx.exitLabel);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    {
+        asmjit::InvokeNode* obsExit = nullptr;
+        cc.invoke(asmjit::Out(obsExit), asmjit::imm(&RecordExecEventThunk),
+                  asmjit::FuncSignature::build<void, std::uint32_t, asIScriptFunction*, std::uint32_t, std::uint32_t,
+                                               std::uint32_t>());
+        obsExit->set_arg(0, asmjit::imm(static_cast<std::uint32_t>(JitExecEventKind::Tier2Exit)));
+        obsExit->set_arg(1, asmjit::imm(fn.func));
+        obsExit->set_arg(2, asmjit::imm(codeGeneration));
+        obsExit->set_arg(3, asmjit::imm(1u));
+        obsExit->set_arg(4, asmjit::imm(0u));
+    }
+#endif
+    cc.bind(declineExitLabel);
     cc.end_func();
     return true;
 }
 
 bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, const asDWORD* bc,
                           const FunctionAnalysis& analysis, const JitConfig& config, const CpuCapabilities& caps,
-                          JitCompilerStats& stats, SsaOptStats* outOptStats) {
+                          JitCompilerStats& stats, SsaOptStats* outOptStats, std::uint32_t codeGeneration) {
     IrFunction irFn;
     if (!BuildSsaFromBytecode(func, bc, analysis, config, irFn)) {
         return false;
@@ -1226,7 +1286,7 @@ bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
     if (!VerifySsaFunction(irFn, err)) {
         return false;
     }
-    return LowerSsaToAsmJit(cc, irFn, analysis, config, caps, stats);
+    return LowerSsaToAsmJit(cc, irFn, analysis, config, caps, stats, codeGeneration);
 }
 
 } // namespace hl::scripting::jit::ir

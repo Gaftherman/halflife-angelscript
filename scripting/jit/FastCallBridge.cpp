@@ -423,6 +423,10 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     FastThinCallFn thinCallFn = (compiler != nullptr && thinFn == nullptr && argCount <= 2 && !hasPtrArg)
                                     ? compiler->LookupThinCall(fn)
                                     : nullptr;
+    FastThinGuardedFn thinGuardedFn =
+        (compiler != nullptr && thinFn == nullptr && thinCallFn == nullptr && argCount <= 2 && !hasPtrArg)
+            ? compiler->LookupThinGuarded(fn)
+            : nullptr;
     out.engine = engine;
     out.compilerOwner = compiler;
     out.codeEpochPtr = (compiler != nullptr) ? compiler->GetCodeEpochPtr() : nullptr;
@@ -434,6 +438,7 @@ bool PrepareFastJitCall(asIScriptFunction* rawFn, const FastJitArgKind* argKinds
     out.jitFn = jitFn;
     out.thinVoidFn = thinFn;
     out.thinCallFn = thinCallFn;
+    out.thinGuardedFn = thinGuardedFn;
     out.byteCode = fn->scriptData->byteCode.AddressOf();
     out.variableSpace = fn->scriptData->variableSpace;
     out.totalNeeded = needSize + RESERVE_STACK;

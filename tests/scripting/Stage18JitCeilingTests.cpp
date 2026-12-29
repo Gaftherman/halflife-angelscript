@@ -26,6 +26,7 @@
 #include "scripting/ScriptEngine.h"
 #include "scripting/core/ScriptContextPool.h"
 #include "scripting/core/ScriptJitManager.h"
+#include "scripting/core/ScriptMathBindings.h"
 #include "scripting/hl1/IGoldSrcHost.h"
 #include "scripting/jit/FastCallBridge.h"
 
@@ -1461,6 +1462,464 @@ void TestAdaptiveInlineDependentRecovery() {
     std::cout << "[stage18_ceiling] TestAdaptiveInlineDependentRecovery PASS\n";
 }
 
+struct ObsVars {
+    float health = 0.0f;
+    Vec3Value origin{};
+};
+
+struct ObsVarsWrap {
+    int refCount = 1;
+    ObsVars* rawPtr = nullptr;
+    std::uint64_t* liveEpochPtr = nullptr;
+    std::uint64_t cachedEpoch = 0;
+    int* liveFreePtr = nullptr;
+    int* liveSerialPtr = nullptr;
+    int cachedSerial = 0;
+    std::uint8_t* isLoadingPtr = nullptr;
+
+    void AddRef() noexcept {
+        ++refCount;
+    }
+    void Release() noexcept {
+        if (--refCount == 0) {
+            delete this;
+        }
+    }
+    float GetHealth() const noexcept {
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars");
+            }
+            return 0.0f;
+        }
+        return rawPtr->health;
+    }
+    void SetHealth(float v) noexcept {
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars write");
+            }
+            return;
+        }
+        if (isLoadingPtr != nullptr && *isLoadingPtr != 0) {
+            return;
+        }
+        rawPtr->health = v;
+    }
+    Vec3Value GetOrigin() const noexcept {
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars");
+            }
+            return {};
+        }
+        return rawPtr->origin;
+    }
+    void SetOrigin(const Vec3Value& v) noexcept {
+        if (rawPtr == nullptr || (liveEpochPtr != nullptr && *liveEpochPtr != cachedEpoch) ||
+            (liveFreePtr != nullptr && *liveFreePtr != 0) ||
+            (liveSerialPtr != nullptr && *liveSerialPtr != cachedSerial)) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("stale entvars write");
+            }
+            return;
+        }
+        if (isLoadingPtr != nullptr && *isLoadingPtr != 0) {
+            return;
+        }
+        rawPtr->origin = v;
+    }
+};
+
+float ObsPureNoDestroy(float x) noexcept {
+    return x + 1.0f;
+}
+
+void TestThinGuardedAndSsaObserverRouteContracts() {
+    using namespace hl::scripting::jit;
+    static const char* kTgSrc = R"as(
+class ObsEnt {
+    ObsVars@ pev;
+    float accum;
+    int ammo;
+    ObsEnt(ObsVars@ p, int a) {
+        @pev = p;
+        accum = 0.0f;
+        ammo = a;
+    }
+    void Think() {
+        if (pev is null) return;
+        Vector o = pev.origin;
+        Vector v = o * 0.5f + Vector(1.0f, 2.0f, 3.0f);
+        pev.origin = v;
+        pev.health = ObsPure(pev.health) + 1.0f;
+        if (ammo > 0) {
+            accum += v.Length() * 0.01f;
+        }
+    }
+    void ThinkNoCall() {
+        if (pev is null) return;
+        Vector o = pev.origin;
+        Vector v = o * 0.5f + Vector(1.0f, 2.0f, 3.0f);
+        pev.origin = v;
+        pev.health = pev.health + 1.0f;
+        if (ammo > 0) {
+            accum += v.Length() * 0.01f;
+        }
+    }
+    bool CheckAttack(float dot, float dist) {
+        if (dist > 100.0f || dot < 0.5f) return false;
+        return ammo > 0 && pev.health > 0.0f;
+    }
+    void MutateBeforeDeref() {
+        accum += 1.0f;
+        pev.health = 7.0f;
+    }
+}
+)as";
+
+    auto runTgContract = [&](JitMode mode, bool allowThin, bool expectThinGuarded) {
+        CeilingHost host;
+        ScriptEngine engine;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        std::string err;
+        Require(engine.Initialize(ScriptEngineConfig{}, err), "obs tg init");
+        Require(RegisterVectorAndMath(engine.Ref(), err) >= 0, "obs tg vec");
+        Require(engine.Ref().RegisterObjectType("ObsVars", 0, asOBJ_REF) >= 0, "obs tg ov");
+        Require(engine.Ref().RegisterObjectBehaviour("ObsVars", asBEHAVE_ADDREF, "void f()",
+                                                     asMETHOD(ObsVarsWrap, AddRef), asCALL_THISCALL) >= 0,
+                "obs tg ar");
+        Require(engine.Ref().RegisterObjectBehaviour("ObsVars", asBEHAVE_RELEASE, "void f()",
+                                                     asMETHOD(ObsVarsWrap, Release), asCALL_THISCALL) >= 0,
+                "obs tg rl");
+        Require(engine.Ref().RegisterObjectMethod("ObsVars", "float get_health() const property",
+                                                  asMETHOD(ObsVarsWrap, GetHealth), asCALL_THISCALL) >= 0,
+                "obs tg gh");
+        Require(engine.Ref().RegisterObjectMethod("ObsVars", "void set_health(float) property",
+                                                  asMETHOD(ObsVarsWrap, SetHealth), asCALL_THISCALL) >= 0,
+                "obs tg sh");
+        Require(engine.Ref().RegisterObjectMethod("ObsVars", "Vector get_origin() const property",
+                                                  asMETHOD(ObsVarsWrap, GetOrigin), asCALL_THISCALL) >= 0,
+                "obs tg go");
+        Require(engine.Ref().RegisterObjectMethod("ObsVars", "void set_origin(const Vector &in) property",
+                                                  asMETHOD(ObsVarsWrap, SetOrigin), asCALL_THISCALL) >= 0,
+                "obs tg so");
+        Require(engine.Ref().RegisterGlobalFunction("float ObsPure(float)", asFUNCTION(ObsPureNoDestroy),
+                                                    asCALL_CDECL) >= 0,
+                "obs tg pure");
+        BudgetConfig bc{500, 5000000ULL, 16, 16};
+        Require(pool.Attach(engine.Ref(), host, bc, err), "obs tg pool");
+        JitIntrinsicDescriptors desc;
+        FillVec3JitDescriptors(desc.vec3, desc.podCtors);
+        FillMathJitDescriptors(desc.mathIntrinsics);
+        desc.nativeEffectDecls.push_back({"float ObsPure(float)", NativeEffectFlags::kThinCallSafe |
+                                                                      NativeEffectFlags::kNoMemoryWrites |
+                                                                      NativeEffectFlags::kNoEntityDestroy});
+        desc.entVars.typeName = "ObsVars";
+        desc.entVars.unchecked = false;
+        desc.entVars.inlineRefcount = true;
+        desc.entVars.rawPtrOffset = offsetof(ObsVarsWrap, rawPtr);
+        desc.entVars.liveEpochPtrOffset = offsetof(ObsVarsWrap, liveEpochPtr);
+        desc.entVars.cachedEpochOffset = offsetof(ObsVarsWrap, cachedEpoch);
+        desc.entVars.liveFreePtrOffset = offsetof(ObsVarsWrap, liveFreePtr);
+        desc.entVars.liveSerialPtrOffset = offsetof(ObsVarsWrap, liveSerialPtr);
+        desc.entVars.cachedSerialOffset = offsetof(ObsVarsWrap, cachedSerial);
+        desc.entVars.isLoadingPtrOffset = offsetof(ObsVarsWrap, isLoadingPtr);
+        desc.entVars.refCountOffset = offsetof(ObsVarsWrap, refCount);
+        desc.entVars.fields = {
+            {"get_health", EntVarsFieldKind::FloatGet, offsetof(ObsVars, health)},
+            {"set_health", EntVarsFieldKind::FloatSet, offsetof(ObsVars, health)},
+            {"get_origin", EntVarsFieldKind::VecGet, offsetof(ObsVars, origin)},
+            {"set_origin", EntVarsFieldKind::VecSet, offsetof(ObsVars, origin)},
+        };
+        JitOptions opts = ScriptJitManager::MakePreset(mode);
+        opts.enableThinEntry = allowThin;
+        opts.entVarsUnchecked = false;
+        Require(jit.Attach(engine.Ref(), opts, err, &desc), "obs tg jit");
+        pool.SetFastJitPolicy(true, mode != JitMode::MaxPerf);
+
+        asIScriptModule* mod = engine.Ref().GetModule("obs_tg", asGM_ALWAYS_CREATE);
+        Require(mod != nullptr && mod->AddScriptSection("obs_tg.as", kTgSrc) >= 0 && mod->Build() >= 0, "obs tg build");
+        asITypeInfo* ti = mod->GetTypeInfoByName("ObsEnt");
+        auto* fac = ti->GetFactoryByDecl("ObsEnt@ ObsEnt(ObsVars@, int)");
+        auto* fnThink = ti->GetMethodByDecl("void Think()", false);
+        auto* fnThinkNc = ti->GetMethodByDecl("void ThinkNoCall()", false);
+        auto* fnAtk = ti->GetMethodByDecl("bool CheckAttack(float, float)", false);
+        auto* fnMut = ti->GetMethodByDecl("void MutateBeforeDeref()", false);
+        Require(fac && fnThink && fnThinkNc && fnAtk && fnMut, "obs tg decls");
+
+        auto spawn = [&](ObsVarsWrap* wrap, int ammo) -> asIScriptObject* {
+            asIScriptObject* obj = nullptr;
+            auto res = pool.ExecuteFunction(
+                *fac, 1, false,
+                [&](asIScriptContext& c) {
+                    c.SetArgObject(0, wrap);
+                    c.SetArgDWord(1, static_cast<asDWORD>(ammo));
+                },
+                [&](asIScriptContext& c) {
+                    auto* o = static_cast<asIScriptObject*>(c.GetReturnObject());
+                    if (o != nullptr) {
+                        o->AddRef();
+                    }
+                    obj = o;
+                });
+            Require(res.status == ExecutionStatus::Ok && obj != nullptr, "obs tg spawn");
+            return obj;
+        };
+
+        std::uint64_t epoch = 1;
+        int isFree = 0;
+        int serial = 1;
+        std::uint8_t isLoading = 0;
+        ObsVars raw{};
+        raw.health = 25.0f;
+        raw.origin = {2.0f, 4.0f, 6.0f};
+        auto* w = new ObsVarsWrap();
+        w->rawPtr = &raw;
+        w->liveEpochPtr = &epoch;
+        w->cachedEpoch = 1;
+        w->liveFreePtr = &isFree;
+        w->liveSerialPtr = &serial;
+        w->cachedSerial = 1;
+        w->isLoadingPtr = &isLoading;
+        asIScriptObject* liveObj = spawn(w, 5);
+        asIScriptObject* nullObj = spawn(nullptr, 5);
+
+        for (int i = 0; i < 64; ++i) {
+            jit.NotifyFrameBoundary();
+            Require(pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1) == ExecutionStatus::Ok, "obs tg warm think");
+            Require(pool.ExecuteVoidNoArgFast(*fnThinkNc, liveObj, 1) == ExecutionStatus::Ok, "obs tg warm thinknc");
+            FastJitArg args[2] = {FastJitArg::MakeF32(0.8f), FastJitArg::MakeF32(50.0f)};
+            FastJitReturn ret{};
+            ret.kind = FastJitRetKind::Bool;
+            Require(pool.ExecuteFastCall(
+                        *fnAtk, liveObj, 1, args, 2, &ret,
+                        [&](asIScriptContext& c) {
+                            c.SetArgFloat(0, 0.8f);
+                            c.SetArgFloat(1, 50.0f);
+                        },
+                        [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); }) == ExecutionStatus::Ok,
+                    "obs tg warm atk");
+            Require(pool.ExecuteVoidNoArgFast(*fnMut, liveObj, 1) == ExecutionStatus::Ok, "obs tg warm mut");
+        }
+
+        const bool expectThinkCall = expectThinGuarded;
+        const auto snapThink = jit.QueryFunctionJitState(fnThink);
+        const auto snapThinkNc = jit.QueryFunctionJitState(fnThinkNc);
+        const auto snapAtk = jit.QueryFunctionJitState(fnAtk);
+        Require(snapThink.hasThinGuarded == expectThinkCall,
+                ("obs tg hasThinGuarded Think mismatch mode=" + std::to_string(static_cast<int>(mode)) +
+                 " got=" + std::to_string(snapThink.hasThinGuarded) + " exp=" + std::to_string(expectThinkCall) +
+                 " tier=" + std::to_string(snapThink.activeTier) + " nc=" + std::to_string(snapThinkNc.hasThinGuarded) +
+                 " atk=" + std::to_string(snapAtk.hasThinGuarded))
+                    .c_str());
+        Require(snapThinkNc.hasThinGuarded == expectThinGuarded, "obs tg hasThinGuarded ThinkNoCall mismatch");
+        Require(snapAtk.hasThinGuarded == expectThinGuarded, "obs tg hasThinGuarded CheckAttack mismatch");
+        if (expectThinGuarded && mode == JitMode::AdaptiveAuto) {
+            Require(snapThinkNc.codeGeneration > 0u && snapAtk.codeGeneration > 0u,
+                    "obs tg AdaptiveAuto codeGeneration > 0");
+        }
+
+        {
+            ScopedExecObserver obs;
+            const auto stBefore = jit.GetStats();
+            Require(pool.ExecuteVoidNoArgFast(*fnThink, liveObj, 1) == ExecutionStatus::Ok, "obs tg hot think");
+            Require(pool.ExecuteVoidNoArgFast(*fnThinkNc, liveObj, 1) == ExecutionStatus::Ok, "obs tg hot thinknc");
+            FastJitArg args[2] = {FastJitArg::MakeF32(0.8f), FastJitArg::MakeF32(50.0f)};
+            FastJitReturn ret{};
+            ret.kind = FastJitRetKind::Bool;
+            Require(pool.ExecuteFastCall(
+                        *fnAtk, liveObj, 1, args, 2, &ret,
+                        [&](asIScriptContext& c) {
+                            c.SetArgFloat(0, 0.8f);
+                            c.SetArgFloat(1, 50.0f);
+                        },
+                        [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); }) == ExecutionStatus::Ok,
+                    "obs tg hot atk");
+            const auto stAfter = jit.GetStats();
+            std::size_t thinThink = 0;
+            std::size_t thinThinkNc = 0;
+            std::size_t thinAtk = 0;
+            std::size_t t2Any = 0;
+            for (const auto& ev : obs.Events()) {
+                if (ev.kind == JitExecEventKind::ThinEntry && ev.siteId == 1u) {
+                    if (ev.func == fnThink && ev.generation == snapThink.codeGeneration) {
+                        ++thinThink;
+                    } else if (ev.func == fnThinkNc && ev.generation == snapThinkNc.codeGeneration) {
+                        ++thinThinkNc;
+                    } else if (ev.func == fnAtk && ev.generation == snapAtk.codeGeneration) {
+                        ++thinAtk;
+                    }
+                } else if (ev.kind == JitExecEventKind::Tier2Entry &&
+                           (ev.func == fnThink || ev.func == fnThinkNc || ev.func == fnAtk)) {
+                    ++t2Any;
+                }
+            }
+            if (expectThinGuarded) {
+                Require((!expectThinkCall || thinThink >= 1u) && (expectThinkCall || thinThink == 0u),
+                        "obs tg Think ThinEntry mismatch");
+                Require(thinThinkNc >= 1u && thinAtk >= 1u, "obs tg must record ThinEntry siteId=1");
+                Require(stAfter.thinEntries >= stBefore.thinEntries + 2u, "obs tg thinEntries counter");
+                Require(stAfter.thinMisses == stBefore.thinMisses, "obs tg live path must have 0 misses");
+            } else {
+                Require(thinThink == 0u && thinThinkNc == 0u && thinAtk == 0u,
+                        "obs tg negative control must have 0 ThinEntry");
+                Require(t2Any >= 1u || stAfter.thinEntries == stBefore.thinEntries,
+                        "obs tg negative control must run non-thin");
+            }
+        }
+
+        if (expectThinGuarded) {
+            ScopedExecObserver obs;
+            const auto stBefore = jit.GetStats();
+            FastJitArg args[2] = {FastJitArg::MakeF32(0.8f), FastJitArg::MakeF32(50.0f)};
+            FastJitReturn ret{};
+            ret.kind = FastJitRetKind::Bool;
+            const ExecutionStatus atkNull = pool.ExecuteFastCall(
+                *fnAtk, nullObj, 1, args, 2, &ret,
+                [&](asIScriptContext& c) {
+                    c.SetArgFloat(0, 0.8f);
+                    c.SetArgFloat(1, 50.0f);
+                },
+                [&](asIScriptContext& c) { ret.raw = c.GetReturnByte(); });
+            Require(atkNull == ExecutionStatus::Exception, "obs tg null CheckAttack must throw");
+
+            float zero = 0.0f;
+            std::memcpy(nullObj->GetAddressOfProperty(1), &zero, sizeof(float));
+            const ExecutionStatus mutNull = pool.ExecuteVoidNoArgFast(*fnMut, nullObj, 1);
+            float mutNullAcc = 0.0f;
+            std::memcpy(&mutNullAcc, nullObj->GetAddressOfProperty(1), sizeof(float));
+            Require(mutNull == ExecutionStatus::Exception && mutNullAcc == 1.0f,
+                    "obs tg MutateBeforeDeref null must run side effect exactly once");
+
+            epoch = 2;
+            std::memcpy(liveObj->GetAddressOfProperty(1), &zero, sizeof(float));
+            const ExecutionStatus thinkStale = pool.ExecuteVoidNoArgFast(*fnThinkNc, liveObj, 1);
+            const ExecutionStatus mutStale = pool.ExecuteVoidNoArgFast(*fnMut, liveObj, 1);
+            float mutStaleAcc = 0.0f;
+            std::memcpy(&mutStaleAcc, liveObj->GetAddressOfProperty(1), sizeof(float));
+            epoch = 1;
+            Require(thinkStale == ExecutionStatus::Exception, "obs tg stale ThinkNoCall must throw");
+            Require(mutStale == ExecutionStatus::Exception && mutStaleAcc == 1.0f,
+                    "obs tg MutateBeforeDeref stale must run side effect exactly once");
+
+            const auto stAfter = jit.GetStats();
+            std::size_t tgBails = 0;
+            for (const auto& ev : obs.Events()) {
+                if (ev.kind == JitExecEventKind::FallbackBail && ev.reason == JitFallbackReason::ThinGuardedBail) {
+                    ++tgBails;
+                }
+            }
+            Require(tgBails >= 2u, "obs tg must record ThinGuardedBail events");
+            Require(stAfter.thinMisses >= stBefore.thinMisses + 2u, "obs tg thinMisses must increment on bail");
+        }
+
+        liveObj->Release();
+        nullObj->Release();
+        w->Release();
+        pool.EnterShutdownMode();
+        pool.DrainAndRelease();
+        jit.SetSuppressPromotion(true);
+        const int rem = engine.Shutdown();
+        jit.ResetAfterEngineShutdown();
+        pool.ResetAfterEngineShutdown();
+        Require(rem == 0, "obs tg ref leak");
+    };
+
+    runTgContract(JitMode::MaxPerf, true, true);
+    runTgContract(JitMode::AdaptiveAuto, true, true);
+    runTgContract(JitMode::MaxPerf, false, false);
+
+    static const char* kSsaSrc = R"as(
+int SumIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+)as";
+    auto runSsaContract = [&](bool useSsa) {
+        CeilingHost host;
+        ScriptEngine engine;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        std::string err;
+        Require(engine.Initialize(ScriptEngineConfig{}, err), "obs ssa init");
+        if (engine.Ref().GetTypeInfoByDecl("array<T>") == nullptr) {
+            RegisterScriptArray(&engine.Ref(), true);
+        }
+        BudgetConfig bc{500, 5000000ULL, 16, 16};
+        Require(pool.Attach(engine.Ref(), host, bc, err), "obs ssa pool");
+        JitOptions opts = ScriptJitManager::MakePreset(JitMode::MaxPerf);
+        opts.useSsaTier2 = useSsa;
+        Require(jit.Attach(engine.Ref(), opts, err, nullptr), "obs ssa jit");
+        asIScriptModule* mod = engine.Ref().GetModule("obs_ssa", asGM_ALWAYS_CREATE);
+        Require(mod != nullptr && mod->AddScriptSection("obs_ssa.as", kSsaSrc) >= 0 && mod->Build() >= 0,
+                "obs ssa build");
+        auto* fn = mod->GetFunctionByDecl("int SumIntArray(array<int>@)");
+        asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
+        CScriptArray* ai = CScriptArray::Create(aiTi);
+        int expected = 0;
+        for (int i = 0; i < 64; ++i) {
+            int v = i * 3 - 10;
+            ai->InsertLast(&v);
+            expected += v;
+        }
+        for (int w = 0; w < 10; ++w) {
+            int got = 0;
+            auto res = pool.ExecuteFunction(
+                *fn, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, ai); },
+                [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+            Require(res.status == ExecutionStatus::Ok && got == expected, "obs ssa warm");
+        }
+        const auto snap = jit.QueryFunctionJitState(fn);
+        const char* envSsa = std::getenv("HL_JIT_USE_SSA_TIER2");
+        const bool expectedSsa = useSsa || (envSsa != nullptr && envSsa[0] == '1');
+        Require(snap.usedSsaTier2 == expectedSsa, "obs ssa usedSsaTier2 mismatch");
+        ScopedExecObserver obs;
+        int got = 0;
+        auto res = pool.ExecuteFunction(
+            *fn, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, ai); },
+            [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
+        Require(res.status == ExecutionStatus::Ok && got == expected, "obs ssa hot");
+        std::size_t ssaEntries = 0;
+        std::size_t ssaExits = 0;
+        for (const auto& ev : obs.Events()) {
+            if (ev.func == fn && ev.siteId == 1u && ev.generation == snap.codeGeneration) {
+                if (ev.kind == JitExecEventKind::Tier2Entry) {
+                    ++ssaEntries;
+                } else if (ev.kind == JitExecEventKind::Tier2Exit) {
+                    ++ssaExits;
+                }
+            }
+        }
+        if (expectedSsa) {
+            Require(ssaEntries >= 1u && ssaExits >= 1u, "obs ssa must record Tier2Entry and Tier2Exit siteId=1");
+        } else {
+            Require(ssaEntries == 0u && ssaExits == 0u, "obs ssa negative control must record 0 siteId=1 events");
+        }
+        ai->Release();
+        pool.EnterShutdownMode();
+        pool.DrainAndRelease();
+        const int rem = engine.Shutdown();
+        jit.ResetAfterEngineShutdown();
+        pool.ResetAfterEngineShutdown();
+        Require(rem == 0, "obs ssa ref leak");
+    };
+    runSsaContract(true);
+    runSsaContract(false);
+
+    std::cout << "[stage18_ceiling] TestThinGuardedAndSsaObserverRouteContracts PASS\n";
+}
+
 } // namespace hl::scripting::tests::stage18_ceiling
 
 int main(int argc, char** argv) {
@@ -1481,6 +1940,7 @@ int main(int argc, char** argv) {
     TestWeakHandlesAndDtorOrderParity();
     TestIeeeFloatEdgeCases();
     TestMetamorphicAndUnseenSizes();
+    TestThinGuardedAndSsaObserverRouteContracts();
     std::cout << "[stage18_ceiling] ALL TESTS PASSED\n";
     return 0;
 }
