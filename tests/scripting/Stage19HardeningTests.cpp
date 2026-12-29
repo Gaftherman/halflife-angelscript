@@ -372,13 +372,26 @@ int BoundWithTry(int x) {
         return -1;
     }
 }
+int BoundWithLocalObj(int x) {
+    array<int> a;
+    a.insertLast(x);
+    return int(a.length()) + x;
+}
 )as";
     const char* callerSrc = R"as(
 import int BoundWithTry(int x) from "b5_target";
+import int BoundWithLocalObj(int x) from "b5_target";
 int RunBound(int n) {
     int sum = 0;
     for (int i = 0; i < n; ++i) {
         sum += BoundWithTry(i == n - 1 ? 999 : i);
+    }
+    return sum;
+}
+int RunBoundObj(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        sum += BoundWithLocalObj(i);
     }
     return sum;
 }
@@ -389,12 +402,18 @@ int RunBound(int n) {
     Require(mCaller->AddScriptSection("c.as", callerSrc) >= 0 && mCaller->Build() >= 0, "build b5 caller");
     Require(mCaller->BindAllImportedFunctions() >= 0, "bind imported");
     asIScriptFunction* fn = mCaller->GetFunctionByDecl("int RunBound(int)");
+    asIScriptFunction* fnObj = mCaller->GetFunctionByDecl("int RunBoundObj(int)");
     int got = 0;
+    int gotObj = 0;
     for (int pass = 0; pass < 2; ++pass) {
         auto r = env.pool.ExecuteFunction(
             *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
             [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
         Require(r.status == ExecutionStatus::Ok && got == 80, "BUG-5 RunBound got=" + std::to_string(got));
+        auto ro = env.pool.ExecuteFunction(
+            *fnObj, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+            [&](asIScriptContext& c) { gotObj = static_cast<int>(c.GetReturnDWord()); });
+        Require(ro.status == ExecutionStatus::Ok && gotObj == 55, "BUG-5 RunBoundObj got=" + std::to_string(gotObj));
     }
     env.Shutdown();
     std::cout << "[stage19_hardening] TestBug5_PicBoundIneligibleTarget PASS\n";
