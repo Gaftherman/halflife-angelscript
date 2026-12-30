@@ -934,6 +934,84 @@ class TgEnt {
     std::cout << "[stage19_observer] TestThinGuardedObserverContracts PASS\n";
 }
 
+void TestBug16_FastCacheStaleEpochReclaim() {
+    const char* src = R"as(
+class TickObj {
+    float v;
+    void Think() { v += 1.0f; }
+}
+TickObj@ MakeTickObj() { return TickObj(); }
+int AddOne(int x) { return x + 1; }
+)as";
+    ObsEnv env;
+    env.Init(JitMode::AdaptiveAuto);
+    asIScriptModule* mod = env.engine->GetModule("bug16", asGM_ALWAYS_CREATE);
+    Require(mod->AddScriptSection("bug16.as", src) >= 0 && mod->Build() >= 0, "bug16 build");
+    auto* mkFn = mod->GetFunctionByDecl("TickObj@ MakeTickObj()");
+    auto* ti = mod->GetTypeInfoByName("TickObj");
+    auto* thinkFn = ti->GetMethodByName("Think");
+    auto* addFn = mod->GetFunctionByDecl("int AddOne(int)");
+    asIScriptObject* obj = nullptr;
+    Require(env.pool
+                .ExecuteFunction(*mkFn, 1, false, {},
+                                 [&](asIScriptContext& c) {
+                                     obj = static_cast<asIScriptObject*>(c.GetReturnObject());
+                                     if (obj != nullptr) {
+                                         obj->AddRef();
+                                     }
+                                 })
+                .status == ExecutionStatus::Ok &&
+                obj != nullptr,
+            "bug16 obj");
+
+    for (int i = 0; i < 64; ++i) {
+        env.jit.NotifyFrameBoundary();
+        Require(env.pool.ExecuteVoidNoArgFast(*thinkFn, obj, 1) == ExecutionStatus::Ok, "bug16 think warm");
+    }
+    Require(env.pool.CountStaleFastCacheEntriesForTest() == 0u,
+            "bug16 voidFastCache must reclaim stale Tier 1 slot after OSR promotion");
+    {
+        jit::ScopedExecObserver obs;
+        Require(env.pool.ExecuteVoidNoArgFast(*thinkFn, obj, 1) == ExecutionStatus::Ok, "bug16 think obs");
+        Require(CountEvents(obs.Events(), jit::JitExecEventKind::ThinEntry, thinkFn, jit::JitExecRoute::ThinVoid) == 1u,
+                "bug16 Think must hit ThinVoid");
+    }
+
+    for (int i = 0; i < 64; ++i) {
+        env.jit.NotifyFrameBoundary();
+        jit::FastJitArg a0 = jit::FastJitArg::MakeI32(i);
+        jit::FastJitReturn ret;
+        ret.kind = jit::FastJitRetKind::I32;
+        Require(env.pool.ExecuteFastCall(*addFn, nullptr, 1, &a0, 1, &ret,
+                                         [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(i)); },
+                                         [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) ==
+                    ExecutionStatus::Ok,
+                "bug16 add warm");
+        Require(static_cast<int>(ret.raw) == i + 1, "bug16 add parity");
+    }
+    // Re-enter thinkFn once after addFn's global epoch bump so both caches observe the latest epoch.
+    Require(env.pool.ExecuteVoidNoArgFast(*thinkFn, obj, 1) == ExecutionStatus::Ok, "bug16 think refresh");
+    Require(env.pool.CountStaleFastCacheEntriesForTest() == 0u,
+            "bug16 fastCallCache must reclaim stale Tier 1 slot after OSR promotion");
+    {
+        jit::ScopedExecObserver obs;
+        jit::FastJitArg a0 = jit::FastJitArg::MakeI32(41);
+        jit::FastJitReturn ret;
+        ret.kind = jit::FastJitRetKind::I32;
+        Require(env.pool.ExecuteFastCall(*addFn, nullptr, 1, &a0, 1, &ret,
+                                         [&](asIScriptContext& c) { c.SetArgDWord(0, 41u); },
+                                         [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) ==
+                        ExecutionStatus::Ok &&
+                    static_cast<int>(ret.raw) == 42,
+                "bug16 add obs");
+        Require(CountEvents(obs.Events(), jit::JitExecEventKind::ThinEntry, addFn, jit::JitExecRoute::ThinCall) == 1u,
+                "bug16 AddOne must hit ThinCall");
+    }
+    obj->Release();
+    env.Shutdown();
+    std::cout << "[stage19_observer] TestBug16_FastCacheStaleEpochReclaim PASS\n";
+}
+
 } // namespace hl::scripting::tests::stage19_observer
 
 int main() {
@@ -943,6 +1021,7 @@ int main() {
     TestM45_FastCacheNoFallbackEvents();
     TestThinArrayAndIsaContracts();
     TestThinGuardedObserverContracts();
+    TestBug16_FastCacheStaleEpochReclaim();
     std::cout << "[stage19_observer_tests] PASS\n";
     return 0;
 }

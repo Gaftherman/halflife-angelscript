@@ -699,7 +699,9 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
             if (okKinds && jit::PrepareFastJitCall(&function, kinds, argCount, retKind, np, obj)) {
                 FastCacheSlot* dst = nullptr;
                 for (auto& way : set) {
-                    if (way.func == nullptr || !way.prepared.valid) {
+                    if (way.func == nullptr || !way.prepared.valid ||
+                        way.prepared.compilerOwner != np.compilerOwner ||
+                        way.prepared.codeEpoch != np.codeEpoch) {
                         dst = &way;
                         break;
                     }
@@ -1098,7 +1100,9 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
         if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, np, obj)) {
             FastCacheSlot* dst = nullptr;
             for (auto& way : set) {
-                if (way.func == nullptr || !way.prepared.valid) {
+                if (way.func == nullptr || !way.prepared.valid ||
+                    way.prepared.compilerOwner != np.compilerOwner ||
+                    way.prepared.codeEpoch != np.codeEpoch) {
                     dst = &way;
                     break;
                 }
@@ -1123,6 +1127,31 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
 #endif
     return ExecuteFastCall(function, obj, moduleId, nullptr, 0, nullptr);
 }
+
+#if defined(HL_ENABLE_JIT) && defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+std::size_t ScriptContextPool::CountStaleFastCacheEntriesForTest() const noexcept {
+    const std::uint64_t curEpoch =
+        (m_cachedCodeEpochPtr != nullptr) ? m_cachedCodeEpochPtr->load(std::memory_order_acquire) : 0u;
+    std::size_t stale = 0;
+    for (const auto& set : m_fastCallCache) {
+        for (const auto& way : set) {
+            if (way.func != nullptr && way.prepared.valid &&
+                (way.prepared.compilerOwner != m_cachedCompilerOwner || way.prepared.codeEpoch != curEpoch)) {
+                ++stale;
+            }
+        }
+    }
+    for (const auto& set : m_voidFastCache) {
+        for (const auto& way : set) {
+            if (way.func != nullptr && way.prepared.valid &&
+                (way.prepared.compilerOwner != m_cachedCompilerOwner || way.prepared.codeEpoch != curEpoch)) {
+                ++stale;
+            }
+        }
+    }
+    return stale;
+}
+#endif
 
 ExecutionResult ScriptContextPool::ResetGlobalVars(asIScriptModule& module, std::uint64_t moduleId, bool isLoading) {
     ExecutionResult result;

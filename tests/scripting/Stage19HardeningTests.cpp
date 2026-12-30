@@ -3033,6 +3033,240 @@ int MagicDivMod(int n) {
     std::cout << "]}\n";
 }
 
+void RunThinArraySweep() {
+    const char* src = R"as(
+int SumIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+float SumFloatArray(array<float>@ arr) {
+    float s = 0.0f;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s += arr[i];
+    }
+    return s;
+}
+int XorIntArray(array<int>@ arr) {
+    int s = 0;
+    for (uint i = 0; i < arr.length(); ++i) {
+        s ^= arr[i];
+    }
+    return s;
+}
+)as";
+    const int lens[] = {0, 16, 64, 256, 1024, 4096};
+    constexpr int kSamples = 19;
+    const bool hostHasAvx2 = hl::scripting::jit::DetectCpuCapabilities().hasAvx2;
+
+    std::vector<std::int32_t> fullInts(4096);
+    std::vector<float> fullFloats(4096);
+    for (int i = 0; i < 4096; ++i) {
+        fullInts[static_cast<std::size_t>(i)] = (i * 73) - 500 + ((i & 3) * 19);
+        fullFloats[static_cast<std::size_t>(i)] = static_cast<float>(i - 37) * 0.125f;
+    }
+
+    auto itersForLen = [](int len, int scale) -> int {
+        const int base = (len <= 16) ? 12000 : ((len <= 64) ? 6000 : ((len <= 256) ? 2000 : ((len <= 1024) ? 600 : 180)));
+        return std::max(10, base / scale);
+    };
+
+    bool firstRow = true;
+    auto emitRow = [&](const char* cname, int len, const char* mode, const char* isa, std::vector<double>& samples,
+                       std::uint64_t thinDelta) {
+        std::sort(samples.begin(), samples.end());
+        const std::size_t n = samples.size();
+        const double p50 = samples[n / 2];
+        const double p95 = samples[(n * 95) / 100];
+        const double p99 = samples[(n * 99) / 100];
+        const double nsPerElem = (len > 0) ? (p50 / static_cast<double>(len)) : 0.0;
+        std::cout << (firstRow ? "" : ",\n") << "  {\"case\":\"" << cname << "\",\"len\":" << len << ",\"mode\":\""
+                  << mode << "\",\"isa\":\"" << isa << "\",\"median_ns\":" << p50 << ",\"p95_ns\":" << p95
+                  << ",\"p99_ns\":" << p99 << ",\"ns_per_elem\":" << nsPerElem << ",\"thin_entries\":" << thinDelta
+                  << "}";
+        firstRow = false;
+    };
+
+    volatile std::int32_t sinkI = 0;
+    volatile float sinkF = 0.0f;
+    std::cout << "{\"rows\":[\n";
+
+    for (int len : lens) {
+        const std::size_t n = static_cast<std::size_t>(len);
+        const std::int32_t expSumI = CppSse2SumInt(fullInts.data(), n);
+        const float expSumF = CppSse2SumFloat(fullFloats.data(), n);
+        std::uint32_t expSumFBits = 0;
+        std::memcpy(&expSumFBits, &expSumF, sizeof(expSumFBits));
+        const std::int32_t expXorI = CppSse2XorInt(fullInts.data(), n);
+
+        auto benchCpp = [&](const char* cname, const char* mode, const char* isa, auto&& fn) {
+            for (int w = 0; w < 64; ++w) {
+                fn();
+            }
+            const int iters = itersForLen(len, 1);
+            std::vector<double> samples;
+            samples.reserve(kSamples);
+            for (int s = 0; s < kSamples; ++s) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int r = 0; r < iters; ++r) {
+                    fn();
+                }
+                const auto t1 = std::chrono::steady_clock::now();
+                samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
+            }
+            emitRow(cname, len, mode, isa, samples, 0u);
+        };
+
+        benchCpp("SumIntArray", "cpp_sse2", "sse2", [&]() { sinkI = CppSse2SumInt(fullInts.data(), n); });
+        benchCpp("SumFloatArray", "cpp_sse2", "sse2", [&]() { sinkF = CppSse2SumFloat(fullFloats.data(), n); });
+        benchCpp("XorIntArray", "cpp_sse2", "sse2", [&]() { sinkI = CppSse2XorInt(fullInts.data(), n); });
+        if (hostHasAvx2) {
+            Require(CppAvx2SumInt(fullInts.data(), n) == expSumI, "sweep cpp_avx2 SumInt parity");
+            const float af = CppAvx2SumFloat(fullFloats.data(), n);
+            std::uint32_t afb = 0;
+            std::memcpy(&afb, &af, sizeof(afb));
+            Require(afb == expSumFBits, "sweep cpp_avx2 SumFloat parity");
+            Require(CppAvx2XorInt(fullInts.data(), n) == expXorI, "sweep cpp_avx2 XorInt parity");
+            benchCpp("SumIntArray", "cpp_avx2", "avx2", [&]() { sinkI = CppAvx2SumInt(fullInts.data(), n); });
+            benchCpp("SumFloatArray", "cpp_avx2", "avx2", [&]() { sinkF = CppAvx2SumFloat(fullFloats.data(), n); });
+            benchCpp("XorIntArray", "cpp_avx2", "avx2", [&]() { sinkI = CppAvx2XorInt(fullInts.data(), n); });
+        }
+    }
+
+    struct SweepMode {
+        const char* label;
+        bool useSsa;
+        bool ssaAuto;
+        bool allowAvx2;
+        bool useThinFast;
+        int scale;
+    };
+    const SweepMode modes[] = {
+        {"tier2_legacy", false, false, false, false, 4},
+        {"tier2_ssa_always", true, false, true, false, 4},
+        {"tier2_ssa_auto", false, true, true, false, 4},
+        {"thin_sse2", true, false, false, true, 1},
+        {"thin_avx2", true, false, true, true, 1},
+        {"ssa_auto_thin", false, true, true, true, 1},
+    };
+
+    for (const auto& ms : modes) {
+        NullHost host;
+        asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+        RegisterScriptArray(engine, true);
+        std::string err;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        BudgetConfig bcfg;
+        bcfg.budgetMs = 5000;
+        bcfg.budgetSteps = 50000000;
+        Require(pool.Attach(*engine, host, bcfg, err), "sweep pool");
+        JitOptions opts = ScriptJitManager::MakePreset(JitMode::MaxPerf);
+        opts.useSsaTier2 = ms.useSsa;
+        opts.ssaAutoProfitable = ms.ssaAuto;
+        opts.allowAvx2 = ms.allowAvx2;
+        Require(jit.Attach(*engine, opts, err, nullptr), "sweep jit");
+        pool.SetFastJitPolicy(true, false);
+        asIScriptModule* mod = engine->GetModule("sweep", asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("sweep.as", src) >= 0 && mod->Build() >= 0, "sweep build");
+        auto* fnSumI = mod->GetFunctionByDecl("int SumIntArray(array<int>@)");
+        auto* fnSumF = mod->GetFunctionByDecl("float SumFloatArray(array<float>@)");
+        auto* fnXorI = mod->GetFunctionByDecl("int XorIntArray(array<int>@)");
+        asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
+        asITypeInfo* afTi = mod->GetTypeInfoByDecl("array<float>");
+
+        const char* intIsa = ((ms.useSsa || ms.ssaAuto) && ms.allowAvx2 && hostHasAvx2) ? "avx2" : "sse2";
+        const char* fltIsa = "sse2";
+
+        for (int len : lens) {
+            const std::size_t n = static_cast<std::size_t>(len);
+            CScriptArray* ai = CScriptArray::Create(aiTi);
+            CScriptArray* af = CScriptArray::Create(afTi);
+            for (int i = 0; i < len; ++i) {
+                ai->InsertLast(&fullInts[static_cast<std::size_t>(i)]);
+                af->InsertLast(&fullFloats[static_cast<std::size_t>(i)]);
+            }
+            const std::int32_t expSumI = CppSse2SumInt(fullInts.data(), n);
+            const float expSumF = CppSse2SumFloat(fullFloats.data(), n);
+            std::uint32_t expSumFBits = 0;
+            std::memcpy(&expSumFBits, &expSumF, sizeof(expSumFBits));
+            const std::int32_t expXorI = CppSse2XorInt(fullInts.data(), n);
+
+            auto runOne = [&](const char* cname, asIScriptFunction* fn, CScriptArray* arr, jit::FastJitRetKind rkind,
+                              std::uint32_t expBits, const char* isa) {
+                if (ms.useThinFast) {
+                    jit::FastJitArg arg = jit::FastJitArg::MakePtr(arr);
+                    jit::FastJitReturn ret;
+                    ret.kind = rkind;
+                    auto prepFb = [&](asIScriptContext& c) { c.SetArgObject(0, arr); };
+                    auto capFb = [&](asIScriptContext& c) { ret.raw = static_cast<std::uint32_t>(c.GetReturnDWord()); };
+                    for (int w = 0; w < 16; ++w) {
+                        Require(pool.ExecuteFastCall(*fn, nullptr, 1, &arg, 1, &ret, prepFb, capFb) ==
+                                    ExecutionStatus::Ok,
+                                "sweep thin warm");
+                        Require(static_cast<std::uint32_t>(ret.raw & 0xFFFFFFFFu) == expBits,
+                                std::string("sweep thin parity ") + cname + " len=" + std::to_string(len));
+                    }
+                    const std::uint64_t tBefore = jit.GetStats().thinEntries;
+                    const int iters = itersForLen(len, ms.scale);
+                    std::vector<double> samples;
+                    samples.reserve(kSamples);
+                    for (int s = 0; s < kSamples; ++s) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        for (int r = 0; r < iters; ++r) {
+                            (void)pool.ExecuteFastCall(*fn, nullptr, 1, &arg, 1, &ret, prepFb, capFb);
+                        }
+                        const auto t1 = std::chrono::steady_clock::now();
+                        samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
+                    }
+                    emitRow(cname, len, ms.label, isa, samples, jit.GetStats().thinEntries - tBefore);
+                } else {
+                    auto prep = [&](asIScriptContext& c) { c.SetArgObject(0, arr); };
+                    std::uint32_t gotBits = 0;
+                    for (int w = 0; w < 16; ++w) {
+                        const auto r = pool.ExecuteFunction(*fn, 1, false, prep, [&](asIScriptContext& c) {
+                            gotBits = static_cast<std::uint32_t>(c.GetReturnDWord());
+                        });
+                        Require(r.status == ExecutionStatus::Ok && gotBits == expBits,
+                                std::string("sweep fn parity ") + cname + " len=" + std::to_string(len));
+                    }
+                    const int iters = itersForLen(len, ms.scale);
+                    std::vector<double> samples;
+                    samples.reserve(kSamples);
+                    for (int s = 0; s < kSamples; ++s) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        for (int r = 0; r < iters; ++r) {
+                            (void)pool.ExecuteFunction(*fn, 1, false, prep);
+                        }
+                        const auto t1 = std::chrono::steady_clock::now();
+                        samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
+                    }
+                    emitRow(cname, len, ms.label, isa, samples, 0u);
+                }
+            };
+
+            runOne("SumIntArray", fnSumI, ai, jit::FastJitRetKind::I32, static_cast<std::uint32_t>(expSumI), intIsa);
+            runOne("SumFloatArray", fnSumF, af, jit::FastJitRetKind::F32, expSumFBits, fltIsa);
+            runOne("XorIntArray", fnXorI, ai, jit::FastJitRetKind::I32, static_cast<std::uint32_t>(expXorI), intIsa);
+            ai->Release();
+            af->Release();
+        }
+
+        pool.EnterShutdownMode();
+        jit.DetachBeforeEngineShutdown();
+        pool.DetachCallbacks();
+        pool.DrainAndRelease();
+        engine->ShutDownAndRelease();
+        pool.ResetAfterEngineShutdown();
+        jit.ResetAfterEngineShutdown();
+    }
+    (void)sinkI;
+    (void)sinkF;
+    std::cout << "\n]}\n";
+}
+
 void TestThinGuardedEntVarsAndVectorSroa() {
     static const char* kSrc = R"as(
 class GuardedEnt {
@@ -4105,6 +4339,10 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--ssa-microbench") == 0) {
             RunSsaMicrobench();
+            return 0;
+        }
+        if (std::strcmp(argv[i], "--thin-array-sweep") == 0) {
+            RunThinArraySweep();
             return 0;
         }
     }

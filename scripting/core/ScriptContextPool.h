@@ -188,6 +188,9 @@ public:
         m_adaptiveFaultUserData = userData;
         m_adaptiveFaultFn = fn;
     }
+#if defined(HL_ENABLE_JIT) && defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    std::size_t CountStaleFastCacheEntriesForTest() const noexcept;
+#endif
     static void* GetActiveUserRuntime() noexcept;
     static void JitPollStepsTrampoline(asIScriptContext* ctx, asDWORD steps) noexcept;
 
