@@ -323,13 +323,16 @@ The results and hashes below belong exclusively to build commit `fa7445e7adc8051
 
 ## Stage 19A Verification and Handoff
 
-- **References:** `Reference A = 34bb111fb04e2bd0733556ddfc8a8e4ec9255257`, `Reference B = 1e7c50ff93af5435ef09ddd4cbf3e7d8026c9eb4`, pre-docs tip `60ac37d` (`Reference C` commit pending doc freeze).
-- **Defaults:** `HL_AS_JIT_OPT_PATCH=OFF` and `useSsaTier2=false` (`HL_JIT_USE_SSA_TIER2=auto` recommended opt-in).
-- **Evidence directory:** `../halflife-angelscript-stage19a-evidence/` (`LEDGER.md`, `exp_19a8c/`, `exp_19a9/`, `fuzz/`, `mutations/LEDGER_19A.md`, `experiments/arch_audit_19a8b.md`, `experiments/headroom_final_19a.md`).
-- **Benchmarks (`exp_19a9/`, `exp_19a8c/`):** Win64/Win32 P-core stress shows zero `m2`/`m3` regressions (`stressA m2 -85.82% / -74.63%`, `stressC m2 -30.21% / -22.05%`, `stressD m2 -34.27% / -22.52%`); Win64 soak `--rounds 25` PASS (`m2=2.896ns`, `m3=3.068ns`, `bytes=19205`); low-noise SSA vs legacy A/B `96/96 WITHIN_NOISE`. Final `lx86` `exp_19a9/` run is tracked alongside freeze.
-- **Fuzzing:** 2,000-case base suite (`rev=s18.8-v3`, `seed=19019001`, `corpus=0744c82b79616d46`) plus targeted `L0..L9` lanes (`s19a-lanes-v1`, `seed=1369108493`) verified on `win64`, `win32`, `lx86`, and `lx64_asan`.
-- **Mutations (`mutations/LEDGER_19A.md`):** Windows `39/39` (`100.00%`), Linux `7/10` (`70.00%`), combined `46/49` (`93.88%`), `0` invalid, `0` infra, `M04` equivalent. `M10`, `M31`, and `M46` are combined defense-in-depth kills; `M28`, `M30`, and `M45` survived on `lx64-asan`.
-- **Pending before publication / Stage 19B:** Final `Reference C` freeze commit, live Win32/Linux HLDS and client runtime re-verification (not re-run in this session), and explicit publication approval.
+- **References:** `Reference A = 34bb111fb04e2bd0733556ddfc8a8e4ec9255257`, `Reference B = 1e7c50ff93af5435ef09ddd4cbf3e7d8026c9eb4`, `Reference C = 150bfdfc38a8b3e83dd1f646853aec940283484d`, **`Reference D (final verified code SHA) = 1ea3215e6f5aaf459a450877584f8a8ace085866`** (`codex/hl1-stage19a-jit`).
+- **Defaults:** `HL_AS_JIT_OPT_PATCH=OFF` and `useSsaTier2=false` (`HL_JIT_USE_SSA_TIER2=auto` opt-in). Submodules (`external/*`) unmodified.
+- **Evidence directory:** `../halflife-angelscript-stage19a-evidence/` (`1ea3215e6f5aaf459a450877584f8a8ace085866/STATUS.md`, `LEDGER.md`, `exp_19a10/`, `experiments/arch_audit_19a8b.md`, `experiments/headroom_final_19a.md`).
+- **CTest & isolation:** `120/120` PASS (`30/30` each on Win64, Win32, `lx86`, `lx64-asan`); observer isolation `0` hits in all prod libs/binaries; `OPT_PATCH=ON` `28/28` PASS (`7/7` each); `OFF -> ON -> OFF` rollback verified clean on Win64 and `lx86`.
+- **Fuzzing:** 2,000-case differential fuzzing (`legacy`, `prod`, `SSA=1`, `SSA=auto`) + `verify_fuzz_manifest.py` passed across all 4 platforms (`corpus=f4b8218fe65b6eb5`, `win64==lx64_asan` `0/8001` trace diffs & `0/70` lane diffs, `win32==lx86` `0` non-`m0` diffs & `0/70` lane diffs).
+- **Mutations (`M01..M54`):** **`58/58 (100.00%)`** killed (`Windows 46/46`, `Linux 12/12`, `0` survived, `0` invalid, `0` infra, `0` flaky, `M04` equivalent).
+- **Benchmarks (`exp_19a10/bench/ALL_BENCH_SUMMARY.md`):** 39 paired suites (428 comparisons) with decoupled thresholds (`IMP < -2.0%`, `REG > +5.0%`, `CI95_width <= 4.0%`, `AA_floor <= 2.5%`); **0** P-core `D vs C` or `SSA vs legacy` JIT regressions (11 flagged rows all non-P-core-JIT: 7 `cpp_equiv`, 1 VM `m0`, 3 E-core `stressD_think_500|m3`). Same-ISA microbench `lx86 SumIntArray_1024_thin` `40.13ns` vs `cpp_sse2=53.64ns` (`1.34x` faster), `33.77ns` vs `cpp_avx2=32.22ns` (`1.05x`). 500-cycle memory soaks: `0 B` active/retired, `2` fixed regions (`262144 B`) on Win64, Win32, and `lx86`.
+- **Real HLDS & client:** Win32 `hlds.exe` M1/M2/M3 ALL `rc=0` (`hl_sha_match=1`, M2 `compiled_funcs=605->620->635`, valid/invalid/recover reload, `changelevel c1a1b`, `remaining_refs=0`); Win32 `hl.exe` loaded exact `hl.dll` + `client.dll` cleanly (Steam mod restored); Linux x86 `hlds_linux` v2 8/9 `rc=0` on initial pass (`M1,1` cold Steam init `255`, `M1,2..M3,3` all `maps_ok=1`, `sha_match=1`, `remaining_refs=0`, M2 `compiled_funcs=605->620->635`).
+- **Rollback:** Disable SSA via `HL_JIT_USE_SSA_TIER2=0` (already default), keep `HL_AS_JIT_OPT_PATCH=OFF`, or revert to `150bfdf` (Ref C), `1e7c50f` (Ref B), or `34bb111` (Ref A).
+- **Status:** Stage 19A complete locally. Stopped before remote push and before starting Stage 19B pending explicit owner authorization.
 
 ## Candidate Record Template
 

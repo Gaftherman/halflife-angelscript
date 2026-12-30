@@ -528,3 +528,23 @@ Note: `EXP-19A.6c` reported `MagicDivMod_1024` at `165.4ns` before the `EXP-19A.
 | `SumFloatArray_1024_thin` | lx86 | `thin_array` | 606.15 | 79165.90 | 405.67 | 407.53 | 406.41 | 406.82 |
 
 `HL_AS_JIT_OPT_PATCH` final disposition: `OFF` (thin/`thin_guarded`/`ThinCallTarget` bypass `as_context.cpp`; see `experiments/arch_audit_19a8b.md`). Live HLDS/client benchmarks were not re-run in this session.
+
+## Stage 19A Reference D Final Rigorous Benchmarks (`1ea3215`, `exp_19a10/bench/`)
+
+Measured on clean detached builds of Reference A (`34bb111`), Reference B (`1e7c50f`), Reference C (`150bfdf`), and Reference D (`1ea3215`) using `bench_rigorous_paired.py` (`15` balanced randomized `AB`/`BA` pairs, `9` inner rounds, independent A/A control series, `10,000` bootstrap resamples, decoupled fixed thresholds `IMP < -2.0%`, `REG > +5.0%`, `CI95_width <= 4.0%`, `AA_floor <= 2.5%`). Targeted `21`-pair / `11`-round repeats ran on `w64p` SSA Auto.
+
+- **Aggregate across 39 suites (428 comparisons):** `IMPROVEMENT=77`, `WITHIN_NOISE=106`, `MINOR_DRIFT_BELOW_BUDGET=4`, `INCONCLUSIVE_NOISY=230`, `MATERIAL_REGRESSION=11`.
+- **P-core JIT `D vs C` and `SSA vs legacy`:** **0** `MATERIAL_REGRESSION` across Win64 P-core (`affinity=4`), Win32 P-core (`affinity=4`), and Linux x86 (`taskset -c 2`).
+- **Flagged rows (11, all non-P-core-JIT):**
+  - 7 pure C++ `cpp_equiv` (binary-layout shifts between Ref A/B and Ref D: `w64p_DvsA/B stressD|cpp_equiv` `0.82->1.05ns`, `w32p_DvsB stressD|cpp_equiv` `0.82->1.02ns`, `w64e_DvsA stressC/D|cpp_equiv`, `lx86_DvsA/B stressC|cpp_equiv`).
+  - 1 pure VM `m0`: `w64p_DvsC_gp gp_ai_trace|m0` (`408.30->427.10ns`, `+5.03%`, `AA=3.59%`, while JIT `m2=-0.33%`, `m3=+0.67%`).
+  - 3 Gracemont E-core (`affinity=65536`) `stressD_think_500|m3` (`w32e_DvsA +31.10%`, `w32e_DvsC +40.78%`, `w64e_DvsA +34.83%`, `AA=4.91%..13.82%`).
+- **Same-ISA microbench highlights (`*_ssa_microbench_final.json`):**
+  - `SumIntArray_1024_thin`: `lx86` `ssa_m2_sse2=40.13ns` vs `cpp_sse2=53.64ns` (`1.34x` faster); `ssa_auto_m2=33.77ns` vs `cpp_avx2=32.22ns` (`1.05x`); Win64 `ssa_m2_avx2=29.28ns` vs `cpp_avx2=18.35ns` (`1.60x`, `~10ns` dispatch floor); Win32 `ssa_m2_avx2=30.75ns` vs `cpp_avx2=19.08ns` (`1.61x`).
+  - `XorIntArray_1024_thin`: `lx86` `ssa_m2_sse2=40.65ns` vs `cpp_sse2=54.14ns` (`1.33x` faster); `ssa_auto_m2=33.89ns` vs `cpp_avx2=31.77ns` (`1.07x`); Win64 `ssa_m2_sse2=36.91ns` vs `cpp_sse2=36.40ns` (`1.01x`).
+  - `SumFloatArray_1024_thin` (bit-exact IEEE-754): Win64 `393.91ns` vs `cpp_avx2=389.98ns` (`1.01x`); Win32 `401.28ns` vs `cpp_avx2=392.30ns` (`1.02x`); `lx86` `408.37ns` vs `cpp_sse2=603.25ns` (`1.48x` faster).
+- **500-cycle memory & fragmentation soaks (`1,000` compiled / `1,000` released / `0` retired / `0` active bytes / `2` fixed regions = `262,144 B`):**
+  - Win64: `87.03 us/cycle`, start `p50/p95/p99=296/301/503 ns`, end `291/300/500 ns`.
+  - Win32: `100.75 us/cycle`, start `310/375/1128 ns`, end `304/324/393 ns`.
+  - Linux x86: `83.66 us/cycle`, start `384.13/400.58/718.82 ns`, end `383.77/415.33/703.94 ns`.
+- Full tables live in `halflife-angelscript-stage19a-evidence/exp_19a10/bench/ALL_BENCH_SUMMARY.md`.

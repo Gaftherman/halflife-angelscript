@@ -160,4 +160,5 @@ Execution is authorized on `codex/hl1-stage19a-jit` with the following binding a
 | `19A.6` Progressive SSA IR | `EXP-19A.6c` (`useSsaTier2=false` default) | Accepted (opt-in) |
 | `19A.7` `thin_guarded`, IPCP, PGO | `EXP-19A.7` (`BUG-13`, `BUG-14`) | Accepted |
 | `19A.8` SSA AVX2/unroll, `thin_array`, audit | `EXP-19A.8a` (`01e1583`), `EXP-19A.8b`/`8c` (`60ac37d`) | Accepted (`HL_AS_JIT_OPT_PATCH=OFF`) |
-| `19A.9` Freeze, fuzz, mutations, benches | `exp_19a9/`, `fuzz/` (`2000` + `L0..L9`), `LEDGER_19A.md` (`46/49`) | Local Win complete; `lx86` `exp_19a9/`, `Ref C` commit, and live HLDS pending |
+| `19A.9` Freeze, fuzz, mutations, benches | `exp_19a9/`, `fuzz/` (`2000` + `L0..L9`), `LEDGER_19A.md` (`46/49`) | Superseded by Reference D (`1ea3215`) |
+| `19A.10` Reference D final verification (`1ea3215`) | `exp_19a10/`, `120/120` CTest, `58/58 (100.00%)` mutations, `OPT_PATCH=ON` + `OFF->ON->OFF` rollback, observer isolation (`0` prod hits), `4`-platform `2000`-case fuzz + manifest/digest verification, `39` rigorous paired suites, same-ISA microbenches, `500`-cycle memory soaks, live Win32 HLDS M1/M2/M3 + Win32 client `hl.exe` + `lx86` HLDS 9-run matrix | **Complete locally; stopped before remote push and Stage 19B** |
