@@ -2263,7 +2263,7 @@ void Cmd_AsProfile() {
             ServerPrintLine(oss.str());
             return;
         }
-        if (std::strcmp(arg, "ns") == 0) {
+        if (sub != nullptr && std::strcmp(sub, "ns") == 0) {
             ServerPrintLine(g_runtime.GetContextPool().FormatProfileReportNs("[hl_as]"));
             return;
         }

@@ -8419,14 +8419,20 @@ struct Tier2Context {
                 }
                 if (addSiCount >= 1 && scan < analysis.insts.size() && analysis.insts[scan].opcode == asBC_RDSPtr &&
                     !analysis.insts[scan].isJumpTarget && !analysis.insts[scan].hasJitEntry) {
+                    MaterializeVReg();
                     FlushVStack();
-                    asmjit::Label coldNull = AddColdStub([this, ip]() {
-                        FlushVmState();
+                    const asDWORD* addSiIp = bc + analysis.insts[i + 1].wordOffset;
+                    asmjit::Label coldNull = AddColdStub([this, addSiIp]() {
+                        cc.sub(spPtr, asmjit::imm(static_cast<std::int32_t>(kPtrBytes)));
+                        cc.mov(SpSlot(0, static_cast<std::uint32_t>(kPtrBytes)), asmjit::imm(0));
+                        SyncAllRegsToFrame();
+                        cc.mov(RegPtr(kRegStackPointer, static_cast<std::uint32_t>(kPtrBytes)), spPtr);
+                        cc.mov(RegPtr(kRegStackFramePointer, static_cast<std::uint32_t>(kPtrBytes)), fpPtr);
                         asmjit::InvokeNode* call = nullptr;
                         cc.invoke(asmjit::Out(call), asmjit::imm(&JitChkRef),
                                   asmjit::FuncSignature::build<asDWORD, asSVMRegisters*, asDWORD*>());
                         call->set_arg(0, regsPtr);
-                        call->set_arg(1, asmjit::imm(ip));
+                        call->set_arg(1, asmjit::imm(addSiIp));
                         cc.jmp(exitLabel);
                     });
                     asmjit::x86::Gp base = cc.new_gp_ptr("t2_pvr_b");
