@@ -556,3 +556,18 @@ Measured on clean detached builds of Reference A (`34bb111`), Reference B (`1e7c
 - **Thin Array length sweep (`exp_19a11/bench/thin_array_sweep_analysis.md`, `N in {0,16,64,256,1024,4096}`):** `thin_avx2`/`ssa_auto_thin` reach `91x-124x` over `tier2_legacy` at `N=4096` with `N*=0`. Win64 P-core `SumFloatArray` `thin_sse2=0.4270 ns/elem` vs `cpp_sse2=0.4314 ns/elem`; `SumIntArray` `thin_avx2=0.0229 ns/elem` vs `cpp_avx2=0.0188 ns/elem`; `lx86` `SumFloatArray` `thin_sse2=0.4408` beats GCC `cpp_sse2=0.6442`.
 - **Historical benchmarks (`exp_19a11/historical/`):** `win64`/`win32`/`lx86` `on_vs_off` and `win32`/`lx86` `off_EvsA_s16` show `0` JIT regressions. `win64_off_EvsA_s16` flagged `mode1 +32.14%`, `mode2 +31.13%`, `vm +8.84%`. Pinned Win64 Stage 16 diagnostic (`affinity=4`, 5 runs each, `win64_s16_pinned_diag.txt`) confirms the shift occurs between `refA` (`31.389/31.335/448.887 ns`) and `refB` (`42.097/46.541/507.823 ns`, +64 KiB nanosecond rings in `ScriptContextPool` and BUG-6..10 safety checks), with `refB -> refD (56.799/50.350/437.742 ns) -> refE (43.263/51.894/503.262 ns)` flat within single-shot variance.
 - **Real GoldSrc `as_profile ns` (`POST20`, `frame_n=4096`):** Win32 HLDS `M0 p50=24400/p95=30400/p99=48700`, `M1 13800/17200/29400`, `M2 13800/17300/32200`, `M3 14300/31500/62300 ns`; Linux x86 HLDS `M0(warm) 26986/36073/57248`, `M1 17772/23288/35489`, `M2 17138/22538/31548`, `M3 18446/23645/40619 ns`. Exact `wl_checksum_50=1720367319` on all Win32 and Linux HLDS runs.
+
+## Stage 19A.12 Reference F Final Acceptance Benchmarks (`d1d2f18`, `exp_19a12/`)
+
+- **Root-cause fix (`EmitInlinedBody` exact-width arg copy + write-only SSE2 `pshufd`):** Eliminated the x86-64 STLF stall introduced by blind 8-byte `inl_argq` coalescing in `8bd289e` and removed 5-6 partial-dest RMW `movhlps` spills per loop iteration (`BenchLoop` mode1 `movdqa` `24 -> 10`). `ProfileRings` out-of-line was tested and rejected (regressed P-core `stressA..D|m0 +5.51%..+10.52%`, `stressD|m3 +5.74%`, E-core `gp_client_hud|m0 +6.10%`).
+- **Stage 16 Win64 (21 balanced `AB`/`BA` pairs, `aa=3`):**
+  - P-core `F vs E`: `mode1` `33.919 -> 21.989 ns` (`-35.29%`), `mode2` `33.484 -> 21.621 ns` (`-35.60%`), `vm -5.08%` (**IMPROVEMENT**).
+  - P-core `F vs A` (`r1`/`r2`): `mode1` `-14.03% / -14.89%`, `mode2` `-16.43% / -16.39%` (**IMPROVEMENT**).
+  - P-core `F vs true Ref B (1e7c50f)`: `mode1` `25.922 -> 21.452 ns` (`-16.96%`), `mode2` `25.636 -> 21.300 ns` (`-15.22%`) (**IMPROVEMENT**).
+  - E-core `F vs E`: `mode1` `56.833 -> 35.775 ns` (`-35.63%`), `mode2` `56.569 -> 35.735 ns` (`-38.02%`) (**IMPROVEMENT**); E-core `F vs A` `mode2 -5.71%` (**IMPROVEMENT**).
+- **Historical `off_FvsA_s16` & `on_vs_off`:** `jit_regressions=0` on `win64`, `win32`, and `lx86`. `off_FvsA_s16` wins across all 3 platforms: `win64` `-15.37%/-15.71%`, `win32` `-6.03%/-5.86%`, `lx86` `-4.76%/-5.54%`.
+- **Rigorous 21-pair `stressA..D` & `gp_*` (`w64p`, `w64e`, `w32p`, `w32e`, `lx86`):** `0` JIT regressions across all `F vs E`, `F vs A`, and `SSA auto vs leg` suites. Improvements on `gp_ai_trace` (`m2 -4.28%` w64p, `-8.65%` w64e, `-6.58%` lx86; `m3 -4.52%` w64e, `-3.31%` lx86) and `gp_weapon_event` (`m3 -2.87%` w64p, `-3.16%` lx86). `stressC|m2` recheck (`pairs=21, rounds=21`) confirmed `+0.00%` `m2` / `-0.81%` `m3`.
+- **Real GoldSrc `profile_ns`:**
+  - Win32 client (`>= 1,000` frames): `M0 p50=37500/p95=46900/p99=60900`, `M1 31300/43300/65300`, `M2 29900/41100/60300` (POST `n=1142`), `M3 31900/41800/60500 ns`.
+  - Win32 HLDS (`frame_n=4096`): `M0 29500/93100/172800`, `M1 12900/32000/45500`, `M2 12900/30000/38900`, `M3 13300/31700/39800 ns`.
+  - Linux x86 HLDS: `M0 30100/88175/144072`, `M1 12583/28692/44308`, `M2 14955/25442/37251`, `M3 13672/30017/50139 ns`.

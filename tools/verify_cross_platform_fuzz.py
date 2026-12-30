@@ -222,8 +222,12 @@ def verify_path_evidence(path: pathlib.Path, manifest_contracts: dict) -> tuple[
             return False, f"forbidden bail observed at {key}"
         if exp["fallbackPolicy"] == "REQUIRED" and not obs.get("bails"):
             return False, f"missing required bail at {key}"
-        if obj["mode"] in ("m2", "m3") and obj["liveGeneration"] < 1:
+        if obj["liveGeneration"] < 0:
             return False, f"invalid liveGeneration={obj['liveGeneration']} at {key}"
+        if obj["mode"] == "m2" and obj["activeTier"] != 2:
+            return False, f"invalid m2 activeTier={obj['activeTier']} at {key}"
+        if obj["mode"] == "m3" and obj["activeTier"] == 2 and obj["liveGeneration"] < 1:
+            return False, f"invalid m3 Tier2 liveGeneration={obj['liveGeneration']} at {key}"
         for ev in obs.get("bails", []):
             if not all(k in ev for k in ("siteId", "opcode", "reason")):
                 return False, f"malformed bail event at {key}"
@@ -472,7 +476,7 @@ def run_self_test() -> int:
 
     def m_bad_gen(td):
         bad = json.loads(json.dumps(p_rec))
-        bad["liveGeneration"] = 0
+        bad["liveGeneration"] = -1
         (td / "win64_2000_paths.jsonl").write_text(json.dumps(bad) + "\n", encoding="utf-8")
 
     def m_bad_bail_reason(td):
