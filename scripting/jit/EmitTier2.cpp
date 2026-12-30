@@ -1210,13 +1210,13 @@ struct Tier2Context {
         if (IsContiguousVec3(config.vec3)) {
             asmjit::x86::Vec hi = cc.new_xmm("t2_sv_hi");
             cc.movq(asmjit::x86::qword_ptr(base, baseOff), src);
-            cc.movhlps(hi, src);
+            cc.pshufd(hi, src, asmjit::imm(0xAA));
             cc.movss(asmjit::x86::dword_ptr(base, baseOff + 8), hi);
         } else {
             asmjit::x86::Vec vy = cc.new_xmm("t2_sv_y");
             asmjit::x86::Vec vz = cc.new_xmm("t2_sv_z");
-            cc.shufps(vy, src, asmjit::imm(0x55));
-            cc.movhlps(vz, src);
+            cc.pshufd(vy, src, asmjit::imm(0x55));
+            cc.pshufd(vz, src, asmjit::imm(0xAA));
             cc.movss(asmjit::x86::dword_ptr(base, ox), src);
             cc.movss(asmjit::x86::dword_ptr(base, oy), vy);
             cc.movss(asmjit::x86::dword_ptr(base, oz), vz);
@@ -4022,30 +4022,67 @@ struct Tier2Context {
             }
         } else {
             const int spReadBiasWords = (useKnownThis && skipThisOnStack) ? kPtrWords : 0;
-            for (int w = startWord; w < argWords;) {
-                if constexpr (kPtrBytes == 8) {
-                    if (w + 2 <= argWords) {
-                        asmjit::x86::Gp tmp = cc.new_gp_ptr("inl_argq");
-                        cc.mov(tmp, SpSlot((w - spReadBiasWords) * 4, 8));
-                        cc.mov(asmjit::x86::qword_ptr(inlFp, w * 4), tmp);
-                        if (w == 0 && hasObj) {
-                            inlThisReg = tmp;
-                            hasInlThisReg = true;
-                        }
-                        w += 2;
-                        continue;
-                    }
-                }
+            auto copyWord = [&](int wIdx) {
                 asmjit::x86::Gp tmp = cc.new_gp32("inl_arg");
-                cc.mov(tmp, SpSlot((w - spReadBiasWords) * 4, 4));
-                cc.mov(asmjit::x86::dword_ptr(inlFp, w * 4), tmp);
+                cc.mov(tmp, SpSlot((wIdx - spReadBiasWords) * 4, 4));
+                cc.mov(asmjit::x86::dword_ptr(inlFp, wIdx * 4), tmp);
                 if constexpr (kPtrBytes == 4) {
-                    if (w == 0 && hasObj) {
+                    if (wIdx == 0 && hasObj) {
                         inlThisReg = tmp;
                         hasInlThisReg = true;
                     }
                 }
-                ++w;
+            };
+            auto copyQword = [&](int wIdx) {
+                if constexpr (kPtrBytes == 8) {
+                    asmjit::x86::Gp tmp = cc.new_gp_ptr("inl_argq");
+                    cc.mov(tmp, SpSlot((wIdx - spReadBiasWords) * 4, 8));
+                    cc.mov(asmjit::x86::qword_ptr(inlFp, wIdx * 4), tmp);
+                    if (wIdx == 0 && hasObj) {
+                        inlThisReg = tmp;
+                        hasInlThisReg = true;
+                    }
+                } else {
+                    copyWord(wIdx);
+                    copyWord(wIdx + 1);
+                }
+            };
+            int w = startWord;
+            if (w == 0 && hasObj && w + kPtrWords <= argWords) {
+                if constexpr (kPtrBytes == 8) {
+                    copyQword(w);
+                } else {
+                    copyWord(w);
+                }
+                w += kPtrWords;
+            }
+            if (callee->DoesReturnOnStack() && w + kPtrWords <= argWords) {
+                if constexpr (kPtrBytes == 8) {
+                    copyQword(w);
+                } else {
+                    copyWord(w);
+                }
+                w += kPtrWords;
+            }
+            for (asUINT pi = 0; pi < callee->parameterTypes.GetLength() && w < argWords; ++pi) {
+                const asCDataType& pt = callee->parameterTypes[pi];
+                const int pWords = pt.GetSizeOnStackDWords();
+                const bool exactQword = (kPtrBytes == 8) && (pWords == 2) &&
+                                        (pt.IsReference() || pt.IsObjectHandle() || pt.GetTokenType() == ttDouble ||
+                                         pt.GetTokenType() == ttInt64 || pt.GetTokenType() == ttUInt64);
+                if (exactQword && w + 2 <= argWords) {
+                    copyQword(w);
+                    w += 2;
+                } else {
+                    const int step = std::min(std::max(1, pWords), argWords - w);
+                    for (int dw = 0; dw < step; ++dw) {
+                        copyWord(w + dw);
+                    }
+                    w += step;
+                }
+            }
+            while (w < argWords) {
+                copyWord(w++);
             }
             const int popWords = argWords - spReadBiasWords;
             if (popWords > 0) {
@@ -4482,7 +4519,7 @@ struct Tier2Context {
                             cc.addss(res, vy);
                             if (vk == VecOpKind::Length) {
                                 asmjit::x86::Vec vz = cc.new_xmm("inl_vlz");
-                                cc.movhlps(vz, av);
+                                cc.pshufd(vz, av, asmjit::imm(0xAA));
                                 cc.mulss(vz, vz);
                                 cc.addss(res, vz);
                             }
@@ -4520,8 +4557,8 @@ struct Tier2Context {
                             cc.shufps(by, by, asmjit::imm(0x55));
                             cc.mulss(ay, by);
                             cc.addss(res, ay);
-                            cc.movhlps(az, av);
-                            cc.movhlps(bz, bv);
+                            cc.pshufd(az, av, asmjit::imm(0xAA));
+                            cc.pshufd(bz, bv, asmjit::imm(0xAA));
                             cc.mulss(az, bz);
                             cc.addss(res, az);
                         }
@@ -4555,7 +4592,7 @@ struct Tier2Context {
                             cc.shufps(vy, vy, asmjit::imm(0x55));
                             cc.mulss(vy, vy);
                             cc.addss(len, vy);
-                            cc.movhlps(vz, av);
+                            cc.pshufd(vz, av, asmjit::imm(0xAA));
                             cc.mulss(vz, vz);
                             cc.addss(len, vz);
                         }
@@ -7314,7 +7351,7 @@ struct Tier2Context {
                 cc.addss(res, vy);
                 if (vk == VecOpKind::Length) {
                     asmjit::x86::Vec vz = cc.new_xmm("t2_vlz");
-                    cc.movhlps(vz, av);
+                    cc.pshufd(vz, av, asmjit::imm(0xAA));
                     cc.mulss(vz, vz);
                     cc.addss(res, vz);
                 }
@@ -7349,8 +7386,8 @@ struct Tier2Context {
                     cc.shufps(by, by, asmjit::imm(0x55));
                     cc.mulss(ay, by);
                     cc.addss(res, ay);
-                    cc.movhlps(az, av);
-                    cc.movhlps(bz, bv);
+                    cc.pshufd(az, av, asmjit::imm(0xAA));
+                    cc.pshufd(bz, bv, asmjit::imm(0xAA));
                     cc.mulss(az, bz);
                     cc.addss(res, az);
                 }
@@ -7387,7 +7424,7 @@ struct Tier2Context {
                     cc.shufps(vy, vy, asmjit::imm(0x55));
                     cc.mulss(vy, vy);
                     cc.addss(len, vy);
-                    cc.movhlps(vz, av);
+                    cc.pshufd(vz, av, asmjit::imm(0xAA));
                     cc.mulss(vz, vz);
                     cc.addss(len, vz);
                     cc.sqrtss(len, len);
@@ -8659,10 +8696,9 @@ struct Tier2Context {
                         if (byteOff == static_cast<short>(config.vec3.xOffset)) {
                             cc.movaps(lane, vit->second);
                         } else if (byteOff == static_cast<short>(config.vec3.yOffset)) {
-                            cc.movaps(lane, vit->second);
-                            cc.shufps(lane, lane, asmjit::imm(0x55));
+                            cc.pshufd(lane, vit->second, asmjit::imm(0x55));
                         } else {
-                            cc.movhlps(lane, vit->second);
+                            cc.pshufd(lane, vit->second, asmjit::imm(0xAA));
                         }
                         StoreFloatVal(dst, lane);
                         ++i;

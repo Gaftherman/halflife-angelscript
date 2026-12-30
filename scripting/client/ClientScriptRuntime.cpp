@@ -2582,7 +2582,12 @@ std::string ClientScriptRuntime::FormatJitStatus() const {
         << " released_funcs=" << s.releasedFunctions << " code_bytes=" << s.totalCodeBytes
         << " intrinsics=" << s.intrinsicHits << " direct_native=" << s.directNativeCalls
         << " inlined_callees=" << s.inlinedCallees << " hoisted_guards=" << s.hoistedGuards
-        << " fast_entries=" << s.fastEntries;
+        << " fast_entries=" << s.fastEntries << " fallback_funcs=" << s.fallbackFunctions
+        << " active_code_bytes=" << s.activeCodeBytes << " direct_jit_calls=" << s.directJitCalls
+        << " pic_sites=" << s.picSites << " compile_us=" << s.compileUs << " thin_entries=" << s.thinEntries
+        << " thin_misses=" << s.thinMisses << " guard_exits=" << s.guardExits << " auto_promotions=" << s.autoPromotions
+        << " auto_demotions=" << s.autoDemotions << " retired_funcs=" << s.retiredFunctions
+        << " retired_bytes=" << s.retiredCodeBytes;
     return oss.str();
 }
 

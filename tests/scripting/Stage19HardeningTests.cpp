@@ -3069,7 +3069,8 @@ int XorIntArray(array<int>@ arr) {
     }
 
     auto itersForLen = [](int len, int scale) -> int {
-        const int base = (len <= 16) ? 12000 : ((len <= 64) ? 6000 : ((len <= 256) ? 2000 : ((len <= 1024) ? 600 : 180)));
+        const int base =
+            (len <= 16) ? 12000 : ((len <= 64) ? 6000 : ((len <= 256) ? 2000 : ((len <= 1024) ? 600 : 180)));
         return std::max(10, base / scale);
     };
 
@@ -3144,12 +3145,9 @@ int XorIntArray(array<int>@ arr) {
         int scale;
     };
     const SweepMode modes[] = {
-        {"tier2_legacy", false, false, false, false, 4},
-        {"tier2_ssa_always", true, false, true, false, 4},
-        {"tier2_ssa_auto", false, true, true, false, 4},
-        {"thin_sse2", true, false, false, true, 1},
-        {"thin_avx2", true, false, true, true, 1},
-        {"ssa_auto_thin", false, true, true, true, 1},
+        {"tier2_legacy", false, false, false, false, 4}, {"tier2_ssa_always", true, false, true, false, 4},
+        {"tier2_ssa_auto", false, true, true, false, 4}, {"thin_sse2", true, false, false, true, 1},
+        {"thin_avx2", true, false, true, true, 1},       {"ssa_auto_thin", false, true, true, true, 1},
     };
 
     for (const auto& ms : modes) {

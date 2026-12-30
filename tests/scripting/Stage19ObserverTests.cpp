@@ -952,15 +952,14 @@ int AddOne(int x) { return x + 1; }
     auto* thinkFn = ti->GetMethodByName("Think");
     auto* addFn = mod->GetFunctionByDecl("int AddOne(int)");
     asIScriptObject* obj = nullptr;
-    Require(env.pool
-                .ExecuteFunction(*mkFn, 1, false, {},
-                                 [&](asIScriptContext& c) {
-                                     obj = static_cast<asIScriptObject*>(c.GetReturnObject());
-                                     if (obj != nullptr) {
-                                         obj->AddRef();
-                                     }
-                                 })
-                .status == ExecutionStatus::Ok &&
+    Require(env.pool.ExecuteFunction(*mkFn, 1, false, {},
+                                     [&](asIScriptContext& c) {
+                                         obj = static_cast<asIScriptObject*>(c.GetReturnObject());
+                                         if (obj != nullptr) {
+                                             obj->AddRef();
+                                         }
+                                     })
+                        .status == ExecutionStatus::Ok &&
                 obj != nullptr,
             "bug16 obj");
 
@@ -982,10 +981,10 @@ int AddOne(int x) { return x + 1; }
         jit::FastJitArg a0 = jit::FastJitArg::MakeI32(i);
         jit::FastJitReturn ret;
         ret.kind = jit::FastJitRetKind::I32;
-        Require(env.pool.ExecuteFastCall(*addFn, nullptr, 1, &a0, 1, &ret,
-                                         [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(i)); },
-                                         [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) ==
-                    ExecutionStatus::Ok,
+        Require(env.pool.ExecuteFastCall(
+                    *addFn, nullptr, 1, &a0, 1, &ret,
+                    [&](asIScriptContext& c) { c.SetArgDWord(0, static_cast<asDWORD>(i)); },
+                    [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
                 "bug16 add warm");
         Require(static_cast<int>(ret.raw) == i + 1, "bug16 add parity");
     }
@@ -998,10 +997,9 @@ int AddOne(int x) { return x + 1; }
         jit::FastJitArg a0 = jit::FastJitArg::MakeI32(41);
         jit::FastJitReturn ret;
         ret.kind = jit::FastJitRetKind::I32;
-        Require(env.pool.ExecuteFastCall(*addFn, nullptr, 1, &a0, 1, &ret,
-                                         [&](asIScriptContext& c) { c.SetArgDWord(0, 41u); },
-                                         [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) ==
-                        ExecutionStatus::Ok &&
+        Require(env.pool.ExecuteFastCall(
+                    *addFn, nullptr, 1, &a0, 1, &ret, [&](asIScriptContext& c) { c.SetArgDWord(0, 41u); },
+                    [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok &&
                     static_cast<int>(ret.raw) == 42,
                 "bug16 add obs");
         Require(CountEvents(obs.Events(), jit::JitExecEventKind::ThinEntry, addFn, jit::JitExecRoute::ThinCall) == 1u,

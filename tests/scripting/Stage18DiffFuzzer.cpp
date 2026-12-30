@@ -2621,8 +2621,9 @@ void WriteManifest(const std::string& path, std::uint32_t seed, const std::vecto
                    const std::string& corpusDigest, const std::vector<std::array<ExpectedPathContract, 4>>& contracts) {
     std::ofstream out(path, std::ios::trunc);
     Require(out.is_open(), "Cannot open --export-manifest: " + path);
-    out << "{\"type\":\"header\",\"rev\":\"" << kGeneratorRevision << "\",\"seed\":" << seed
-        << ",\"count\":" << corpus.size() << ",\"corpusDigest\":\"" << corpusDigest << "\"}\n";
+    out << "{\"type\":\"header\",\"schema\":\"s18.8-manifest-v2\",\"rev\":\"" << kGeneratorRevision
+        << "\",\"seed\":" << seed << ",\"count\":" << corpus.size() << ",\"corpusDigest\":\"" << corpusDigest
+        << "\"}\n";
     for (std::size_t idx = 0; idx < corpus.size(); ++idx) {
         const auto& fc = corpus[idx];
         out << "{\"type\":\"case\",\"caseIndex\":" << fc.caseIndex << ",\"family\":" << fc.family
@@ -2643,9 +2644,10 @@ void WriteManifest(const std::string& path, std::uint32_t seed, const std::vecto
             firstC = false;
             out << "\"m" << mi << "\":" << SerializeContractJson(contracts[idx][mi]);
         }
-        out << "},\"argN\":" << fc.argN << ",\"argF\":" << fc.argF
-            << ",\"expectException\":" << (fc.expectException ? "true" : "false") << ",\"expectedExcCategory\":\""
-            << ExcCategoryName(fc.expectedExcCategory) << "\",\"expectedExcLine\":" << fc.expectedExcLine
+        out << "},\"argN\":" << fc.argN << ",\"argF\":" << fc.argF << ",\"argFBits\":" << FloatBits(fc.argF)
+            << ",\"warmupArgN\":" << fc.warmupArgN << ",\"expectException\":" << (fc.expectException ? "true" : "false")
+            << ",\"expectedExcCategory\":\"" << ExcCategoryName(fc.expectedExcCategory)
+            << "\",\"expectedExcLine\":" << fc.expectedExcLine
             << ",\"prePromotionOnly\":" << (fc.prePromotionOnly ? "true" : "false") << ",\"source\":\""
             << JsonEscape(fc.source) << "\"}\n";
     }
@@ -3144,6 +3146,7 @@ struct S19aLaneMode {
 
 struct S19aLaneRecord {
     std::string lane;
+    std::string scope = "common";
     std::string modeLabel;
     std::string digest;
     int checks = 0;
@@ -4255,11 +4258,27 @@ uint UintMix(uint a, uint b) { return (a / uint(3)) ^ (a % uint(7)) ^ (b - a); }
         out << "f2u:" << static_cast<int>(r.status) << ":" << uRet << ";";
         ++rec.checks;
     }
-    if constexpr (sizeof(void*) == 8) {
+    ShutdownS19aEnv(engine, pool, jit, "l9");
+    return out.str();
+}
+
+std::string EvalS19aL9X64(const S19aLaneMode& lm, std::uint32_t seed, S19aLaneRecord& rec) {
+    (void)seed;
+    if constexpr (sizeof(void*) != 8) {
+        (void)lm;
+        (void)rec;
+        return "";
+    } else {
         static const char* kI64Src = R"as(
 int64 I64Mix(int64 a, int64 b) { return (a / 7) + (a % 13) + (b - a); }
 uint64 U64Mix(uint64 a, uint64 b) { return (a / 7) + (a % 13) + (b ^ a); }
 )as";
+        ResetHostTracking();
+        FuzzHost host;
+        asIScriptEngine* engine = nullptr;
+        ScriptContextPool pool;
+        ScriptJitManager jit;
+        AttachS19aEnv(engine, host, pool, jit, lm, false);
         asIScriptModule* m64 = engine->GetModule("l9_64", asGM_ALWAYS_CREATE);
         Require(m64->AddScriptSection("l9_64.as", kI64Src) >= 0 && m64->Build() >= 0, "l9_64 build");
         auto* fI64 = m64->GetFunctionByName("I64Mix");
@@ -4291,13 +4310,13 @@ uint64 U64Mix(uint64 a, uint64 b) { return (a / 7) + (a % 13) + (b ^ a); }
                 c.SetArgQWord(1, 0xFFFFFFFFFFFFFFFFULL);
             },
             [&](asIScriptContext& c) { rU64 = static_cast<std::uint64_t>(c.GetReturnQWord()); });
+        std::ostringstream out;
         out << "i64:" << static_cast<int>(ri.status) << ":" << rI64 << ":u64:" << static_cast<int>(ru.status) << ":"
             << rU64 << ";";
         rec.checks += 2;
-        pool.DiscardModuleBounded("l9_64");
+        ShutdownS19aEnv(engine, pool, jit, "l9_64");
+        return out.str();
     }
-    ShutdownS19aEnv(engine, pool, jit, "l9");
-    return out.str();
 }
 
 void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, const std::string& covReportPath) {
@@ -4305,20 +4324,24 @@ void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, co
     struct LaneDef {
         const char* id;
         const char* desc;
+        const char* scope;
         LaneFn fn;
     };
-    const std::array<LaneDef, 10> kLanes = {{
-        {"L0", "thin_guarded_null_epoch_slot_mut", &EvalS19aL0},
-        {"L1", "bug13_free_param0_inline", &EvalS19aL1},
-        {"L2", "bug14_thin_arg_materialization", &EvalS19aL2},
-        {"L3", "ipcp_const_arg_invalidation", &EvalS19aL3},
-        {"L4", "pic_pgo_skew_megamorphic", &EvalS19aL4},
-        {"L5", "ssa_avx2_sse2_unroll_bce_poll", &EvalS19aL5},
-        {"L6", "osr_deopt_discard_reload", &EvalS19aL6},
-        {"L7", "reentrancy_host_mutation", &EvalS19aL7},
-        {"L8", "exceptions_throw_after_mutation", &EvalS19aL8},
-        {"L9", "numeric_extremes", &EvalS19aL9},
-    }};
+    std::vector<LaneDef> lanes = {
+        {"L0", "thin_guarded_null_epoch_slot_mut", "common", &EvalS19aL0},
+        {"L1", "bug13_free_param0_inline", "common", &EvalS19aL1},
+        {"L2", "bug14_thin_arg_materialization", "common", &EvalS19aL2},
+        {"L3", "ipcp_const_arg_invalidation", "common", &EvalS19aL3},
+        {"L4", "pic_pgo_skew_megamorphic", "common", &EvalS19aL4},
+        {"L5", "ssa_avx2_sse2_unroll_bce_poll", "common", &EvalS19aL5},
+        {"L6", "osr_deopt_discard_reload", "common", &EvalS19aL6},
+        {"L7", "reentrancy_host_mutation", "common", &EvalS19aL7},
+        {"L8", "exceptions_throw_after_mutation", "common", &EvalS19aL8},
+        {"L9", "numeric_extremes", "common", &EvalS19aL9},
+    };
+    if constexpr (sizeof(void*) == 8) {
+        lanes.push_back({"L9_x64", "numeric_extremes_x64", "x64", &EvalS19aL9X64});
+    }
     const std::array<S19aLaneMode, 7> kModes = {{
         {"m0", JitMode::Off, BackendVariant::Legacy},
         {"m1", JitMode::SafeFast, BackendVariant::Legacy},
@@ -4329,23 +4352,46 @@ void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, co
         {"m3_ssa_auto", JitMode::AdaptiveAuto, BackendVariant::SsaAuto},
     }};
 
+    const char* archLabel = (sizeof(void*) == 8) ? "x64" : "x86";
     std::vector<S19aLaneRecord> records;
     std::ostringstream digestAcc;
+    std::ostringstream commonDigestAcc;
+    std::ostringstream x64DigestAcc;
     std::ostringstream cov;
-    cov << "# Stage 19A Targeted Lanes Coverage (schema=s19a-lanes-v1 seed=" << s19aSeed << ")\n"
-        << "| Lane | Description | Modes | Checks | ThinGuarded | SsaTier2 | TgBails | SpecHits | SpecMisses | "
+    cov << "# Stage 19A Targeted Lanes Coverage (schema=s19a-lanes-v2 arch=" << archLabel << " seed=" << s19aSeed
+        << ")\n"
+        << "| Lane | Scope | Description | Modes | Checks | ThinGuarded | SsaTier2 | TgBails | SpecHits | SpecMisses | "
            "Demotions |\n"
-        << "| --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |\n";
+        << "| --- | --- | --- | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |\n";
 
+    int commonLanes = 0;
+    int x64Lanes = 0;
+    int commonChecks = 0;
+    int x64Checks = 0;
     int totalChecks = 0;
-    for (const auto& ld : kLanes) {
+    for (const auto& ld : lanes) {
+        const bool isX64 = (std::string(ld.scope) == "x64");
+        if (isX64) {
+            ++x64Lanes;
+        } else {
+            ++commonLanes;
+        }
         S19aLaneRecord refRec;
         refRec.lane = ld.id;
+        refRec.scope = ld.scope;
         refRec.modeLabel = kModes[0].label;
         const std::string refBody = ld.fn(kModes[0], s19aSeed, refRec);
         refRec.digest = RunS19aTraceDigest(ld.id, refBody);
         records.push_back(refRec);
-        digestAcc << ld.id << ":m0:" << refRec.digest << "\n";
+        const std::string lineDigest = std::string(ld.id) + ":m0:" + refRec.digest + "\n";
+        digestAcc << lineDigest;
+        if (isX64) {
+            x64DigestAcc << lineDigest;
+            x64Checks += refRec.checks;
+        } else {
+            commonDigestAcc << lineDigest;
+            commonChecks += refRec.checks;
+        }
         totalChecks += refRec.checks;
 
         bool anyTg = false;
@@ -4359,12 +4405,21 @@ void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, co
         for (std::size_t mi = 1; mi < kModes.size(); ++mi) {
             S19aLaneRecord mRec;
             mRec.lane = ld.id;
+            mRec.scope = ld.scope;
             mRec.modeLabel = kModes[mi].label;
             const std::string gotBody = ld.fn(kModes[mi], s19aSeed, mRec);
             CheckS19aLaneDigest(ld.id, refBody, gotBody, kModes[mi].label);
             mRec.digest = RunS19aTraceDigest(ld.id, gotBody);
             records.push_back(mRec);
-            digestAcc << ld.id << ":" << mRec.modeLabel << ":" << mRec.digest << "\n";
+            const std::string mDigest = std::string(ld.id) + ":" + mRec.modeLabel + ":" + mRec.digest + "\n";
+            digestAcc << mDigest;
+            if (isX64) {
+                x64DigestAcc << mDigest;
+                x64Checks += mRec.checks;
+            } else {
+                commonDigestAcc << mDigest;
+                commonChecks += mRec.checks;
+            }
             anyTg = anyTg || mRec.hasThinGuarded;
             anySsa = anySsa || mRec.usedSsaTier2;
             sumTgBails += mRec.thinGuardedBails;
@@ -4374,9 +4429,9 @@ void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, co
             laneChecks += mRec.checks;
             totalChecks += mRec.checks;
         }
-        cov << "| " << ld.id << " | " << ld.desc << " | " << kModes.size() << " | " << laneChecks << " | "
-            << (anyTg ? "yes" : "no") << " | " << (anySsa ? "yes" : "no") << " | " << sumTgBails << " | " << sumSpecHits
-            << " | " << sumSpecMiss << " | " << sumDemotes << " |\n";
+        cov << "| " << ld.id << " | " << ld.scope << " | " << ld.desc << " | " << kModes.size() << " | " << laneChecks
+            << " | " << (anyTg ? "yes" : "no") << " | " << (anySsa ? "yes" : "no") << " | " << sumTgBails << " | "
+            << sumSpecHits << " | " << sumSpecMiss << " | " << sumDemotes << " |\n";
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
         if (std::string(ld.id) == "L0") {
             Require(anyTg && sumTgBails >= 1u,
@@ -4386,18 +4441,22 @@ void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, co
 #endif
     }
 
+    const std::string commonDigest = Sha256Hex(commonDigestAcc.str());
+    const std::string x64Digest = (x64Lanes > 0) ? Sha256Hex(x64DigestAcc.str()) : "";
     const std::string s19aDigest = Sha256Hex(digestAcc.str());
-    Require(!s19aDigest.empty(), "s19a digest empty");
+    Require(!commonDigest.empty() && !s19aDigest.empty(), "s19a digest empty");
 
     if (!exportJsonlPath.empty()) {
         std::ofstream jf(exportJsonlPath, std::ios::trunc);
         Require(jf.is_open(), "Cannot open --s19a-export-jsonl: " + exportJsonlPath);
-        jf << "{\"type\":\"header\",\"schema\":\"s19a-lanes-v1\",\"seed\":" << s19aSeed
-           << ",\"lanes\":" << kLanes.size() << ",\"modes\":" << kModes.size() << ",\"s19aDigest\":\"" << s19aDigest
-           << "\"}\n";
+        jf << "{\"type\":\"header\",\"schema\":\"s19a-lanes-v2\",\"arch\":\"" << archLabel << "\",\"seed\":" << s19aSeed
+           << ",\"lanes\":" << lanes.size() << ",\"commonLanes\":" << commonLanes << ",\"x64Lanes\":" << x64Lanes
+           << ",\"modes\":" << kModes.size() << ",\"commonChecks\":" << commonChecks << ",\"x64Checks\":" << x64Checks
+           << ",\"commonDigest\":\"" << commonDigest << "\",\"x64Digest\":\"" << x64Digest << "\",\"s19aDigest\":\""
+           << s19aDigest << "\"}\n";
         for (const auto& r : records) {
-            jf << "{\"type\":\"lane\",\"lane\":\"" << r.lane << "\",\"mode\":\"" << r.modeLabel
-               << "\",\"checks\":" << r.checks << ",\"digest\":\"" << r.digest
+            jf << "{\"type\":\"lane\",\"lane\":\"" << r.lane << "\",\"scope\":\"" << r.scope << "\",\"mode\":\""
+               << r.modeLabel << "\",\"checks\":" << r.checks << ",\"digest\":\"" << r.digest
                << "\",\"hasThinGuarded\":" << (r.hasThinGuarded ? "true" : "false")
                << ",\"usedSsaTier2\":" << (r.usedSsaTier2 ? "true" : "false")
                << ",\"thinGuardedBails\":" << r.thinGuardedBails << ",\"specHits\":" << r.specHits
@@ -4413,8 +4472,11 @@ void RunS19aLanes(std::uint32_t s19aSeed, const std::string& exportJsonlPath, co
         cf.flush();
         Require(cf.good(), "Failed flushing --s19a-coverage-report");
     }
-    std::cout << "[stage18_diff_fuzzer] S19A_LANES PASS schema=s19a-lanes-v1 seed=" << s19aSeed
-              << " lanes=" << kLanes.size() << " modes=" << kModes.size() << " checks=" << totalChecks
+    std::cout << "[stage18_diff_fuzzer] S19A_LANES PASS schema=s19a-lanes-v2 arch=" << archLabel << " seed=" << s19aSeed
+              << " lanes=" << lanes.size() << " commonLanes=" << commonLanes << " x64Lanes=" << x64Lanes
+              << " modes=" << kModes.size() << " checks=" << totalChecks << " commonChecks=" << commonChecks
+              << " x64Checks=" << x64Checks << " commonDigest=" << commonDigest.substr(0, 16)
+              << " x64Digest=" << (x64Digest.empty() ? "none" : x64Digest.substr(0, 16))
               << " s19aDigest=" << s19aDigest.substr(0, 16) << "\n";
 }
 

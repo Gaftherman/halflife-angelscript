@@ -699,8 +699,7 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
             if (okKinds && jit::PrepareFastJitCall(&function, kinds, argCount, retKind, np, obj)) {
                 FastCacheSlot* dst = nullptr;
                 for (auto& way : set) {
-                    if (way.func == nullptr || !way.prepared.valid ||
-                        way.prepared.compilerOwner != np.compilerOwner ||
+                    if (way.func == nullptr || !way.prepared.valid || way.prepared.compilerOwner != np.compilerOwner ||
                         way.prepared.codeEpoch != np.codeEpoch) {
                         dst = &way;
                         break;
@@ -1100,8 +1099,7 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
         if (jit::PrepareFastJitCall(&function, nullptr, 0, jit::FastJitRetKind::Void, np, obj)) {
             FastCacheSlot* dst = nullptr;
             for (auto& way : set) {
-                if (way.func == nullptr || !way.prepared.valid ||
-                    way.prepared.compilerOwner != np.compilerOwner ||
+                if (way.func == nullptr || !way.prepared.valid || way.prepared.compilerOwner != np.compilerOwner ||
                     way.prepared.codeEpoch != np.codeEpoch) {
                     dst = &way;
                     break;

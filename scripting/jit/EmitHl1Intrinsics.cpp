@@ -402,13 +402,13 @@ bool JitEmitter::TryEmitHl1Intrinsic(std::size_t index, const DecodedInst& inst,
                 if (intrinsics_detail::IsContiguousVec3(m_config.vec3)) {
                     asmjit::x86::Vec hi = m_cc.new_xmm("v_st_hi");
                     m_cc.movq(asmjit::x86::qword_ptr(dstPtr, 0), src);
-                    m_cc.movhlps(hi, src);
+                    m_cc.pshufd(hi, src, asmjit::imm(0xAA));
                     m_cc.movss(asmjit::x86::dword_ptr(dstPtr, 8), hi);
                 } else {
                     asmjit::x86::Vec vy = m_cc.new_xmm("vy_st");
                     asmjit::x86::Vec vz = m_cc.new_xmm("vz_st");
-                    m_cc.shufps(vy, src, asmjit::imm(0x55));
-                    m_cc.movhlps(vz, src);
+                    m_cc.pshufd(vy, src, asmjit::imm(0x55));
+                    m_cc.pshufd(vz, src, asmjit::imm(0xAA));
                     m_cc.movss(asmjit::x86::dword_ptr(dstPtr, ox), src);
                     m_cc.movss(asmjit::x86::dword_ptr(dstPtr, oy), vy);
                     m_cc.movss(asmjit::x86::dword_ptr(dstPtr, oz), vz);
