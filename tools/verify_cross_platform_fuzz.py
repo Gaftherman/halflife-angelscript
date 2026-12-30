@@ -13,6 +13,8 @@ import verify_fuzz_manifest as vfm
 
 PLATFORMS = ("win64", "win32", "lx86", "lx64_asan")
 EXPECTED_ARCH = {"win64": "x64", "lx64_asan": "x64", "win32": "x86", "lx86": "x86"}
+EXPECTED_MODES = ("m0", "m1", "m2", "m3")
+ASBC_CALLINTF = 139
 AUTHORIZED_M0_FLOAT_TOKENS = ("Normalize()", "Length()", "sqrt(")
 
 
@@ -20,8 +22,28 @@ def sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def is_nonneg_int(v) -> bool:
+    return type(v) is int and v >= 0
+
+
+def build_expected_keys(expected_count: int) -> set[tuple[int, str, int]]:
+    return {(i, m, 0) for i in range(expected_count) for m in EXPECTED_MODES}
+
+
 def load_lines(path: pathlib.Path):
     return [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def parse_trace_header(line: str) -> dict:
+    if not line.startswith("#HL_FUZZ_TRACE|"):
+        raise ValueError(f"malformed trace header: {line}")
+    kv = {}
+    for part in line.split("|")[1:]:
+        if "=" not in part:
+            raise ValueError(f"malformed trace header token '{part}' in: {line}")
+        k, v = part.split("=", 1)
+        kv[k] = v
+    return kv
 
 
 def parse_trace_fields(line: str):
@@ -99,6 +121,42 @@ def is_authorized_m0_1ulp_diff(line_a: str, line_b: str, manifest_sources: dict)
         else:
             return False, f"non-float m0 field '{k}' differs ({ka[k]} vs {kb[k]})"
     return True, "authorized m0 F3S1 1-ULP libm/x87 rounding"
+
+
+def load_manifest_meta(path: pathlib.Path, expected_count: int) -> tuple[dict | None, str]:
+    lines = load_lines(path)
+    if not lines:
+        return None, "empty manifest"
+    hdr = json.loads(lines[0])
+    cases = {}
+    for ln in lines[1:]:
+        r = json.loads(ln)
+        if r.get("type") != "case":
+            continue
+        idx = r.get("caseIndex")
+        if not is_nonneg_int(idx):
+            return None, f"invalid caseIndex={idx}"
+        ec = r.get("expectedContracts")
+        if not isinstance(ec, dict):
+            return None, f"missing expectedContracts at case {idx}"
+        missing_modes = [m for m in EXPECTED_MODES if m not in ec]
+        if missing_modes:
+            return None, f"case {idx} missing expectedContracts modes {missing_modes}"
+        cases[idx] = {
+            "family": r["family"],
+            "subcase": r["subcase"],
+            "source": r["source"],
+            "expectedContracts": ec,
+        }
+    expected_indices = set(range(expected_count))
+    if set(cases.keys()) != expected_indices:
+        return None, f"manifest case index set mismatch got={len(cases)} expected={expected_count}"
+    return {
+        "rev": str(hdr["rev"]),
+        "seed": str(hdr["seed"]),
+        "corpusDigest": str(hdr["corpusDigest"]),
+        "cases": cases,
+    }, ""
 
 
 def verify_lanes(lanes_by_plat: dict, report: list) -> int:
@@ -199,51 +257,267 @@ def verify_lanes(lanes_by_plat: dict, report: list) -> int:
     return fail
 
 
-def verify_path_evidence(path: pathlib.Path, manifest_contracts: dict) -> tuple[bool, str]:
+def verify_path_evidence(path: pathlib.Path, manifest_meta: dict, expected_count: int) -> tuple[bool, str]:
     lines = load_lines(path)
     if not lines:
         return False, f"empty path evidence {path}"
+    expected_keys = build_expected_keys(expected_count)
+    cases = manifest_meta["cases"]
     seen_records = set()
+    req_top = (
+        "caseIndex",
+        "family",
+        "subcase",
+        "transform",
+        "mode",
+        "liveGeneration",
+        "activeTier",
+        "expected",
+        "observed",
+    )
+    req_obs = ("t1", "t2live", "t2stale", "demotions", "bails", "specHits", "specMisses")
+
     for ln in lines:
         obj = json.loads(ln)
-        for req_key in ("caseIndex", "mode", "liveGeneration", "activeTier", "expected", "observed"):
+        if not isinstance(obj, dict):
+            return False, "non-object path record"
+        for req_key in req_top:
             if req_key not in obj:
                 return False, f"missing key {req_key}"
-        key = (obj["caseIndex"], obj["mode"], obj["transform"])
+        for int_key in ("caseIndex", "family", "subcase", "transform", "liveGeneration", "activeTier"):
+            if not is_nonneg_int(obj[int_key]):
+                return False, f"invalid integer {int_key}={obj[int_key]!r}"
+        mode = obj["mode"]
+        if mode not in EXPECTED_MODES:
+            return False, f"invalid mode={mode!r}"
+        key = (obj["caseIndex"], mode, obj["transform"])
+        if key not in expected_keys:
+            return False, f"unexpected path record key {key}"
         if key in seen_records:
             return False, f"duplicate path record {key}"
         seen_records.add(key)
-        mc = manifest_contracts.get(obj["caseIndex"], {}).get(obj["mode"])
-        if mc is not None and obj["expected"] != mc:
+
+        case_meta = cases[obj["caseIndex"]]
+        if (obj["family"], obj["subcase"]) != (case_meta["family"], case_meta["subcase"]):
+            return False, f"family/subcase mismatch at {key}"
+        mc = case_meta["expectedContracts"].get(mode)
+        if mc is None:
+            return False, f"missing manifest contract at {key}"
+        if obj["expected"] != mc:
             return False, f"expected contract mismatch at {key}"
-        obs = obj["observed"]
+
         exp = obj["expected"]
-        if exp["fallbackPolicy"] == "FORBIDDEN" and obs.get("bails"):
-            return False, f"forbidden bail observed at {key}"
-        if exp["fallbackPolicy"] == "REQUIRED" and not obs.get("bails"):
-            return False, f"missing required bail at {key}"
-        if obj["liveGeneration"] < 0:
-            return False, f"invalid liveGeneration={obj['liveGeneration']} at {key}"
-        if obj["mode"] == "m2" and obj["activeTier"] != 2:
-            return False, f"invalid m2 activeTier={obj['activeTier']} at {key}"
-        if obj["mode"] == "m3" and obj["activeTier"] == 2 and obj["liveGeneration"] < 1:
-            return False, f"invalid m3 Tier2 liveGeneration={obj['liveGeneration']} at {key}"
-        for ev in obs.get("bails", []):
-            if not all(k in ev for k in ("siteId", "opcode", "reason")):
+        obs = obj["observed"]
+        if not isinstance(exp, dict) or not isinstance(obs, dict):
+            return False, f"expected/observed must be dicts at {key}"
+        for rk in req_obs:
+            if rk not in obs:
+                return False, f"missing observed key {rk} at {key}"
+        for ck in ("t1", "t2live", "t2stale", "demotions"):
+            if not is_nonneg_int(obs[ck]):
+                return False, f"invalid observed {ck}={obs[ck]!r} at {key}"
+        for lk in ("bails", "specHits", "specMisses"):
+            if not isinstance(obs[lk], list):
+                return False, f"observed {lk} must be list at {key}"
+
+        kind = exp.get("pathContract")
+        policy = exp.get("fallbackPolicy")
+        allow_demotion = exp.get("allowDemotion")
+        if type(allow_demotion) is not bool:
+            return False, f"invalid allowDemotion at {key}"
+        if policy not in ("FORBIDDEN", "ALLOWED", "REQUIRED"):
+            return False, f"invalid fallbackPolicy={policy!r} at {key}"
+
+        # Allowed (mode, pathContract, activeTier, liveGeneration):
+        # m0: M0_INTERP (tier=0, gen=0); m1: TIER1_OR_TIER2 (tier in {1,2}, gen=0);
+        # m2: Tier 2 direct compile (tier=2, gen>=0); m3: TIER1_PREPROMO (tier=1, gen=0)
+        # or promoted Tier 2 (tier=2, gen>=1).
+        tier = obj["activeTier"]
+        gen = obj["liveGeneration"]
+        if mode == "m0":
+            if kind != "M0_INTERP" or tier != 0 or gen != 0:
+                return False, f"invalid m0 contract/tier/gen ({kind}, tier={tier}, gen={gen}) at {key}"
+        elif mode == "m1":
+            if kind != "TIER1_OR_TIER2" or tier not in (1, 2) or gen != 0:
+                return False, f"invalid m1 contract/tier/gen ({kind}, tier={tier}, gen={gen}) at {key}"
+        elif mode == "m2":
+            if kind not in ("TIER2_LIVE_GEN", "TIER2_SPEC_HIT", "TIER2_SPEC_MISS") or tier != 2 or gen < 0:
+                return False, f"invalid m2 contract/tier/gen ({kind}, tier={tier}, gen={gen}) at {key}"
+        elif mode == "m3":
+            if kind == "TIER1_PREPROMO":
+                if tier != 1 or gen != 0:
+                    return False, f"invalid m3 pre-promo tier/gen (tier={tier}, gen={gen}) at {key}"
+            elif kind in ("TIER2_LIVE_GEN", "TIER2_SPEC_HIT", "TIER2_SPEC_MISS"):
+                if tier != 2 or gen < 1:
+                    return False, f"invalid m3 Tier2 tier/gen (tier={tier}, gen={gen}) at {key}"
+            else:
+                return False, f"invalid m3 pathContract={kind!r} at {key}"
+
+        t1 = obs["t1"]
+        t2live = obs["t2live"]
+        t2stale = obs["t2stale"]
+        demotions = obs["demotions"]
+        bails = obs["bails"]
+        spec_hits = obs["specHits"]
+        spec_misses = obs["specMisses"]
+
+        if not allow_demotion and demotions > 0:
+            return False, f"unexpected demotion count={demotions} at {key}"
+
+        if kind == "M0_INTERP":
+            if t1 != 0 or t2live != 0 or t2stale != 0 or bails or spec_hits or spec_misses:
+                return False, f"M0_INTERP contract violated at {key}"
+        elif kind == "TIER1_PREPROMO":
+            if t1 == 0 or t2live != 0 or t2stale != 0 or bails or spec_hits or spec_misses:
+                return False, f"TIER1_PREPROMO contract violated at {key}"
+        elif kind == "TIER1_OR_TIER2":
+            if t1 == 0 and t2live == 0:
+                return False, f"TIER1_OR_TIER2 missing Tier1/Tier2 entry at {key}"
+            if t2stale > 0:
+                return False, f"stale Tier2 entry t2stale={t2stale} at {key}"
+        elif kind == "TIER2_LIVE_GEN":
+            if t2stale > 0 or t2live == 0:
+                return False, f"TIER2_LIVE_GEN violated (t2live={t2live}, t2stale={t2stale}) at {key}"
+        elif kind == "TIER2_SPEC_HIT":
+            if t2stale > 0 or t2live == 0 or len(spec_hits) == 0:
+                return False, f"TIER2_SPEC_HIT violated at {key}"
+        elif kind == "TIER2_SPEC_MISS":
+            if t2stale > 0 or t2live == 0 or len(spec_misses) == 0:
+                return False, f"TIER2_SPEC_MISS violated at {key}"
+        else:
+            return False, f"unknown pathContract={kind!r} at {key}"
+
+        exp_bail_list = exp.get("expectedBailSites")
+        if not isinstance(exp_bail_list, list):
+            return False, f"expectedBailSites must be list at {key}"
+        expected_bails: dict[tuple[int, int, str], bool] = {}
+        for eb in exp_bail_list:
+            if not isinstance(eb, dict):
+                return False, f"malformed expectedBailSite at {key}"
+            if not (
+                is_nonneg_int(eb.get("siteId"))
+                and is_nonneg_int(eb.get("opcode"))
+                and isinstance(eb.get("reason"), str)
+                and eb["reason"] not in ("", "Unknown")
+                and type(eb.get("required")) is bool
+            ):
+                return False, f"invalid expectedBailSite entry at {key}"
+            expected_bails[(eb["siteId"], eb["opcode"], eb["reason"])] = eb["required"]
+
+        for ev in bails:
+            if not isinstance(ev, dict):
                 return False, f"malformed bail event at {key}"
-            if ev["reason"] in ("", "Unknown"):
-                return False, f"invalid bail reason at {key}"
-        for ev in obs.get("specHits", []):
-            if not all(k in ev for k in ("siteId", "opcode")):
-                return False, f"malformed specHit event at {key}"
+            if not (
+                is_nonneg_int(ev.get("siteId"))
+                and is_nonneg_int(ev.get("opcode"))
+                and isinstance(ev.get("reason"), str)
+                and ev["reason"] not in ("", "Unknown")
+            ):
+                return False, f"invalid bail event at {key}"
+
+        if policy == "FORBIDDEN":
+            if bails:
+                return False, f"forbidden bail observed at {key}"
+        else:
+            matched_required = False
+            for ev in bails:
+                bk = (ev["siteId"], ev["opcode"], ev["reason"])
+                if bk not in expected_bails:
+                    return False, f"undeclared bail event {bk} at {key}"
+                if expected_bails[bk]:
+                    matched_required = True
+            if policy == "REQUIRED" and kind != "TIER1_OR_TIER2" and not matched_required:
+                return False, f"missing required bail matching expectedBailSites at {key}"
+
+        exp_spec_list = exp.get("expectedSpecSites")
+        if not isinstance(exp_spec_list, list) or not all(is_nonneg_int(s) for s in exp_spec_list):
+            return False, f"invalid expectedSpecSites at {key}"
+        expected_spec_sites = set(exp_spec_list)
+        for label, ev_list in (("specHit", spec_hits), ("specMiss", spec_misses)):
+            for ev in ev_list:
+                if not isinstance(ev, dict):
+                    return False, f"malformed {label} event at {key}"
+                sid = ev.get("siteId")
+                opc = ev.get("opcode")
+                if not (is_nonneg_int(sid) and is_nonneg_int(opc)):
+                    return False, f"invalid {label} event at {key}"
+                if opc != ASBC_CALLINTF or sid not in expected_spec_sites:
+                    return False, f"unexpected {label} siteId={sid} opcode={opc} at {key}"
+
+    if seen_records != expected_keys:
+        missing = sorted(expected_keys - seen_records)
+        extra = sorted(seen_records - expected_keys)
+        parts = [f"path record set mismatch missing={len(missing)} extra={len(extra)}"]
+        if missing:
+            parts.append(f"first_missing={missing[0]}")
+        if extra:
+            parts.append(f"first_extra={extra[0]}")
+        return False, " ".join(parts)
+
     return True, f"records={len(seen_records)}"
+
+
+def verify_trace_completeness(
+    plat: str, trace_lines: list[str], manifest_meta: dict, expected_count: int, report: list
+) -> int:
+    if not trace_lines:
+        report.append(f"FAIL [{plat}] empty trace file")
+        return 1
+    try:
+        hdr = parse_trace_header(trace_lines[0])
+    except ValueError as exc:
+        report.append(f"FAIL [{plat}] {exc}")
+        return 1
+    if (
+        hdr.get("count") != str(expected_count)
+        or hdr.get("corpus") != manifest_meta["corpusDigest"]
+        or hdr.get("rev") != manifest_meta["rev"]
+        or hdr.get("seed") != manifest_meta["seed"]
+    ):
+        report.append(f"FAIL [{plat}] trace header mismatch against manifest: {trace_lines[0]}")
+        return 1
+    expected_keys = build_expected_keys(expected_count)
+    cases = manifest_meta["cases"]
+    seen_keys = set()
+    for idx, ln in enumerate(trace_lines[1:], start=1):
+        try:
+            tf = parse_trace_fields(ln)
+        except ValueError as exc:
+            report.append(f"FAIL [{plat}] trace line {idx}: {exc}")
+            return 1
+        if tf["rev"] != manifest_meta["rev"] or tf["seed"] != manifest_meta["seed"]:
+            report.append(f"FAIL [{plat}] trace rev/seed mismatch at line {idx}")
+            return 1
+        key = (tf["caseIndex"], tf["mode"], tf["transform"])
+        if key not in expected_keys:
+            report.append(f"FAIL [{plat}] unexpected trace key {key} at line {idx}")
+            return 1
+        if key in seen_keys:
+            report.append(f"FAIL [{plat}] duplicate trace key {key} at line {idx}")
+            return 1
+        cm = cases[tf["caseIndex"]]
+        if (tf["family"], tf["subcase"]) != (cm["family"], cm["subcase"]):
+            report.append(f"FAIL [{plat}] trace family/subcase mismatch at {key}")
+            return 1
+        seen_keys.add(key)
+    if seen_keys != expected_keys:
+        missing = sorted(expected_keys - seen_keys)
+        extra = sorted(seen_keys - expected_keys)
+        first_m = missing[0] if missing else None
+        first_e = extra[0] if extra else None
+        report.append(
+            f"FAIL [{plat}] trace key set mismatch missing={len(missing)} extra={len(extra)} "
+            f"first_missing={first_m} first_extra={first_e}"
+        )
+        return 1
+    return 0
 
 
 def verify_all(fuzz_dir: pathlib.Path, expected_count: int, out_path: pathlib.Path | None) -> int:
     report = [f"=== CROSS-PLATFORM FUZZ VERIFICATION ({fuzz_dir.name}) ==="]
     fail = 0
+    ref_meta = None
     manifest_sources = {}
-    manifest_contracts = {}
     traces = {}
     lanes_by_plat = {}
 
@@ -266,21 +540,33 @@ def verify_all(fuzz_dir: pathlib.Path, expected_count: int, out_path: pathlib.Pa
             fail = 1
             break
         report.append(f"[{p}] {buf.getvalue().splitlines()[0]}")
-        mlines = load_lines(mp)
-        if p == PLATFORMS[0]:
-            for ln in mlines[1:]:
-                r = json.loads(ln)
-                if r.get("type") == "case":
-                    manifest_sources[r["caseIndex"]] = r["source"]
-                    manifest_contracts[r["caseIndex"]] = r.get("expectedContracts", {})
+        meta, err_m = load_manifest_meta(mp, expected_count)
+        if meta is None:
+            report.append(f"FAIL [{p}] manifest metadata: {err_m}")
+            fail = 1
+            break
+        if ref_meta is None:
+            ref_meta = meta
+            manifest_sources = {k: v["source"] for k, v in meta["cases"].items()}
+        else:
+            if (
+                meta["corpusDigest"] != ref_meta["corpusDigest"]
+                or meta["rev"] != ref_meta["rev"]
+                or meta["seed"] != ref_meta["seed"]
+                or meta["cases"] != ref_meta["cases"]
+            ):
+                report.append(f"FAIL [{p}] manifest differs from {PLATFORMS[0]}")
+                fail = 1
+                break
         traces[p] = load_lines(tp)
         lanes_by_plat[p] = [json.loads(x) for x in load_lines(lp)]
-        ok_p, msg_p = verify_path_evidence(pp, manifest_contracts)
+        ok_p, msg_p = verify_path_evidence(pp, meta, expected_count)
         if not ok_p:
             report.append(f"FAIL [{p}] path evidence: {msg_p}")
             fail = 1
         else:
             report.append(f"[{p}] path_evidence PASS {msg_p}")
+        fail |= verify_trace_completeness(p, traces[p], meta, expected_count, report)
 
     if not fail:
         fail |= verify_lanes(lanes_by_plat, report)
@@ -324,66 +610,144 @@ def verify_all(fuzz_dir: pathlib.Path, expected_count: int, out_path: pathlib.Pa
 
 
 def run_self_test() -> int:
-    # Build minimal valid synthetic 4-platform fixture and confirm 10 negative controls fail.
+    def make_contract(kind, policy, allow_dem=False, bail_sites=None, spec_sites=None):
+        return {
+            "pathContract": kind,
+            "fallbackPolicy": policy,
+            "allowDemotion": allow_dem,
+            "expectedBailSites": bail_sites if bail_sites is not None else [],
+            "expectedSpecSites": spec_sites if spec_sites is not None else [],
+        }
+
     src_f3 = (
         "float Entry(int n, float f) { Vector p(f, 1.0f, 1.0f); "
         "Vector q = p.Normalize(); float l = p.Length(); return sqrt(l); }"
     )
-    cid_f3 = sha256_hex(vfm.canonicalize_source(src_f3))
-    inp_d = sha256_hex("1:1065353216:1")
-    ev_d = sha256_hex("2:0:0:0")
-    corp_d = sha256_hex(f"0:{cid_f3}:{inp_d}:{ev_d}\n")
-    contract_m2 = {
-        "pathContract": "TIER2_LIVE_GEN",
-        "fallbackPolicy": "FORBIDDEN",
-        "allowDemotion": False,
-        "expectedBailSites": [],
-        "expectedSpecSites": [],
+    src_f1 = "int Entry(int n, float f) { return n + 3; }"
+    src_f7 = "int Entry(int n, float f) { return n * 2 + 1; }"
+
+    c0_contracts = {
+        "m0": make_contract("M0_INTERP", "FORBIDDEN"),
+        "m1": make_contract("TIER1_OR_TIER2", "FORBIDDEN"),
+        "m2": make_contract("TIER2_LIVE_GEN", "FORBIDDEN"),
+        "m3": make_contract("TIER1_PREPROMO", "FORBIDDEN"),
     }
+    c1_bails = [{"siteId": 50, "opcode": 186, "reason": "SpeculativeGuardColdBail", "required": False}]
+    c1_contracts = {
+        "m0": make_contract("M0_INTERP", "FORBIDDEN"),
+        "m1": make_contract("TIER1_OR_TIER2", "ALLOWED", bail_sites=c1_bails, spec_sites=[55]),
+        "m2": make_contract("TIER2_SPEC_HIT", "ALLOWED", bail_sites=c1_bails, spec_sites=[55]),
+        "m3": make_contract("TIER2_SPEC_MISS", "ALLOWED", spec_sites=[66]),
+    }
+    c2_bails = [{"siteId": 3, "opcode": 189, "reason": "RareOpcodeVmBail", "required": True}]
+    c2_contracts = {
+        "m0": make_contract("M0_INTERP", "FORBIDDEN"),
+        "m1": make_contract("TIER1_OR_TIER2", "ALLOWED", bail_sites=c2_bails),
+        "m2": make_contract("TIER2_LIVE_GEN", "REQUIRED", bail_sites=c2_bails),
+        "m3": make_contract("TIER2_LIVE_GEN", "REQUIRED", allow_dem=True, bail_sites=c2_bails),
+    }
+
+    case_specs = [
+        (0, 3, 1, src_f3, c0_contracts, 1, 1065353216, 1, 2),
+        (1, 1, 0, src_f1, c1_contracts, 2, 1073741824, 2, 4),
+        (2, 7, 0, src_f7, c2_contracts, 3, 1077936128, 3, 6),
+    ]
+
+    m_cases = []
+    corp_lines = []
+    for idx, fam, sub, src, contracts, arg_n, arg_fb, warm_n, warm_calls in case_specs:
+        cid = sha256_hex(vfm.canonicalize_source(src))
+        inp_d = sha256_hex(f"{arg_n}:{arg_fb}:{warm_n}")
+        ev_d = sha256_hex(f"{warm_calls}:0:0:0")
+        corp_lines.append(f"{idx}:{cid}:{inp_d}:{ev_d}\n")
+        m_cases.append(
+            {
+                "type": "case",
+                "caseIndex": idx,
+                "family": fam,
+                "subcase": sub,
+                "canonicalId": cid,
+                "inputDigest": inp_d,
+                "eventSeqDigest": ev_d,
+                "eventSeq": {
+                    "warmupCalls": warm_calls,
+                    "exerciseReload": False,
+                    "exerciseFailedReload": False,
+                    "prePromotionOnly": False,
+                },
+                "expectedContracts": contracts,
+                "argN": arg_n,
+                "argF": 1.0,
+                "argFBits": arg_fb,
+                "warmupArgN": warm_n,
+                "source": src,
+            }
+        )
+    corp_d = sha256_hex("".join(corp_lines))
     m_hdr = {
         "type": "header",
         "schema": "s18.8-manifest-v2",
         "rev": "s18.8-v3",
         "seed": 7,
-        "count": 1,
+        "count": 3,
         "corpusDigest": corp_d,
     }
-    m_case = {
-        "type": "case",
-        "caseIndex": 0,
-        "family": 3,
-        "subcase": 1,
-        "canonicalId": cid_f3,
-        "inputDigest": inp_d,
-        "eventSeqDigest": ev_d,
-        "eventSeq": {
-            "warmupCalls": 2,
-            "exerciseReload": False,
-            "exerciseFailedReload": False,
-            "prePromotionOnly": False,
-        },
-        "expectedContracts": {"m2": contract_m2},
-        "argN": 1,
-        "argF": 1.0,
-        "argFBits": 1065353216,
-        "warmupArgN": 1,
-        "source": src_f3,
-    }
-    t_hdr = f"#HL_FUZZ_TRACE|schema=2|rev=s18.8-v3|seed=7|count=1|mode=all|scope=base|corpus={corp_d}|build=OFF"
-    t_m0 = "s18.8-v3|7|0|3|1|0|m0|st=0|ec=0|el=-3|ri=0|rf=1076547941|gs=83|tr=1:0:41:83:1076547941|arr=83|dtor="
-    t_m0_1ulp = "s18.8-v3|7|0|3|1|0|m0|st=0|ec=0|el=-3|ri=0|rf=1076547942|gs=83|tr=1:0:41:83:1076547942|arr=83|dtor="
-    t_m2 = "s18.8-v3|7|0|3|1|0|m2|st=0|ec=0|el=-3|ri=0|rf=1076547941|gs=83|tr=1:0:41:83:1076547941|arr=83|dtor="
-    p_rec = {
-        "caseIndex": 0,
-        "family": 3,
-        "subcase": 1,
-        "transform": 0,
-        "mode": "m2",
-        "liveGeneration": 1,
-        "activeTier": 2,
-        "expected": contract_m2,
-        "observed": {"t1": 0, "t2live": 1, "t2stale": 0, "demotions": 0, "bails": [], "specHits": [], "specMisses": []},
-    }
+    t_hdr = f"#HL_FUZZ_TRACE|schema=2|rev=s18.8-v3|seed=7|count=3|mode=all|scope=base|corpus={corp_d}|build=OFF"
+
+    def trace_line(idx, fam, sub, mode, rf=1076547941, gs=83):
+        return (
+            f"s18.8-v3|7|{idx}|{fam}|{sub}|0|{mode}|st=0|ec=0|el=-3|ri=0|rf={rf}|gs={gs}"
+            f"|tr=1:0:41:83:{rf}|arr=83|dtor="
+        )
+
+    def path_rec(idx, fam, sub, mode, gen, tier, contract, t1=0, t2live=0, t2stale=0, dem=0, bails=None, sh=None, sm=None):
+        return {
+            "caseIndex": idx,
+            "family": fam,
+            "subcase": sub,
+            "transform": 0,
+            "mode": mode,
+            "liveGeneration": gen,
+            "activeTier": tier,
+            "expected": contract,
+            "observed": {
+                "t1": t1,
+                "t2live": t2live,
+                "t2stale": t2stale,
+                "demotions": dem,
+                "bails": bails if bails is not None else [],
+                "specHits": sh if sh is not None else [],
+                "specMisses": sm if sm is not None else [],
+            },
+        }
+
+    base_paths = [
+        path_rec(0, 3, 1, "m0", 0, 0, c0_contracts["m0"]),
+        path_rec(0, 3, 1, "m1", 0, 1, c0_contracts["m1"], t1=1),
+        path_rec(0, 3, 1, "m2", 0, 2, c0_contracts["m2"], t2live=1),
+        path_rec(0, 3, 1, "m3", 0, 1, c0_contracts["m3"], t1=1),
+        path_rec(1, 1, 0, "m0", 0, 0, c1_contracts["m0"]),
+        path_rec(1, 1, 0, "m1", 0, 2, c1_contracts["m1"], t2live=1),
+        path_rec(1, 1, 0, "m2", 0, 2, c1_contracts["m2"], t2live=2, sh=[{"siteId": 55, "opcode": 139}]),
+        path_rec(1, 1, 0, "m3", 1, 2, c1_contracts["m3"], t2live=2, sm=[{"siteId": 66, "opcode": 139}]),
+        path_rec(2, 7, 0, "m0", 0, 0, c2_contracts["m0"]),
+        path_rec(2, 7, 0, "m1", 0, 2, c2_contracts["m1"], t2live=1),
+        path_rec(
+            2, 7, 0, "m2", 0, 2, c2_contracts["m2"], t2live=1, bails=[{"siteId": 3, "opcode": 189, "reason": "RareOpcodeVmBail"}]
+        ),
+        path_rec(
+            2, 7, 0, "m3", 1, 2, c2_contracts["m3"], t2live=2, dem=1, bails=[{"siteId": 3, "opcode": 189, "reason": "RareOpcodeVmBail"}]
+        ),
+    ]
+
+    def build_traces(plat):
+        lines = [t_hdr]
+        for idx, fam, sub, *_ in case_specs:
+            for mode in EXPECTED_MODES:
+                rf = 1076547942 if (plat == "lx86" and idx == 0 and mode == "m0") else 1076547941
+                lines.append(trace_line(idx, fam, sub, mode, rf=rf))
+        return lines
+
     c_digest_base = sha256_hex("L9:m0:aaaa\n")
     x_digest_base = sha256_hex("L9_x64:m0:bbbb\n")
 
@@ -391,11 +755,12 @@ def run_self_test() -> int:
         for plat in PLATFORMS:
             arch = EXPECTED_ARCH[plat]
             (td / f"{plat}_2000_manifest.jsonl").write_text(
-                json.dumps(m_hdr) + "\n" + json.dumps(m_case) + "\n", encoding="utf-8"
+                "\n".join([json.dumps(m_hdr)] + [json.dumps(c) for c in m_cases]) + "\n", encoding="utf-8"
             )
-            m0_line = t_m0_1ulp if plat == "lx86" else t_m0
-            (td / f"{plat}_2000_traces.jsonl").write_text("\n".join([t_hdr, m0_line, t_m2]) + "\n", encoding="utf-8")
-            (td / f"{plat}_2000_paths.jsonl").write_text(json.dumps(p_rec) + "\n", encoding="utf-8")
+            (td / f"{plat}_2000_traces.jsonl").write_text("\n".join(build_traces(plat)) + "\n", encoding="utf-8")
+            (td / f"{plat}_2000_paths.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in base_paths) + "\n", encoding="utf-8"
+            )
             is_x64 = arch == "x64"
             l_hdr = {
                 "type": "header",
@@ -457,82 +822,238 @@ def run_self_test() -> int:
             write_fixture(td, mutate)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                return verify_all(td, 1, None)
+                return verify_all(td, 3, None)
+
+    def edit_paths(plat, fn):
+        def _mut(td):
+            p = td / f"{plat}_2000_paths.jsonl"
+            rows = [json.loads(x) for x in load_lines(p)]
+            rows = fn(rows)
+            p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        return _mut
+
+    def find_row(rows, idx, mode):
+        for r in rows:
+            if r["caseIndex"] == idx and r["mode"] == mode:
+                return r
+        raise KeyError((idx, mode))
 
     assert run_case() == 0, "baseline valid synthetic fixture must pass"
 
-    def m_del_trace(td):
-        p = td / "win32_2000_traces.jsonl"
-        p.write_text("\n".join([t_hdr, t_m0]) + "\n", encoding="utf-8")
+    def pos_m3_gen2(rows):
+        find_row(rows, 2, "m3")["liveGeneration"] = 2
+        return rows
 
-    def m_dup_lane(td):
-        p = td / "win64_s19a_lanes.jsonl"
-        lns = p.read_text(encoding="utf-8").splitlines()
-        p.write_text("\n".join(lns + [lns[1]]) + "\n", encoding="utf-8")
+    assert run_case(edit_paths("win64", pos_m3_gen2)) == 0, "positive m3 liveGeneration=2 must pass"
+
+    def m_del_last_path(rows):
+        return rows[:-1]
+
+    def m_bail_site_999999(rows):
+        find_row(rows, 2, "m2")["observed"]["bails"][0]["siteId"] = 999999
+        return rows
+
+    def m_extra_unknown_path(rows):
+        extra = json.loads(json.dumps(rows[0]))
+        extra["caseIndex"] = 99
+        rows.append(extra)
+        return rows
+
+    def m_dup_path(rows):
+        rows.append(json.loads(json.dumps(rows[0])))
+        return rows
+
+    def m_bail_wrong_opcode(rows):
+        find_row(rows, 2, "m2")["observed"]["bails"][0]["opcode"] = 190
+        return rows
+
+    def m_bail_wrong_reason(rows):
+        find_row(rows, 2, "m2")["observed"]["bails"][0]["reason"] = "SpeculativeGuardColdBail"
+        return rows
+
+    def m_bail_unknown_reason(rows):
+        find_row(rows, 2, "m2")["observed"]["bails"][0]["reason"] = "Unknown"
+        return rows
+
+    def m_missing_required_bail(rows):
+        find_row(rows, 2, "m2")["observed"]["bails"] = []
+        return rows
+
+    def m_forbidden_bail(rows):
+        find_row(rows, 0, "m2")["observed"]["bails"] = [{"siteId": 1, "opcode": 10, "reason": "RareOpcodeVmBail"}]
+        return rows
+
+    def m_t2stale_nonzero(rows):
+        find_row(rows, 0, "m2")["observed"]["t2stale"] = 1
+        return rows
+
+    def m_missing_required_t2live(rows):
+        find_row(rows, 0, "m2")["observed"]["t2live"] = 0
+        return rows
+
+    def m_spec_hit_missing(rows):
+        find_row(rows, 1, "m2")["observed"]["specHits"] = []
+        return rows
+
+    def m_spec_hit_wrong_site(rows):
+        find_row(rows, 1, "m2")["observed"]["specHits"] = [{"siteId": 999, "opcode": 139}]
+        return rows
+
+    def m_spec_hit_wrong_opcode(rows):
+        find_row(rows, 1, "m2")["observed"]["specHits"] = [{"siteId": 55, "opcode": 140}]
+        return rows
+
+    def m_spec_miss_missing(rows):
+        find_row(rows, 1, "m3")["observed"]["specMisses"] = []
+        return rows
+
+    def m_spec_miss_wrong_site(rows):
+        find_row(rows, 1, "m3")["observed"]["specMisses"] = [{"siteId": 999, "opcode": 139}]
+        return rows
+
+    def m_unauthorized_demotion(rows):
+        find_row(rows, 0, "m2")["observed"]["demotions"] = 1
+        return rows
+
+    def m_m0_jit_entry(rows):
+        find_row(rows, 0, "m0")["observed"]["t1"] = 1
+        return rows
+
+    def m_m3_prepromo_t2_entry(rows):
+        find_row(rows, 0, "m3")["observed"]["t2live"] = 1
+        return rows
+
+    def m_bad_gen_negative(rows):
+        find_row(rows, 0, "m2")["liveGeneration"] = -1
+        return rows
+
+    def m_bad_m3_promoted_gen0(rows):
+        find_row(rows, 2, "m3")["liveGeneration"] = 0
+        return rows
+
+    def m_bad_m3_prepromo_gen1(rows):
+        find_row(rows, 0, "m3")["liveGeneration"] = 1
+        return rows
+
+    def m_bad_m2_active_tier1(rows):
+        find_row(rows, 0, "m2")["activeTier"] = 1
+        return rows
+
+    def m_del_trace_single(td):
+        p = td / "win32_2000_traces.jsonl"
+        lns = load_lines(p)
+        p.write_text("\n".join(lns[:-1]) + "\n", encoding="utf-8")
+
+    def m_del_same_trace_all(td):
+        for plat in PLATFORMS:
+            p = td / f"{plat}_2000_traces.jsonl"
+            lns = load_lines(p)
+            p.write_text("\n".join(lns[:-1]) + "\n", encoding="utf-8")
+
+    def m_extra_unknown_trace(td):
+        extra = trace_line(99, 3, 1, "m0")
+        for plat in PLATFORMS:
+            p = td / f"{plat}_2000_traces.jsonl"
+            lns = load_lines(p)
+            p.write_text("\n".join(lns + [extra]) + "\n", encoding="utf-8")
 
     def m_reorder_trace(td):
         p = td / "win32_2000_traces.jsonl"
-        p.write_text("\n".join([t_hdr, t_m2, t_m0]) + "\n", encoding="utf-8")
+        lns = load_lines(p)
+        lns[1], lns[2] = lns[2], lns[1]
+        p.write_text("\n".join(lns) + "\n", encoding="utf-8")
 
-    def m_bad_gen(td):
-        bad = json.loads(json.dumps(p_rec))
-        bad["liveGeneration"] = -1
-        (td / "win64_2000_paths.jsonl").write_text(json.dumps(bad) + "\n", encoding="utf-8")
-
-    def m_bad_bail_reason(td):
-        bad = json.loads(json.dumps(p_rec))
-        bad["observed"]["bails"] = [{"siteId": 1, "opcode": 10, "reason": "Unknown"}]
-        (td / "win64_2000_paths.jsonl").write_text(json.dumps(bad) + "\n", encoding="utf-8")
+    def m_dup_lane(td):
+        p = td / "win64_s19a_lanes.jsonl"
+        lns = load_lines(p)
+        p.write_text("\n".join(lns + [lns[1]]) + "\n", encoding="utf-8")
 
     def m_bad_arch(td):
         p = td / "win64_s19a_lanes.jsonl"
-        lns = p.read_text(encoding="utf-8").splitlines()
+        lns = load_lines(p)
         h = json.loads(lns[0])
         h["arch"] = "x86"
         p.write_text("\n".join([json.dumps(h)] + lns[1:]) + "\n", encoding="utf-8")
 
     def m_bad_checks(td):
         p = td / "win32_s19a_lanes.jsonl"
-        lns = p.read_text(encoding="utf-8").splitlines()
+        lns = load_lines(p)
         h = json.loads(lns[0])
         h["commonChecks"] = 25
         p.write_text("\n".join([json.dumps(h)] + lns[1:]) + "\n", encoding="utf-8")
 
     def m_non_m0_diff(td):
-        t_bad = t_m2.replace("rf=1076547941", "rf=1076547942").replace(":1076547941", ":1076547942")
-        (td / "lx86_2000_traces.jsonl").write_text("\n".join([t_hdr, t_m0_1ulp, t_bad]) + "\n", encoding="utf-8")
+        p = td / "lx86_2000_traces.jsonl"
+        lns = load_lines(p)
+        lns[3] = lns[3].replace("rf=1076547941", "rf=1076547942").replace(":1076547941", ":1076547942")
+        p.write_text("\n".join(lns) + "\n", encoding="utf-8")
 
     def m_m0_int_diff(td):
-        t_bad = t_m0_1ulp.replace("gs=83", "gs=84")
-        (td / "lx86_2000_traces.jsonl").write_text("\n".join([t_hdr, t_bad, t_m2]) + "\n", encoding="utf-8")
+        p = td / "lx86_2000_traces.jsonl"
+        lns = load_lines(p)
+        lns[1] = lns[1].replace("gs=83", "gs=84")
+        p.write_text("\n".join(lns) + "\n", encoding="utf-8")
 
     def m_m0_2ulp(td):
-        t_bad = t_m0_1ulp.replace("rf=1076547942", "rf=1076547943").replace(":1076547942", ":1076547943")
-        (td / "lx86_2000_traces.jsonl").write_text("\n".join([t_hdr, t_bad, t_m2]) + "\n", encoding="utf-8")
+        p = td / "lx86_2000_traces.jsonl"
+        lns = load_lines(p)
+        lns[1] = lns[1].replace("rf=1076547942", "rf=1076547943").replace(":1076547942", ":1076547943")
+        p.write_text("\n".join(lns) + "\n", encoding="utf-8")
 
     def m_m0_wrong_family(td):
-        t_hdr_f0 = t_hdr
-        t0 = t_m0.replace("|3|1|", "|0|0|")
-        t1 = t_m0_1ulp.replace("|3|1|", "|0|0|")
-        (td / "win32_2000_traces.jsonl").write_text("\n".join([t_hdr_f0, t0, t_m2]) + "\n", encoding="utf-8")
-        (td / "lx86_2000_traces.jsonl").write_text("\n".join([t_hdr_f0, t1, t_m2]) + "\n", encoding="utf-8")
+        for plat, rf in (("win32", 1076547941), ("lx86", 1076547942)):
+            mp = td / f"{plat}_2000_manifest.jsonl"
+            ml = [json.loads(x) for x in load_lines(mp)]
+            ml[1]["family"] = 0
+            ml[1]["subcase"] = 0
+            mp.write_text("\n".join(json.dumps(x) for x in ml) + "\n", encoding="utf-8")
+            tp = td / f"{plat}_2000_traces.jsonl"
+            tl = load_lines(tp)
+            tl[1] = tl[1].replace("|3|1|", "|0|0|")
+            tp.write_text("\n".join(tl) + "\n", encoding="utf-8")
 
-    for name, fn in (
-        ("deleted_trace", m_del_trace),
-        ("duplicate_lane", m_dup_lane),
+    negative_controls = (
+        ("deleted_last_path_record", edit_paths("win64", m_del_last_path)),
+        ("bail_site_id_999999", edit_paths("win64", m_bail_site_999999)),
+        ("extra_unknown_path_record", edit_paths("win64", m_extra_unknown_path)),
+        ("duplicate_path_record", edit_paths("win64", m_dup_path)),
+        ("bail_wrong_opcode", edit_paths("win64", m_bail_wrong_opcode)),
+        ("bail_wrong_reason", edit_paths("win64", m_bail_wrong_reason)),
+        ("bail_unknown_reason", edit_paths("win64", m_bail_unknown_reason)),
+        ("missing_required_bail", edit_paths("win64", m_missing_required_bail)),
+        ("forbidden_bail_present", edit_paths("win64", m_forbidden_bail)),
+        ("t2stale_nonzero", edit_paths("win64", m_t2stale_nonzero)),
+        ("missing_required_t2live", edit_paths("win64", m_missing_required_t2live)),
+        ("spec_hit_missing", edit_paths("win64", m_spec_hit_missing)),
+        ("spec_hit_wrong_site", edit_paths("win64", m_spec_hit_wrong_site)),
+        ("spec_hit_wrong_opcode", edit_paths("win64", m_spec_hit_wrong_opcode)),
+        ("spec_miss_missing", edit_paths("win64", m_spec_miss_missing)),
+        ("spec_miss_wrong_site", edit_paths("win64", m_spec_miss_wrong_site)),
+        ("unauthorized_demotion", edit_paths("win64", m_unauthorized_demotion)),
+        ("m0_jit_entry", edit_paths("win64", m_m0_jit_entry)),
+        ("m3_prepromo_t2_entry", edit_paths("win64", m_m3_prepromo_t2_entry)),
+        ("bad_generation_negative", edit_paths("win64", m_bad_gen_negative)),
+        ("bad_m3_promoted_gen0", edit_paths("win64", m_bad_m3_promoted_gen0)),
+        ("bad_m3_prepromo_gen1", edit_paths("win64", m_bad_m3_prepromo_gen1)),
+        ("bad_m2_active_tier1", edit_paths("win64", m_bad_m2_active_tier1)),
+        ("deleted_trace_single_platform", m_del_trace_single),
+        ("deleted_same_trace_all_platforms", m_del_same_trace_all),
+        ("extra_unknown_trace", m_extra_unknown_trace),
         ("reordered_trace", m_reorder_trace),
-        ("bad_generation", m_bad_gen),
-        ("bad_bail_reason", m_bad_bail_reason),
+        ("duplicate_lane", m_dup_lane),
         ("bad_arch_header", m_bad_arch),
         ("bad_checks_count", m_bad_checks),
         ("non_m0_diff", m_non_m0_diff),
         ("m0_int_diff", m_m0_int_diff),
         ("m0_2ulp_diff", m_m0_2ulp),
         ("m0_wrong_family", m_m0_wrong_family),
-    ):
+    )
+
+    for name, fn in negative_controls:
         assert run_case(fn) != 0, f"negative control {name} must fail"
 
-    print("[verify_cross_platform_fuzz] SELF_TEST PASS (11 negative controls rejected)")
+    print(f"[verify_cross_platform_fuzz] SELF_TEST PASS ({len(negative_controls)} negative controls rejected)")
     return 0
 
 
