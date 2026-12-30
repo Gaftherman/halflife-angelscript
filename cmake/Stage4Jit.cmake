@@ -506,10 +506,31 @@ if(HL_SCRIPT_SANITIZERS)
   endif()
   add_test(NAME stage19_gameplay_bench COMMAND stage19_gameplay_bench)
 
-  add_executable(stage19_hardening_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19HardeningTests.cpp")
+  add_executable(stage19_hardening_tests
+    "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19HardeningTests.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19MicrobenchCppSse2.cpp"
+    "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19MicrobenchCppAvx2.cpp"
+  )
   target_compile_features(stage19_hardening_tests PRIVATE cxx_std_20)
   target_link_libraries(stage19_hardening_tests PRIVATE hl_script_runtime hl_as_jit)
   target_compile_definitions(stage19_hardening_tests PRIVATE HL_ENABLE_JIT=1)
+  if(MSVC)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+      set_source_files_properties("${CMAKE_SOURCE_DIR}/tests/scripting/Stage19MicrobenchCppSse2.cpp" PROPERTIES
+        COMPILE_OPTIONS "/arch:SSE2"
+      )
+    endif()
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/tests/scripting/Stage19MicrobenchCppAvx2.cpp" PROPERTIES
+      COMPILE_OPTIONS "/arch:AVX2"
+    )
+  elseif(UNIX AND NOT APPLE)
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/tests/scripting/Stage19MicrobenchCppSse2.cpp" PROPERTIES
+      COMPILE_OPTIONS "-msse2;-mno-avx;-mno-avx2"
+    )
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/tests/scripting/Stage19MicrobenchCppAvx2.cpp" PROPERTIES
+      COMPILE_OPTIONS "-mavx2"
+    )
+  endif()
   set_target_properties(stage19_hardening_tests PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
@@ -533,6 +554,35 @@ if(HL_SCRIPT_SANITIZERS)
     )
   endif()
   add_test(NAME stage19_hardening_tests COMMAND stage19_hardening_tests)
+
+  add_executable(stage19_observer_tests "${CMAKE_SOURCE_DIR}/tests/scripting/Stage19ObserverTests.cpp")
+  target_include_directories(stage19_observer_tests PRIVATE "${CMAKE_SOURCE_DIR}" "${HL_AS_SDK_DIR}/angelscript/include" "${HL_AS_SDK_DIR}/add_on")
+  target_compile_features(stage19_observer_tests PRIVATE cxx_std_20)
+  target_link_libraries(stage19_observer_tests PRIVATE hl_script_core_obs hl_script_addons angelscript)
+  set_target_properties(stage19_observer_tests PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/scripting"
+  )
+  if(MSVC)
+    set_target_properties(stage19_observer_tests PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_options(stage19_observer_tests PRIVATE /W3 /GR)
+  endif()
+  if(HL_SCRIPT_SANITIZERS)
+    target_compile_options(stage19_observer_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+    target_link_options(stage19_observer_tests PRIVATE
+      -fsanitize=address,undefined
+      -fno-sanitize-recover=all
+      -fno-omit-frame-pointer
+    )
+  endif()
+  add_test(NAME stage19_observer_tests COMMAND stage19_observer_tests)
 
   file(READ "${HL_AS_TEST_FEATURE_MANIFEST}" _hl_tfj_manifest_text)
   string(REGEX MATCH "add_executable[ \t\r\n]*\\([ \t\r\n]*test_feature[ \t\r\n]+([^\\)]+)\\)" _hl_tfj_match "${_hl_tfj_manifest_text}")
@@ -630,7 +680,7 @@ if(HL_SCRIPT_SANITIZERS)
   target_compile_definitions(hl_as_jit PRIVATE HL_JIT_DIAG_DUMP=1)
 endif()
 if(HL_SCRIPT_SANITIZERS)
-    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer stage18_diff_fuzzer_prod_parity stage18_jit_ceiling_tests stage19_gameplay_bench stage19_hardening_tests test_feature_jit PROPERTIES
+    set_tests_properties(stage4_jit_tests stage14_jit_tests stage15_jit_opt_tests stage16_entity_jit_tests stage17_stress_bench stage18_diff_fuzzer stage18_diff_fuzzer_prod_parity stage18_jit_ceiling_tests stage19_gameplay_bench stage19_hardening_tests stage19_observer_tests test_feature_jit PROPERTIES
       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:symbolize=1:exitcode=1;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1;LSAN_OPTIONS=exitcode=1"
     )
   endif()

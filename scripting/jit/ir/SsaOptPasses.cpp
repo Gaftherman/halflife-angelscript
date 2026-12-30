@@ -1485,12 +1485,18 @@ void RunSsaOptPasses(IrFunction& fn, const JitConfig& config, SsaOptStats* outSt
 }
 
 bool IsSsaProfitable(const IrFunction& fn, const SsaOptStats& stats, const FunctionAnalysis& analysis) noexcept {
-    (void)analysis;
-    if (fn.hasCalls) {
+    if (fn.hasCalls || analysis.hasTryCatch) {
         return false;
     }
-    return !fn.reductionLoops.empty() || !fn.unrolledScalarLoops.empty() || stats.boundsChecksEliminated > 0 ||
-           stats.licmHoisted > 0;
+    const bool hasOptLoop = !fn.reductionLoops.empty() || !fn.unrolledScalarLoops.empty();
+    if (!hasOptLoop && analysis.loops.empty() && stats.boundsChecksEliminated == 0 && stats.licmHoisted == 0) {
+        return false;
+    }
+    if (sizeof(void*) == 4 && fn.reductionLoops.empty() && stats.boundsChecksEliminated == 0 &&
+        analysis.locals.size() > 8u) {
+        return false;
+    }
+    return hasOptLoop || stats.boundsChecksEliminated > 0 || stats.licmHoisted > 0;
 }
 
 } // namespace hl::scripting::jit::ir

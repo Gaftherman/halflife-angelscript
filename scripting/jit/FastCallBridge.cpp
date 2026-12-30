@@ -524,7 +524,8 @@ bool ExecuteThinVoidCall(asIScriptEngine* engine, const PreparedFastCall& prepar
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     {
         const FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
-        RecordExecEvent(JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+        RecordExecEvent(JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u, 0u,
+                        JitFallbackReason::None, JitExecRoute::ThinVoid, snap.allowedIsa);
     }
 #endif
     ++fast_bridge_detail::g_fastEntryCount;
@@ -584,7 +585,8 @@ bool ExecuteThinTypedCall(asIScriptEngine* engine, const PreparedFastCall& prepa
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     {
         const FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
-        RecordExecEvent(JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+        RecordExecEvent(JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u, 0u,
+                        JitFallbackReason::None, JitExecRoute::ThinCall, snap.allowedIsa);
     }
 #endif
     ++fast_bridge_detail::g_fastEntryCount;

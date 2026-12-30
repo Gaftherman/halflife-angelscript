@@ -807,6 +807,17 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         }
     }
 
+    JitIsaKind predictedSsaIsa = caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar;
+    if (caps.hasAvx2 && config.allowAvx2) {
+        for (const auto& rl : fn.reductionLoops) {
+            if (rl.reduceOp != IrOp::AddF32) {
+                predictedSsaIsa = JitIsaKind::Avx2;
+                break;
+            }
+        }
+    }
+    const std::uint32_t ssaEntryDetail =
+        PackObserverDetail(0u, JitFallbackReason::None, JitExecRoute::SsaTier2, predictedSsaIsa);
     for (std::size_t bi = 0; bi < fn.blocks.size(); ++bi) {
         if (fn.idom[bi] == kInvalidBlock) {
             continue;
@@ -828,7 +839,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
             obsCall->set_arg(1, asmjit::imm(fn.func));
             obsCall->set_arg(2, asmjit::imm(codeGeneration));
             obsCall->set_arg(3, asmjit::imm(1u));
-            obsCall->set_arg(4, asmjit::imm(0u));
+            obsCall->set_arg(4, asmjit::imm(ssaEntryDetail));
         }
 #endif
         for (const auto& ins : blk.insts) {
@@ -1295,7 +1306,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                     obsCall->set_arg(1, asmjit::imm(fn.func));
                     obsCall->set_arg(2, asmjit::imm(codeGeneration));
                     obsCall->set_arg(3, asmjit::imm(1u));
-                    obsCall->set_arg(4, asmjit::imm(0u));
+                    obsCall->set_arg(4, asmjit::imm(ssaEntryDetail));
                 }
                 for (const auto& [arg, tgtBlk] : ins.osrTargets) {
                     cc.cmp(lctx.jitArg, asmjit::imm(arg));
@@ -1391,6 +1402,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                     } else if (caps.hasAvx2 && config.allowAvx2) {
                         if (outOptStats != nullptr) {
                             ++outOptStats->avx2ReductionLoops;
+                            ++outOptStats->reductionLoopsTotal;
                         }
                         const asmjit::x86::Gp& acc = lctx.gpVals.at(rl.accPhi);
                         asmjit::x86::Vec v0 = cc.new_ymm("v256_a0");
@@ -1542,6 +1554,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
                     } else {
                         if (outOptStats != nullptr) {
                             ++outOptStats->sse2ReductionLoops;
+                            ++outOptStats->reductionLoopsTotal;
                         }
                         const asmjit::x86::Gp& acc = lctx.gpVals.at(rl.accPhi);
                         asmjit::x86::Vec v0 = cc.new_xmm("v128_a0");
@@ -2288,7 +2301,7 @@ bool LowerSsaToAsmJit(asmjit::x86::Compiler& cc, const IrFunction& fn, const Fun
         obsExit->set_arg(1, asmjit::imm(fn.func));
         obsExit->set_arg(2, asmjit::imm(codeGeneration));
         obsExit->set_arg(3, asmjit::imm(1u));
-        obsExit->set_arg(4, asmjit::imm(0u));
+        obsExit->set_arg(4, asmjit::imm(ssaEntryDetail));
     }
 #endif
     cc.bind(declineExitLabel);
@@ -2307,7 +2320,8 @@ bool EmitTier2SsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func, co
     SsaOptStats localStats;
     SsaOptStats& optStats = (outOptStats != nullptr) ? *outOptStats : localStats;
     RunSsaOptPasses(irFn, config, &optStats);
-    if (requireProfitable && !IsSsaProfitable(irFn, optStats, analysis)) {
+    optStats.profitableDecision = IsSsaProfitable(irFn, optStats, analysis);
+    if (requireProfitable && !optStats.profitableDecision) {
         return false;
     }
     std::string err;
@@ -2356,7 +2370,8 @@ bool EmitThinArraySsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func
     SsaOptStats localStats;
     SsaOptStats& optStats = (outOptStats != nullptr) ? *outOptStats : localStats;
     RunSsaOptPasses(irFn, config, &optStats);
-    if (!IsSsaProfitable(irFn, optStats, analysis)) {
+    optStats.profitableDecision = IsSsaProfitable(irFn, optStats, analysis);
+    if (!optStats.profitableDecision) {
         return false;
     }
     std::string err;
@@ -2876,6 +2891,8 @@ bool EmitThinArraySsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func
                         cc.cmp(iv, lenM);
                         cc.jbe(vecLoop4);
                     } else if (caps.hasAvx2 && config.allowAvx2) {
+                        ++optStats.avx2ReductionLoops;
+                        ++optStats.reductionLoopsTotal;
                         const asmjit::x86::Gp& acc = gpVals.at(rl.accPhi);
                         asmjit::x86::Vec v0 = cc.new_ymm("ta_y0");
                         asmjit::x86::Vec v1 = cc.new_ymm("ta_y1");
@@ -2979,6 +2996,8 @@ bool EmitThinArraySsaFunction(asmjit::x86::Compiler& cc, asIScriptFunction* func
                         }
                         cc.vzeroupper();
                     } else {
+                        ++optStats.sse2ReductionLoops;
+                        ++optStats.reductionLoopsTotal;
                         const asmjit::x86::Gp& acc = gpVals.at(rl.accPhi);
                         asmjit::x86::Vec v0 = cc.new_xmm("ta_x0");
                         asmjit::x86::Vec v1 = cc.new_xmm("ta_x1");

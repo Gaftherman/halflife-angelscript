@@ -562,7 +562,8 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                 const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
-                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u, 0u,
+                                     jit::JitFallbackReason::None, jit::JitExecRoute::ThinVoid, snap.allowedIsa);
 #endif
                 p.thinVoidFn(obj);
                 return ExecutionStatus::Ok;
@@ -588,7 +589,8 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                 const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
-                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u, 0u,
+                                     jit::JitFallbackReason::None, jit::JitExecRoute::ThinCall, snap.allowedIsa);
 #endif
                 const std::uint32_t retBits = p.thinCallFn(obj, a0, a1);
                 if (fRet != nullptr) {
@@ -619,7 +621,8 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                     compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
-                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 1u);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 1u, 0u,
+                                         jit::JitFallbackReason::None, jit::JitExecRoute::ThinGuarded, snap.allowedIsa);
 #endif
                     if (fRet != nullptr) {
                         fRet->raw = (p.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
@@ -631,7 +634,8 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 {
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
                     jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, p.func, snap.codeGeneration, 1u, 0u,
-                                         jit::JitFallbackReason::ThinGuardedBail);
+                                         jit::JitFallbackReason::ThinGuardedBail, jit::JitExecRoute::ThinGuarded,
+                                         snap.allowedIsa);
                 }
 #endif
                 const ExecutionStatus pst = ExecutePreparedFastCall(slot.prepared, obj, moduleId, fArgs, fRet, false);
@@ -650,7 +654,9 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                     compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
-                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 2u);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 2u, 0u,
+                                         jit::JitFallbackReason::None, jit::JitExecRoute::ThinArray,
+                                         snap.emittedThinArrayIsa);
 #endif
                     if (fRet != nullptr) {
                         fRet->raw = (p.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
@@ -662,7 +668,8 @@ ExecutionStatus ScriptContextPool::ExecuteFastCall(asIScriptFunction& function, 
                 {
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
                     jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, p.func, snap.codeGeneration, 2u, 0u,
-                                         jit::JitFallbackReason::ThinGuardedBail);
+                                         jit::JitFallbackReason::ThinArrayBail, jit::JitExecRoute::ThinArray,
+                                         snap.emittedThinArrayIsa);
                 }
 #endif
             } else {
@@ -804,7 +811,8 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                 const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
-                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u, 0u,
+                                     jit::JitFallbackReason::None, jit::JitExecRoute::ThinVoid, snap.allowedIsa);
 #endif
                 prepared.thinVoidFn(obj);
                 return ExecutionStatus::Ok;
@@ -837,7 +845,8 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                 const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
-                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 0u, 0u,
+                                     jit::JitFallbackReason::None, jit::JitExecRoute::ThinCall, snap.allowedIsa);
 #endif
                 const std::uint32_t retBits = prepared.thinCallFn(obj, a0, a1);
                 if (fastRet != nullptr) {
@@ -875,7 +884,8 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                     compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
-                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 1u);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 1u, 0u,
+                                         jit::JitFallbackReason::None, jit::JitExecRoute::ThinGuarded, snap.allowedIsa);
 #endif
                     if (fastRet != nullptr) {
                         fastRet->raw = (prepared.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
@@ -887,7 +897,8 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 {
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
                     jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, prepared.func, snap.codeGeneration, 1u,
-                                         0u, jit::JitFallbackReason::ThinGuardedBail);
+                                         0u, jit::JitFallbackReason::ThinGuardedBail, jit::JitExecRoute::ThinGuarded,
+                                         snap.allowedIsa);
                 }
 #endif
             }
@@ -903,7 +914,9 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                     compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
-                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 2u);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, prepared.func, snap.codeGeneration, 2u, 0u,
+                                         jit::JitFallbackReason::None, jit::JitExecRoute::ThinArray,
+                                         snap.emittedThinArrayIsa);
 #endif
                     if (fastRet != nullptr) {
                         fastRet->raw = (prepared.retKind == jit::FastJitRetKind::Bool) ? (retBits & 1u) : retBits;
@@ -915,7 +928,8 @@ ExecutionStatus ScriptContextPool::ExecutePreparedFastCall(const jit::PreparedFa
                 {
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(prepared.func);
                     jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, prepared.func, snap.codeGeneration, 2u,
-                                         0u, jit::JitFallbackReason::ThinGuardedBail);
+                                         0u, jit::JitFallbackReason::ThinArrayBail, jit::JitExecRoute::ThinArray,
+                                         snap.emittedThinArrayIsa);
                 }
 #endif
             }
@@ -1030,7 +1044,8 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                 compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                 const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
-                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u);
+                jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 0u, 0u,
+                                     jit::JitFallbackReason::None, jit::JitExecRoute::ThinVoid, snap.allowedIsa);
 #endif
                 p.thinVoidFn(obj);
                 return ExecutionStatus::Ok;
@@ -1044,7 +1059,8 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                     compiler->RecordThinEntry();
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
-                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 1u);
+                    jit::RecordExecEvent(jit::JitExecEventKind::ThinEntry, p.func, snap.codeGeneration, 1u, 0u,
+                                         jit::JitFallbackReason::None, jit::JitExecRoute::ThinGuarded, snap.allowedIsa);
 #endif
                     return ExecutionStatus::Ok;
                 }
@@ -1053,7 +1069,8 @@ ExecutionStatus ScriptContextPool::ExecuteVoidNoArgFast(asIScriptFunction& funct
                 {
                     const jit::FunctionJitStateSnapshot snap = compiler->QueryFunctionJitState(p.func);
                     jit::RecordExecEvent(jit::JitExecEventKind::FallbackBail, p.func, snap.codeGeneration, 1u, 0u,
-                                         jit::JitFallbackReason::ThinGuardedBail);
+                                         jit::JitFallbackReason::ThinGuardedBail, jit::JitExecRoute::ThinGuarded,
+                                         snap.allowedIsa);
                 }
 #endif
                 const ExecutionStatus st =

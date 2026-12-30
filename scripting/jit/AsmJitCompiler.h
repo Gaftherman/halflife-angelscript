@@ -69,6 +69,7 @@ public:
     void ReclaimRetiredCode() noexcept;
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
     FunctionJitStateSnapshot QueryFunctionJitState(asIScriptFunction* func) const noexcept;
+    std::vector<BoundPicCacheSnapshot> QueryBoundPicSlotsForTest(asIScriptFunction* caller) const;
     std::uint32_t QueryObservedReceiverFreqForTest(asIScriptFunction* caller, void* receiverType) const noexcept;
     void MarkHardCompileFailedForTest(asIScriptFunction* func) noexcept;
 #endif
@@ -178,6 +179,22 @@ private:
     std::unordered_map<asIScriptFunction*, FastThinGuardedFn> m_thinGuardedByFunc;
     std::unordered_map<asIScriptFunction*, FastThinArrayFn> m_thinArrayByFunc;
     std::unordered_set<asIScriptFunction*> m_ssaTier2Funcs;
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    struct ObsProvenance {
+        JitBackendKind requestedBackend = JitBackendKind::None;
+        JitBackendKind selectedBackend = JitBackendKind::None;
+        JitIsaKind allowedIsa = JitIsaKind::None;
+        JitIsaKind emittedTier2Isa = JitIsaKind::None;
+        JitIsaKind emittedThinArrayIsa = JitIsaKind::None;
+        bool ssaProfitableDecision = false;
+        std::uint32_t ssaReductionLoopCount = 0;
+        std::uint32_t ssaAvx2LoopCount = 0;
+        std::uint32_t ssaSse2LoopCount = 0;
+        std::uint32_t ssaUnrolledScalarLoopCount = 0;
+        std::uint32_t ssaBoundsChecksEliminated = 0;
+    };
+    std::unordered_map<asIScriptFunction*, ObsProvenance> m_obsProvenance;
+#endif
     std::unordered_map<asIScriptFunction*, std::vector<RetiredEntry>> m_retiredByFunc;
     std::unordered_map<asIScriptFunction*, LazySlot*> m_lazySlots;
     std::unordered_map<asIScriptFunction*, Tier1OsrSlot*> m_osrSlots;

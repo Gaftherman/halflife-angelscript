@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -1999,6 +2000,131 @@ int RunSkewedPic(array<IRecv@>@ arr, int iters) {
 }
 #endif
 
+void QueryExecMappings(std::size_t& outRegions, std::size_t& outBytes) noexcept {
+    outRegions = 0;
+    outBytes = 0;
+#ifdef _WIN32
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    auto* addr = static_cast<const unsigned char*>(si.lpMinimumApplicationAddress);
+    auto* maxAddr = static_cast<const unsigned char*>(si.lpMaximumApplicationAddress);
+    MEMORY_BASIC_INFORMATION mbi{};
+    while (addr < maxAddr && VirtualQuery(addr, &mbi, sizeof(mbi)) == sizeof(mbi)) {
+        const DWORD p = mbi.Protect;
+        const bool isExec = (mbi.State == MEM_COMMIT) && ((p & PAGE_EXECUTE) || (p & PAGE_EXECUTE_READ) ||
+                                                          (p & PAGE_EXECUTE_READWRITE) || (p & PAGE_EXECUTE_WRITECOPY));
+        if (isExec && mbi.Type == MEM_PRIVATE) {
+            ++outRegions;
+            outBytes += mbi.RegionSize;
+        }
+        addr = static_cast<const unsigned char*>(mbi.BaseAddress) + mbi.RegionSize;
+    }
+#else
+    std::ifstream ifs("/proc/self/maps");
+    std::string line;
+    while (std::getline(ifs, line)) {
+        const auto dash = line.find('-');
+        const auto sp1 = line.find(' ');
+        if (dash == std::string::npos || sp1 == std::string::npos || sp1 + 4 > line.size()) {
+            continue;
+        }
+        if (line[sp1 + 3] != 'x') {
+            continue;
+        }
+        // Skip file-backed image/shared-library mappings (only anonymous JIT exec pages).
+        if (line.find('/') != std::string::npos || line.find('[') != std::string::npos) {
+            continue;
+        }
+        const unsigned long long lo = std::strtoull(line.substr(0, dash).c_str(), nullptr, 16);
+        const unsigned long long hi = std::strtoull(line.substr(dash + 1, sp1 - dash - 1).c_str(), nullptr, 16);
+        if (hi > lo) {
+            ++outRegions;
+            outBytes += static_cast<std::size_t>(hi - lo);
+        }
+    }
+#endif
+}
+
+void RunMemoryFragmentationSoak() {
+    constexpr int kCycles = 500;
+    constexpr int kSampleWindow = 50;
+    std::size_t baseReg = 0;
+    std::size_t baseBytes = 0;
+    QueryExecMappings(baseReg, baseBytes);
+
+    CeilingEnv env(JitMode::AdaptiveAuto, 256, 4, 16);
+    std::vector<double> cycleNs;
+    cycleNs.reserve(kCycles);
+    const char* src = R"as(
+int SoakKernel(int n) {
+    int acc = 0;
+    for (int i = 0; i < n; ++i) {
+        acc += ((i & 63) * 3) ^ ((i & 31) + 7);
+    }
+    return acc;
+}
+)as";
+    std::uint64_t prevCompileUs = 0;
+    for (int c = 0; c < kCycles; ++c) {
+        std::string modName = "soak_" + std::to_string(c);
+        asIScriptModule* mod = env.engine.Ref().GetModule(modName.c_str(), asGM_ALWAYS_CREATE);
+        Require(mod->AddScriptSection("s.as", src) >= 0 && mod->Build() >= 0, "soak build");
+        asIScriptFunction* fn = mod->GetFunctionByDecl("int SoakKernel(int)");
+        Require(fn != nullptr, "soak fn");
+        for (int w = 0; w < 20; ++w) {
+            env.jit.NotifyFrameBoundary();
+            (void)env.pool.ExecuteFunction(*fn, static_cast<std::uint64_t>(c + 1), false,
+                                           [](asIScriptContext& ctx) { ctx.SetArgDWord(0, 64); });
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        int got = 0;
+        for (int r = 0; r < 100; ++r) {
+            (void)env.pool.ExecuteFunction(
+                *fn, static_cast<std::uint64_t>(c + 1), false, [](asIScriptContext& ctx) { ctx.SetArgDWord(0, 128); },
+                [&](asIScriptContext& ctx) { got = static_cast<int>(ctx.GetReturnDWord()); });
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        int expectedSoak = 0;
+        for (int i = 0; i < 128; ++i) {
+            expectedSoak += ((i & 63) * 3) ^ ((i & 31) + 7);
+        }
+        Require(got == expectedSoak, "soak parity mismatch");
+        cycleNs.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / 100.0);
+        env.engine.Ref().DiscardModule(modName.c_str());
+        env.engine.Ref().GarbageCollect(asGC_FULL_CYCLE);
+        for (int f = 0; f < 4; ++f) {
+            env.jit.NotifyFrameBoundary();
+        }
+        prevCompileUs = env.jit.GetStats().compileUs;
+    }
+    for (int f = 0; f < 8; ++f) {
+        env.jit.NotifyFrameBoundary();
+    }
+    const auto st = env.jit.GetStats();
+    std::size_t endReg = 0;
+    std::size_t endBytes = 0;
+    QueryExecMappings(endReg, endBytes);
+    const std::size_t jitDeltaReg = endReg > baseReg ? (endReg - baseReg) : 0;
+    const std::size_t jitDeltaBytes = endBytes > baseBytes ? (endBytes - baseBytes) : 0;
+    auto windowStats = [&](std::size_t start) {
+        std::vector<double> w(cycleNs.begin() + static_cast<std::ptrdiff_t>(start),
+                              cycleNs.begin() + static_cast<std::ptrdiff_t>(start + kSampleWindow));
+        std::sort(w.begin(), w.end());
+        return std::string("p50=") + std::to_string(w[w.size() / 2]) +
+               " p95=" + std::to_string(w[(w.size() * 95) / 100]) + " p99=" + std::to_string(w[(w.size() * 99) / 100]);
+    };
+    std::cout << "{\"cycles\":" << kCycles << ",\"compiled_funcs\":" << st.compiledFunctions
+              << ",\"released_funcs\":" << st.releasedFunctions << ",\"retired_funcs\":" << st.retiredFunctions
+              << ",\"active_code_bytes\":" << st.activeCodeBytes << ",\"retired_code_bytes\":" << st.retiredCodeBytes
+              << ",\"total_code_bytes\":" << st.totalCodeBytes << ",\"compile_us_total\":" << prevCompileUs
+              << ",\"compile_us_per_cycle\":" << (static_cast<double>(prevCompileUs) / kCycles)
+              << ",\"exec_regions_base\":" << baseReg << ",\"exec_regions_end\":" << endReg
+              << ",\"exec_regions_delta\":" << jitDeltaReg << ",\"exec_mapped_bytes_base\":" << baseBytes
+              << ",\"exec_mapped_bytes_end\":" << endBytes << ",\"exec_mapped_bytes_delta\":" << jitDeltaBytes
+              << ",\"start_window\":\"" << windowStats(0) << "\",\"end_window\":\""
+              << windowStats(kCycles - kSampleWindow) << "\"}\n";
+}
+
 } // namespace hl::scripting::tests::stage18_ceiling
 
 int main(int argc, char** argv) {
@@ -2009,6 +2135,10 @@ int main(int argc, char** argv) {
     }
     if (argc >= 2 && std::strcmp(argv[1], "--poll-calib") == 0) {
         RunPollCalibration();
+        return 0;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--mem-soak") == 0) {
+        RunMemoryFragmentationSoak();
         return 0;
     }
     TestAdaptiveAutoLifecycleAndCooldown();

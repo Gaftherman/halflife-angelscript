@@ -207,7 +207,9 @@ struct SsaOptStats {
     std::size_t scalarUnrolledLoops = 0;
     std::size_t avx2ReductionLoops = 0;
     std::size_t sse2ReductionLoops = 0;
+    std::size_t reductionLoopsTotal = 0;
     std::size_t deadInstsRemoved = 0;
+    bool profitableDecision = false;
 };
 
 inline bool IsTerminator(IrOp op) noexcept {

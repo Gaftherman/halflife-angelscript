@@ -2533,7 +2533,8 @@ struct Tier2Context {
     }
 
     void EmitObsEvent(JitExecEventKind kind, std::uint32_t siteId, std::uint16_t opcode = 0u,
-                      JitFallbackReason reason = JitFallbackReason::None) {
+                      JitFallbackReason reason = JitFallbackReason::None, JitExecRoute route = JitExecRoute::None,
+                      JitIsaKind isa = JitIsaKind::None) {
 #if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
         asmjit::InvokeNode* obsCall = nullptr;
         cc.invoke(asmjit::Out(obsCall), asmjit::imm(&RecordExecEventThunk),
@@ -2543,12 +2544,14 @@ struct Tier2Context {
         obsCall->set_arg(1, asmjit::imm(func));
         obsCall->set_arg(2, asmjit::imm(hooks != nullptr ? hooks->codeGeneration : 0u));
         obsCall->set_arg(3, asmjit::imm(siteId));
-        obsCall->set_arg(4, asmjit::imm(PackObserverDetail(opcode, reason)));
+        obsCall->set_arg(4, asmjit::imm(PackObserverDetail(opcode, reason, route, isa)));
 #else
         (void)kind;
         (void)siteId;
         (void)opcode;
         (void)reason;
+        (void)route;
+        (void)isa;
 #endif
     }
 
@@ -8039,7 +8042,8 @@ struct Tier2Context {
             hasThisReg = true;
         }
         ReloadAllRegsFromFrame();
-        EmitObsEvent(JitExecEventKind::Tier2Entry, 0u);
+        EmitObsEvent(JitExecEventKind::Tier2Entry, 0u, 0u, JitFallbackReason::None, JitExecRoute::LegacyTier2,
+                     caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar);
 
         for (auto& hl : hoistedLoops) {
             for (auto& kv : hl.guards) {
@@ -11226,7 +11230,8 @@ struct Tier2Context {
 
         EmitColdStubs();
         cc.bind(exitLabel);
-        EmitObsEvent(JitExecEventKind::Tier2Exit, 0u);
+        EmitObsEvent(JitExecEventKind::Tier2Exit, 0u, 0u, JitFallbackReason::None, JitExecRoute::LegacyTier2,
+                     caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar);
         cc.end_func();
         return true;
     }

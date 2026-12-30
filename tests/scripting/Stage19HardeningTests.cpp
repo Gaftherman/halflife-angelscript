@@ -167,8 +167,24 @@ __attribute__((noinline)) void CheckStackAlignment16(int arg0) noexcept {
 #endif
 
 void TestBug1_Tier1ByFuncUafSafeFast() {
-    TestEnv env;
-    env.Init(JitMode::SafeFast);
+    NullHost host;
+    asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
+    RegisterStdString(engine);
+    RegisterScriptArray(engine, true);
+    std::string err;
+    ScriptContextPool pool;
+    ScriptJitManager jit;
+    BudgetConfig cfg;
+    cfg.budgetMs = 500;
+    cfg.budgetSteps = 5000000;
+    Require(pool.Attach(*engine, host, cfg, err), "bug1 pool attach");
+    // Enable poly-inlining with adaptiveAuto off so DiscardModule invalidates Tier 2 without retaining Tier 1.
+    JitOptions opts = ScriptJitManager::MakePreset(JitMode::SafeFast);
+    opts.enablePolyInline = true;
+    opts.adaptiveAuto = false;
+    opts.enableTieredOsr = true;
+    Require(jit.Attach(*engine, opts, err, nullptr), "bug1 jit attach");
+    pool.SetFastJitPolicy(true, true);
 
     const char* calleeSrc = R"as(
 shared interface ICallee {
@@ -183,82 +199,102 @@ ICallee@ MakeCallee() { return LeafCallee(); }
 shared interface ICallee {
     int Compute(int x);
 }
-int RunCaller(ICallee@ c, int n) {
+ICallee@ g_bug1Callee;
+void SetBug1Callee(ICallee@ c) { @g_bug1Callee = c; }
+int RunCaller(int n) {
     int sum = 0;
     for (int i = 0; i < n; ++i) {
-        sum += c.Compute(i);
+        sum += g_bug1Callee.Compute(i);
     }
     return sum;
 }
 )as";
 
-    asIScriptModule* mCallee = env.engine->GetModule("callee", asGM_ALWAYS_CREATE);
+    asIScriptModule* mCallee = engine->GetModule("callee", asGM_ALWAYS_CREATE);
     Require(mCallee->AddScriptSection("callee.as", calleeSrc) >= 0, "add callee");
     Require(mCallee->Build() >= 0, "build callee");
-    asIScriptModule* mCaller = env.engine->GetModule("caller", asGM_ALWAYS_CREATE);
+    asIScriptModule* mCaller = engine->GetModule("caller", asGM_ALWAYS_CREATE);
     Require(mCaller->AddScriptSection("caller.as", callerSrc) >= 0, "add caller");
     Require(mCaller->Build() >= 0, "build caller");
 
     asIScriptFunction* makeFn = mCallee->GetFunctionByDecl("ICallee@ MakeCallee()");
-    asIScriptFunction* runFn = mCaller->GetFunctionByDecl("int RunCaller(ICallee@, int)");
-    Require(makeFn != nullptr && runFn != nullptr, "lookup bug1 fns");
+    asIScriptFunction* setFn = mCaller->GetFunctionByDecl("void SetBug1Callee(ICallee@)");
+    asIScriptFunction* runFn = mCaller->GetFunctionByDecl("int RunCaller(int)");
+    Require(makeFn != nullptr && setFn != nullptr && runFn != nullptr, "lookup bug1 fns");
 
     asIScriptObject* obj = nullptr;
-    auto r0 = env.pool.ExecuteFunction(*makeFn, 1, false, {}, [&](asIScriptContext& c) {
+    auto r0 = pool.ExecuteFunction(*makeFn, 1, false, {}, [&](asIScriptContext& c) {
         obj = static_cast<asIScriptObject*>(c.GetReturnObject());
         if (obj != nullptr) {
             obj->AddRef();
         }
     });
     Require(r0.status == ExecutionStatus::Ok && obj != nullptr, "make callee");
+    Require(pool.ExecuteFunction(*setFn, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, obj); }).status ==
+                ExecutionStatus::Ok,
+            "set bug1 callee");
 
     int last = 0;
     for (int it = 0; it < 40; ++it) {
-        auto r = env.pool.ExecuteFunction(
-            *runFn, 2, false,
-            [&](asIScriptContext& c) {
-                c.SetArgObject(0, obj);
-                c.SetArgDWord(1, 200);
-            },
+        auto r = pool.ExecuteFunction(
+            *runFn, 2, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 200); },
             [&](asIScriptContext& c) { last = static_cast<int>(c.GetReturnDWord()); });
         Require(r.status == ExecutionStatus::Ok, "run caller pre-discard");
     }
-    Require(env.jit.GetStats().tier2Functions >= 1, "bug1 expected RunCaller promoted to Tier 2 before discard");
+    Require(jit.GetStats().tier2Functions >= 1 && jit.GetStats().inlinedCallees >= 1,
+            "bug1 expected RunCaller promoted to Tier 2 with poly-inlined callee before discard");
     // Discard before reclaiming retired Tier 1 so stale m_tier1ByFunc entries would be reused on fallback.
+    Require(pool.ExecuteFunction(*setFn, 1, false, [](asIScriptContext& c) { c.SetArgObject(0, nullptr); }).status ==
+                ExecutionStatus::Ok,
+            "clear bug1 callee");
     obj->Release();
     obj = nullptr;
-    env.engine->DiscardModule("callee");
-    env.engine->GarbageCollect(asGC_FULL_CYCLE);
+    engine->DiscardModule("callee");
+    engine->GarbageCollect(asGC_FULL_CYCLE);
     for (int f = 0; f < 4; ++f) {
-        env.jit.NotifyFrameBoundary();
+        jit.NotifyFrameBoundary();
     }
 
-    asIScriptModule* mCallee2 = env.engine->GetModule("callee2", asGM_ALWAYS_CREATE);
+    // SafeFast must leave RunCaller without a registered JIT pointer after Tier 2 invalidation.
+    jit::FastJitArgKind i32Arg = jit::FastJitArgKind::I32;
+    jit::PreparedFastCall postDiscardPrep;
+    Require(!jit::PrepareFastJitCall(runFn, &i32Arg, 1, jit::FastJitRetKind::I32, postDiscardPrep, nullptr),
+            "BUG-1 SafeFast must not restore retired Tier 1 pointer after discard");
+
+    asIScriptModule* mCallee2 = engine->GetModule("callee2", asGM_ALWAYS_CREATE);
     Require(mCallee2->AddScriptSection("callee2.as", calleeSrc) >= 0, "add callee2");
     Require(mCallee2->Build() >= 0, "build callee2");
     asIScriptFunction* makeFn2 = mCallee2->GetFunctionByDecl("ICallee@ MakeCallee()");
-    auto r1 = env.pool.ExecuteFunction(*makeFn2, 3, false, {}, [&](asIScriptContext& c) {
+    auto r1 = pool.ExecuteFunction(*makeFn2, 3, false, {}, [&](asIScriptContext& c) {
         obj = static_cast<asIScriptObject*>(c.GetReturnObject());
         if (obj != nullptr) {
             obj->AddRef();
         }
     });
     Require(r1.status == ExecutionStatus::Ok && obj != nullptr, "make callee2");
+    Require(pool.ExecuteFunction(*setFn, 3, false, [&](asIScriptContext& c) { c.SetArgObject(0, obj); }).status ==
+                ExecutionStatus::Ok,
+            "set bug1 callee2");
 
     int after = 0;
     for (int it = 0; it < 10; ++it) {
-        auto r2 = env.pool.ExecuteFunction(
-            *runFn, 2, false,
-            [&](asIScriptContext& c) {
-                c.SetArgObject(0, obj);
-                c.SetArgDWord(1, 20);
-            },
+        auto r2 = pool.ExecuteFunction(
+            *runFn, 2, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 20); },
             [&](asIScriptContext& c) { after = static_cast<int>(c.GetReturnDWord()); });
         Require(r2.status == ExecutionStatus::Ok && after == 710, "bug1 post-discard");
     }
+    Require(pool.ExecuteFunction(*setFn, 3, false, [](asIScriptContext& c) { c.SetArgObject(0, nullptr); }).status ==
+                ExecutionStatus::Ok,
+            "clear bug1 callee2");
     (void)last;
     obj->Release();
-    env.Shutdown();
+    pool.EnterShutdownMode();
+    jit.DetachBeforeEngineShutdown();
+    pool.DetachCallbacks();
+    pool.DrainAndRelease();
+    engine->ShutDownAndRelease();
+    pool.ResetAfterEngineShutdown();
+    jit.ResetAfterEngineShutdown();
     std::cout << "[stage19_hardening] TestBug1_Tier1ByFuncUafSafeFast PASS\n";
 }
 
@@ -380,10 +416,29 @@ int BoundWithLocalObj(int x) {
     a.insertLast(x);
     return int(a.length()) + x;
 }
+int BoundWithLocalHandle(int x) {
+    array<int>@ h;
+    if (h is null) {
+        return x + 100;
+    }
+    return -1;
+}
+int BoundEligibleLeaf(int x) {
+    return x * 3 + 2;
+}
 )as";
     const char* callerSrc = R"as(
 import int BoundWithTry(int x) from "b5_target";
 import int BoundWithLocalObj(int x) from "b5_target";
+import int BoundWithLocalHandle(int x) from "b5_target";
+import int BoundEligibleLeaf(int x) from "b5_target";
+int PolluteVmStack(int seed) {
+    int a = seed ^ 0x11111111;
+    int b = seed ^ 0x22222222;
+    int c = seed ^ 0x33333333;
+    int d = seed ^ 0x44444444;
+    return (a ^ b) + (c ^ d);
+}
 int RunBound(int n) {
     int sum = 0;
     for (int i = 0; i < n; ++i) {
@@ -398,6 +453,20 @@ int RunBoundObj(int n) {
     }
     return sum;
 }
+int RunBoundHandle(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        sum += BoundWithLocalHandle(i);
+    }
+    return sum;
+}
+int RunBoundEligible(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; ++i) {
+        sum += BoundEligibleLeaf(i);
+    }
+    return sum;
+}
 )as";
     asIScriptModule* mTarget = env.engine->GetModule("b5_target", asGM_ALWAYS_CREATE);
     Require(mTarget->AddScriptSection("t.as", targetSrc) >= 0 && mTarget->Build() >= 0, "build b5 target");
@@ -406,9 +475,15 @@ int RunBoundObj(int n) {
     Require(mCaller->BindAllImportedFunctions() >= 0, "bind imported");
     asIScriptFunction* fn = mCaller->GetFunctionByDecl("int RunBound(int)");
     asIScriptFunction* fnObj = mCaller->GetFunctionByDecl("int RunBoundObj(int)");
+    asIScriptFunction* fnH = mCaller->GetFunctionByDecl("int RunBoundHandle(int)");
+    asIScriptFunction* fnElig = mCaller->GetFunctionByDecl("int RunBoundEligible(int)");
+    asIScriptFunction* fnPollute = mCaller->GetFunctionByDecl("int PolluteVmStack(int)");
     int got = 0;
     int gotObj = 0;
+    int gotH = 0;
+    int gotElig = 0;
     for (int pass = 0; pass < 10; ++pass) {
+        (void)env.pool.ExecuteFunction(*fnPollute, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, pass + 7); });
         auto r = env.pool.ExecuteFunction(
             *fn, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
             [&](asIScriptContext& c) { got = static_cast<int>(c.GetReturnDWord()); });
@@ -417,6 +492,16 @@ int RunBoundObj(int n) {
             *fnObj, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
             [&](asIScriptContext& c) { gotObj = static_cast<int>(c.GetReturnDWord()); });
         Require(ro.status == ExecutionStatus::Ok && gotObj == 55, "BUG-5 RunBoundObj got=" + std::to_string(gotObj));
+        (void)env.pool.ExecuteFunction(*fnPollute, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, pass + 13); });
+        auto rh = env.pool.ExecuteFunction(
+            *fnH, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+            [&](asIScriptContext& c) { gotH = static_cast<int>(c.GetReturnDWord()); });
+        Require(rh.status == ExecutionStatus::Ok && gotH == 1045, "BUG-5 RunBoundHandle got=" + std::to_string(gotH));
+        auto re = env.pool.ExecuteFunction(
+            *fnElig, 1, false, [](asIScriptContext& c) { c.SetArgDWord(0, 10); },
+            [&](asIScriptContext& c) { gotElig = static_cast<int>(c.GetReturnDWord()); });
+        Require(re.status == ExecutionStatus::Ok && gotElig == 155,
+                "BUG-5 RunBoundEligible got=" + std::to_string(gotElig));
     }
     env.Shutdown();
     std::cout << "[stage19_hardening] TestBug5_PicBoundIneligibleTarget PASS\n";
@@ -2072,6 +2157,28 @@ class SubVert16 : BaseVert { int Val(int x, int y, int z) override { return x + 
                 static_cast<asIScriptObject*>(env.engine->CreateScriptObject(mod->GetTypeInfoByName(kVertNames[k])));
             Require(valFn != nullptr && vobjs[k] != nullptr, "missing BaseVert override fixture");
         }
+        // Warm all 17 overrides so every subsequent call must hit the fast path.
+        if (mode != JitMode::Off) {
+            for (int r = 0; r < 2; ++r) {
+                for (int k = 0; k < 17; ++k) {
+                    jit::FastJitArg args[3] = {jit::FastJitArg::MakeI32(r), jit::FastJitArg::MakeI32(1),
+                                               jit::FastJitArg::MakeI32(2)};
+                    jit::FastJitReturn ret;
+                    ret.kind = jit::FastJitRetKind::I32;
+                    Require(env.pool.ExecuteFastCall(
+                                *valFn, vobjs[k], 1, args, 3, &ret,
+                                [&](asIScriptContext& c) {
+                                    c.SetArgDWord(0, static_cast<asDWORD>(r));
+                                    c.SetArgDWord(1, 1);
+                                    c.SetArgDWord(2, 2);
+                                },
+                                [&](asIScriptContext& c) { ret.raw = c.GetReturnDWord(); }) == ExecutionStatus::Ok,
+                            "warmup virtual override");
+                    Require(ret.AsI32() == r + 3 + (k + 1) * 100, "warmup virtual override mismatch");
+                }
+            }
+            jit::ResetFastEntryCount();
+        }
         for (int r = 0; r < 24; ++r) {
             for (int k = 0; k < 17; ++k) {
                 int v = 0;
@@ -2104,6 +2211,11 @@ class SubVert16 : BaseVert { int Val(int x, int y, int z) override { return x + 
                 Require(v == r + 3 + (k + 1) * 100, "FastCacheSlot objType key mismatch got=" + std::to_string(v));
                 sum += v;
             }
+        }
+        if (mode == JitMode::MaxPerf) {
+            const std::uint64_t vertFastHits = jit::GetFastEntryCount();
+            Require(vertFastHits == 24u * 17u, "M45 FastCacheSlot objType collision caused slow fallback fastHits=" +
+                                                   std::to_string(vertFastHits));
         }
         for (int k = 0; k < 17; ++k) {
             vobjs[k]->Release();
@@ -2394,6 +2506,13 @@ int ScalarLoop(int n) {
     }
     return s;
 }
+int ScalarLoopTimeoutSafe(int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += ((i & 255) * 3) ^ ((i & 255) + 5);
+    }
+    return s;
+}
 )as";
     {
         asIScriptEngine* eng = asCreateScriptEngine(ANGELSCRIPT_VERSION);
@@ -2591,6 +2710,15 @@ int ScalarLoop(int n) {
         asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
         CScriptArray* smallArr = CScriptArray::Create(aiTi, asUINT{16});
         CScriptArray* bigArr = CScriptArray::Create(aiTi, asUINT{100000});
+        for (asUINT i = 0; i < 16u; ++i) {
+            int v = static_cast<int>((i & 7u) + 1u);
+            smallArr->SetValue(i, &v);
+        }
+        // Bounded elements keep full 100k reduction strictly below INT32_MAX even if completed.
+        for (asUINT i = 0; i < 100000u; ++i) {
+            int v = static_cast<int>((i & 7u) + 1u);
+            bigArr->SetValue(i, &v);
+        }
         for (int w = 0; w < 8; ++w) {
             jit.NotifyFrameBoundary();
             Require(pool.ExecuteFunction(*fnSumI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, smallArr); })
@@ -2612,6 +2740,18 @@ int ScalarLoop(int n) {
     }
     std::cout << "[stage19_hardening] TestSsaIrVerifierAndParity PASS\n";
 }
+
+std::int32_t CppSse2SumInt(const std::int32_t* data, std::size_t n) noexcept;
+float CppSse2SumFloat(const float* data, std::size_t n) noexcept;
+std::int32_t CppSse2XorInt(const std::int32_t* data, std::size_t n) noexcept;
+std::int32_t CppSse2ScalarLoop(std::int32_t n) noexcept;
+std::int32_t CppSse2MagicDivMod(std::int32_t n) noexcept;
+
+std::int32_t CppAvx2SumInt(const std::int32_t* data, std::size_t n) noexcept;
+float CppAvx2SumFloat(const float* data, std::size_t n) noexcept;
+std::int32_t CppAvx2XorInt(const std::int32_t* data, std::size_t n) noexcept;
+std::int32_t CppAvx2ScalarLoop(std::int32_t n) noexcept;
+std::int32_t CppAvx2MagicDivMod(std::int32_t n) noexcept;
 
 void RunSsaMicrobench() {
     const char* src = R"as(
@@ -2654,30 +2794,56 @@ int MagicDivMod(int n) {
     constexpr int kArrLen = 1024;
     constexpr int kScN = 4096;
     constexpr int kDivIters = 1024;
-    constexpr int kSamples = 15;
-    std::vector<int> cppInts(kArrLen);
+    constexpr int kSamples = 19;
+    std::vector<std::int32_t> cppInts(kArrLen);
     std::vector<float> cppFloats(kArrLen);
     for (int i = 0; i < kArrLen; ++i) {
         cppInts[i] = (i * 73) - 500 + ((i & 3) * 19);
         cppFloats[i] = static_cast<float>(i - 37) * 0.125f;
     }
-    int cppDivExpected = 0;
-    for (int i = 0; i < kDivIters; ++i) {
-        cppDivExpected += (i / 7) + (i % 13);
+    const std::int32_t expSumI = CppSse2SumInt(cppInts.data(), kArrLen);
+    const float expSumF = CppSse2SumFloat(cppFloats.data(), kArrLen);
+    std::uint32_t expSumFBits = 0;
+    std::memcpy(&expSumFBits, &expSumF, sizeof(expSumFBits));
+    const std::int32_t expXorI = CppSse2XorInt(cppInts.data(), kArrLen);
+    const std::int32_t expSc = CppSse2ScalarLoop(kScN);
+    const std::int32_t expDiv = CppSse2MagicDivMod(kDivIters);
+
+    const bool hostHasAvx2 = hl::scripting::jit::DetectCpuCapabilities().hasAvx2;
+    if (hostHasAvx2) {
+        Require(CppAvx2SumInt(cppInts.data(), kArrLen) == expSumI, "cpp_avx2 SumInt parity");
+        const float af = CppAvx2SumFloat(cppFloats.data(), kArrLen);
+        std::uint32_t afb = 0;
+        std::memcpy(&afb, &af, sizeof(afb));
+        Require(afb == expSumFBits, "cpp_avx2 SumFloat bit-exact parity");
+        Require(CppAvx2XorInt(cppInts.data(), kArrLen) == expXorI, "cpp_avx2 XorInt parity");
+        Require(CppAvx2ScalarLoop(kScN) == expSc, "cpp_avx2 ScalarLoop parity");
+        Require(CppAvx2MagicDivMod(kDivIters) == expDiv, "cpp_avx2 MagicDivMod parity");
     }
-#if defined(__AVX2__)
-    const char* kCppIsa = "avx2";
-#else
-    const char* kCppIsa = "sse2";
-#endif
-    auto medianOf = [](std::vector<double>& v) {
-        std::sort(v.begin(), v.end());
-        return v[v.size() / 2];
+
+    auto emitJsonRow = [](const char* name, const char* mode, const char* reqBackend, const char* allowedIsa,
+                          const char* emittedIsa, std::vector<double>& samples, bool last) {
+        std::sort(samples.begin(), samples.end());
+        const std::size_t n = samples.size();
+        const double p50 = samples[n / 2];
+        const double p25 = samples[n / 4];
+        const double p75 = samples[(n * 3) / 4];
+        const double p95 = samples[(n * 95) / 100];
+        const double p99 = samples[(n * 99) / 100];
+        std::cout << "  {\"case\":\"" << name << "\",\"mode\":\"" << mode << "\",\"requested_backend\":\"" << reqBackend
+                  << "\",\"allowed_isa\":\"" << allowedIsa << "\",\"isa\":\"" << emittedIsa << "\",\"emitted_isa\":\""
+                  << emittedIsa << "\",\"median_ns\":" << p50 << ",\"p50_ns\":" << p50 << ",\"p95_ns\":" << p95
+                  << ",\"p99_ns\":" << p99 << ",\"iqr_ns\":" << (p75 - p25) << ",\"min_ns\":" << samples.front()
+                  << ",\"max_ns\":" << samples.back() << "}" << (last ? "\n" : ",\n");
     };
     volatile std::int32_t sinkI = 0;
     volatile float sinkF = 0.0f;
-    auto benchCpp = [&](const char* name, auto&& fn, int iters) {
+    auto benchCpp = [&](const char* name, const char* mode, const char* isa, auto&& fn, int iters) {
+        for (int w = 0; w < 64; ++w) {
+            fn();
+        }
         std::vector<double> samples;
+        samples.reserve(kSamples);
         for (int s = 0; s < kSamples; ++s) {
             const auto t0 = std::chrono::steady_clock::now();
             for (int r = 0; r < iters; ++r) {
@@ -2686,78 +2852,43 @@ int MagicDivMod(int n) {
             const auto t1 = std::chrono::steady_clock::now();
             samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
         }
-        std::cout << "  {\"case\":\"" << name << "\",\"mode\":\"cpp\",\"isa\":\"" << kCppIsa
-                  << "\",\"median_ns\":" << medianOf(samples) << "},\n";
+        emitJsonRow(name, mode, mode, isa, isa, samples, false);
     };
     std::cout << "{\"cases\":[\n";
+    benchCpp("SumIntArray_1024", "cpp_sse2", "sse2", [&]() { sinkI = CppSse2SumInt(cppInts.data(), kArrLen); }, 4000);
     benchCpp(
-        "SumIntArray_1024",
-        [&]() {
-            int acc = 0;
-            for (int x : cppInts) {
-                acc += x;
-            }
-            sinkI = acc;
-        },
-        4000);
-    benchCpp(
-        "SumFloatArray_1024",
-        [&]() {
-            float acc = 0.0f;
-            for (float x : cppFloats) {
-                acc += x;
-            }
-            sinkF = acc;
-        },
-        4000);
-    benchCpp(
-        "XorIntArray_1024",
-        [&]() {
-            int acc = 0;
-            for (int x : cppInts) {
-                acc ^= x;
-            }
-            sinkI = acc;
-        },
-        4000);
-    benchCpp(
-        "ScalarLoop_4096",
-        [&]() {
-            int acc = 0;
-            for (int i = 0; i < kScN; ++i) {
-                acc += (i * 3) ^ (i + 5);
-            }
-            sinkI = acc;
-        },
-        1000);
-    benchCpp(
-        "MagicDivMod_1024",
-        [&]() {
-            int acc = 0;
-            for (int i = 0; i < kDivIters; ++i) {
-                acc += (i / 7) + (i % 13);
-            }
-            sinkI = acc;
-        },
-        2000);
+        "SumFloatArray_1024", "cpp_sse2", "sse2", [&]() { sinkF = CppSse2SumFloat(cppFloats.data(), kArrLen); }, 4000);
+    benchCpp("XorIntArray_1024", "cpp_sse2", "sse2", [&]() { sinkI = CppSse2XorInt(cppInts.data(), kArrLen); }, 4000);
+    benchCpp("ScalarLoop_4096", "cpp_sse2", "sse2", [&]() { sinkI = CppSse2ScalarLoop(kScN); }, 1000);
+    benchCpp("MagicDivMod_1024", "cpp_sse2", "sse2", [&]() { sinkI = CppSse2MagicDivMod(kDivIters); }, 2000);
+    if (hostHasAvx2) {
+        benchCpp(
+            "SumIntArray_1024", "cpp_avx2", "avx2", [&]() { sinkI = CppAvx2SumInt(cppInts.data(), kArrLen); }, 4000);
+        benchCpp(
+            "SumFloatArray_1024", "cpp_avx2", "avx2", [&]() { sinkF = CppAvx2SumFloat(cppFloats.data(), kArrLen); },
+            4000);
+        benchCpp(
+            "XorIntArray_1024", "cpp_avx2", "avx2", [&]() { sinkI = CppAvx2XorInt(cppInts.data(), kArrLen); }, 4000);
+        benchCpp("ScalarLoop_4096", "cpp_avx2", "avx2", [&]() { sinkI = CppAvx2ScalarLoop(kScN); }, 1000);
+        benchCpp("MagicDivMod_1024", "cpp_avx2", "avx2", [&]() { sinkI = CppAvx2MagicDivMod(kDivIters); }, 2000);
+    }
 
     struct ModeSpec {
         const char* label;
+        const char* reqBackend;
         JitMode mode;
         bool useSsa;
         bool ssaAuto;
         bool allowAvx2;
         int scale;
     };
-    const bool hostHasAvx2 = hl::scripting::jit::DetectCpuCapabilities().hasAvx2;
     const ModeSpec modes[] = {
-        {"m0", JitMode::Off, false, false, false, 1},
-        {"legacy_m2", JitMode::MaxPerf, false, false, false, 16},
-        {"ssa_m2_sse2", JitMode::MaxPerf, true, false, false, 16},
-        {"ssa_m2_avx2", JitMode::MaxPerf, true, false, true, 16},
-        {"ssa_auto_m2", JitMode::MaxPerf, false, true, true, 16},
+        {"m0", "interpreter", JitMode::Off, false, false, false, 1},
+        {"legacy_m2", "legacy_tier2", JitMode::MaxPerf, false, false, false, 16},
+        {"ssa_m2_sse2", "ssa_always", JitMode::MaxPerf, true, false, false, 16},
+        {"ssa_m2_avx2", "ssa_always", JitMode::MaxPerf, true, false, true, 16},
+        {"ssa_auto_m2", "ssa_auto", JitMode::MaxPerf, false, true, true, 16},
     };
-    bool firstDone = true;
     for (const auto& ms : modes) {
         NullHost host;
         asIScriptEngine* engine = asCreateScriptEngine(ANGELSCRIPT_VERSION);
@@ -2790,14 +2921,42 @@ int MagicDivMod(int n) {
             ai->InsertLast(&cppInts[i]);
             af->InsertLast(&cppFloats[i]);
         }
-        const char* jitIsa = ms.mode == JitMode::Off ? "vm" : ((ms.allowAvx2 && hostHasAvx2) ? "avx2" : "sse2");
-        auto runCase = [&](const char* cname, asIScriptFunction* fn, auto&& prep, int baseIters, bool last) {
+        const char* allowedIsa = ms.mode == JitMode::Off ? "vm" : ((ms.allowAvx2 && hostHasAvx2) ? "avx2" : "sse2");
+        const char* floatIsa = ms.mode == JitMode::Off ? "vm" : "sse2";
+        const char* intVecIsa = (ms.mode != JitMode::Off && (ms.useSsa || ms.ssaAuto) && ms.allowAvx2 && hostHasAvx2)
+                                    ? "avx2"
+                                    : (ms.mode == JitMode::Off ? "vm" : "sse2");
+        const char* scalarIsa = ms.mode == JitMode::Off ? "vm" : "sse2";
+
+        auto verifyI32 = [&](const char* cname, asIScriptFunction* fn, auto&& prep, std::int32_t expected) {
+            std::int32_t got = 0;
+            auto r = pool.ExecuteFunction(
+                *fn, 1, false, prep, [&](asIScriptContext& c) { got = static_cast<std::int32_t>(c.GetReturnDWord()); });
+            Require(r.status == ExecutionStatus::Ok && got == expected, std::string(cname) + " parity mismatch");
+        };
+        verifyI32("SumIntArray_1024", fnSumI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, expSumI);
+        verifyI32("XorIntArray_1024", fnXorI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, expXorI);
+        verifyI32("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, expSc);
+        verifyI32("MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, expDiv);
+        {
+            float gotF = 0.0f;
+            auto r = pool.ExecuteFunction(
+                *fnSumF, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, af); },
+                [&](asIScriptContext& c) { gotF = c.GetReturnFloat(); });
+            std::uint32_t gb = 0;
+            std::memcpy(&gb, &gotF, sizeof(gb));
+            Require(r.status == ExecutionStatus::Ok && gb == expSumFBits, "SumFloatArray_1024 bit-exact parity");
+        }
+
+        auto runCase = [&](const char* cname, asIScriptFunction* fn, auto&& prep, int baseIters, const char* emittedIsa,
+                           bool last) {
             for (int w = 0; w < 10; ++w) {
                 jit.NotifyFrameBoundary();
                 (void)pool.ExecuteFunction(*fn, 1, false, prep);
             }
             const int iters = baseIters * ms.scale;
             std::vector<double> samples;
+            samples.reserve(kSamples);
             for (int s = 0; s < kSamples; ++s) {
                 const auto t0 = std::chrono::steady_clock::now();
                 for (int r = 0; r < iters; ++r) {
@@ -2806,24 +2965,19 @@ int MagicDivMod(int n) {
                 const auto t1 = std::chrono::steady_clock::now();
                 samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
             }
-            std::cout << "  {\"case\":\"" << cname << "\",\"mode\":\"" << ms.label << "\",\"isa\":\"" << jitIsa
-                      << "\",\"median_ns\":" << medianOf(samples) << "}" << (last ? "\n" : ",\n");
+            emitJsonRow(cname, ms.label, ms.reqBackend, allowedIsa, emittedIsa, samples, last);
         };
-        (void)firstDone;
-        {
-            int gotDiv = 0;
-            auto rDiv = pool.ExecuteFunction(
-                *fnDiv, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); },
-                [&](asIScriptContext& c) { gotDiv = static_cast<int>(c.GetReturnDWord()); });
-            Require(rDiv.status == ExecutionStatus::Ok && gotDiv == cppDivExpected, "MagicDivMod_1024 parity");
-        }
-        runCase("SumIntArray_1024", fnSumI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
-        runCase("SumFloatArray_1024", fnSumF, [&](asIScriptContext& c) { c.SetArgObject(0, af); }, 200, false);
-        runCase("XorIntArray_1024", fnXorI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, false);
-        runCase("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, 80, false);
-        runCase("MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, 100, false);
+        runCase("SumIntArray_1024", fnSumI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, intVecIsa, false);
+        runCase(
+            "SumFloatArray_1024", fnSumF, [&](asIScriptContext& c) { c.SetArgObject(0, af); }, 200, floatIsa, false);
+        runCase("XorIntArray_1024", fnXorI, [&](asIScriptContext& c) { c.SetArgObject(0, ai); }, 200, intVecIsa, false);
+        runCase("ScalarLoop_4096", fnSc, [&](asIScriptContext& c) { c.SetArgDWord(0, kScN); }, 80, scalarIsa, false);
+        runCase(
+            "MagicDivMod_1024", fnDiv, [&](asIScriptContext& c) { c.SetArgDWord(0, kDivIters); }, 100, scalarIsa,
+            false);
         auto runThinArrayCase = [&](const char* cname, asIScriptFunction* fn, CScriptArray* arr,
-                                    jit::FastJitRetKind rkind, int baseIters, bool last) {
+                                    jit::FastJitRetKind rkind, std::uint32_t expBits, int baseIters,
+                                    const char* emittedIsa, bool last) {
             jit::FastJitArg arg = jit::FastJitArg::MakePtr(arr);
             jit::FastJitReturn ret;
             ret.kind = rkind;
@@ -2833,9 +2987,12 @@ int MagicDivMod(int n) {
                 jit.NotifyFrameBoundary();
                 Require(pool.ExecuteFastCall(*fn, nullptr, 1, &arg, 1, &ret, prepFb, capFb) == ExecutionStatus::Ok,
                         std::string(cname) + " warm");
+                Require(static_cast<std::uint32_t>(ret.raw & 0xFFFFFFFFu) == expBits,
+                        std::string(cname) + " parity mismatch");
             }
             const int iters = baseIters * ms.scale;
             std::vector<double> samples;
+            samples.reserve(kSamples);
             for (int s = 0; s < kSamples; ++s) {
                 const auto t0 = std::chrono::steady_clock::now();
                 for (int r = 0; r < iters; ++r) {
@@ -2844,8 +3001,7 @@ int MagicDivMod(int n) {
                 const auto t1 = std::chrono::steady_clock::now();
                 samples.push_back(std::chrono::duration<double, std::nano>(t1 - t0).count() / iters);
             }
-            std::cout << "  {\"case\":\"" << cname << "\",\"mode\":\"" << ms.label << "\",\"isa\":\"" << jitIsa
-                      << "\",\"median_ns\":" << medianOf(samples) << "}" << (last ? "\n" : ",\n");
+            emitJsonRow(cname, ms.label, ms.reqBackend, allowedIsa, emittedIsa, samples, last);
         };
         {
             jit::FastJitArg nullArg = jit::FastJitArg::MakePtr(nullptr);
@@ -2855,10 +3011,13 @@ int MagicDivMod(int n) {
                                                      [&](asIScriptContext& c) { c.SetArgObject(0, nullptr); });
             Require(stNull == ExecutionStatus::Exception, "SumIntArray_1024_thin(null) must throw");
         }
-        runThinArrayCase("SumIntArray_1024_thin", fnSumI, ai, jit::FastJitRetKind::I32, 200, false);
-        runThinArrayCase("SumFloatArray_1024_thin", fnSumF, af, jit::FastJitRetKind::F32, 200, false);
-        runThinArrayCase("XorIntArray_1024_thin", fnXorI, ai, jit::FastJitRetKind::I32, 200,
-                         ms.label == std::string("ssa_auto_m2"));
+        const char* thinIntIsa = ms.mode == JitMode::Off ? "vm" : ((ms.allowAvx2 && hostHasAvx2) ? "avx2" : "sse2");
+        runThinArrayCase("SumIntArray_1024_thin", fnSumI, ai, jit::FastJitRetKind::I32,
+                         static_cast<std::uint32_t>(expSumI), 200, thinIntIsa, false);
+        runThinArrayCase("SumFloatArray_1024_thin", fnSumF, af, jit::FastJitRetKind::F32, expSumFBits, 200, floatIsa,
+                         false);
+        runThinArrayCase("XorIntArray_1024_thin", fnXorI, ai, jit::FastJitRetKind::I32,
+                         static_cast<std::uint32_t>(expXorI), 200, thinIntIsa, std::string(ms.label) == "ssa_auto_m2");
         ai->Release();
         af->Release();
         pool.EnterShutdownMode();
@@ -3451,6 +3610,13 @@ int ScalarLoop(int n) {
     }
     return s;
 }
+int ScalarLoopTimeoutSafe(int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += ((i & 255) * 3) ^ ((i & 255) + 5);
+    }
+    return s;
+}
 int DivModSigned(int n) {
     int acc = 0;
     for (int i = 0; i < n; ++i) {
@@ -3510,6 +3676,7 @@ uint DivModUnsigned(uint n) {
         auto* fAndI = mod->GetFunctionByDecl("int AndInt(array<int>@)");
         auto* fSumF = mod->GetFunctionByDecl("float SumFloat(array<float>@)");
         auto* fSc = mod->GetFunctionByDecl("int ScalarLoop(int)");
+        auto* fScTo = mod->GetFunctionByDecl("int ScalarLoopTimeoutSafe(int)");
         auto* fDs = mod->GetFunctionByDecl("int DivModSigned(int)");
         auto* fDu = mod->GetFunctionByDecl("uint DivModUnsigned(uint)");
         asITypeInfo* aiTi = mod->GetTypeInfoByDecl("array<int>");
@@ -3518,16 +3685,18 @@ uint DivModUnsigned(uint n) {
         Out out;
         if (testTimeout) {
             CScriptArray* big = CScriptArray::Create(aiTi);
-            for (int i = 0; i < 100000; ++i) {
-                int v = i + 1;
-                big->InsertLast(&v);
+            big->Resize(100000u);
+            // Bounded values keep full 100k sums safely below INT32_MAX even if execution finishes.
+            for (asUINT i = 0; i < 100000u; ++i) {
+                int v = static_cast<int>(i & 15u) - 7;
+                big->SetValue(i, &v);
             }
             for (int w = 0; w < 6; ++w) {
                 jit.NotifyFrameBoundary();
-                (void)pool.ExecuteFunction(*fSc, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); });
+                (void)pool.ExecuteFunction(*fScTo, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 64); });
             }
             auto rArr = pool.ExecuteFunction(*fSumI, 1, false, [&](asIScriptContext& c) { c.SetArgObject(0, big); });
-            auto rSc = pool.ExecuteFunction(*fSc, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 100000); });
+            auto rSc = pool.ExecuteFunction(*fScTo, 1, false, [&](asIScriptContext& c) { c.SetArgDWord(0, 100000); });
             Require(rArr.status == ExecutionStatus::Timeout, "avx arr timeout");
             Require(rSc.status == ExecutionStatus::Timeout, "avx scalar timeout");
             big->Release();

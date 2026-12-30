@@ -612,6 +612,9 @@ void AsmJitCompiler::InvalidateInlineDependentsLocked(asIScriptFunction* calleeF
             m_thinGuardedByFunc.erase(caller);
             m_thinArrayByFunc.erase(caller);
             m_ssaTier2Funcs.erase(caller);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+            m_obsProvenance.erase(caller);
+#endif
             auto* impl = static_cast<asCScriptFunction*>(caller);
             if (impl->scriptData == nullptr) {
                 continue;
@@ -706,6 +709,9 @@ void AsmJitCompiler::InvalidateInlineModuleDependentsLocked(asIScriptModule* dep
         m_thinGuardedByFunc.erase(caller);
         m_thinArrayByFunc.erase(caller);
         m_ssaTier2Funcs.erase(caller);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+        m_obsProvenance.erase(caller);
+#endif
         auto* impl = static_cast<asCScriptFunction*>(caller);
         if (impl->scriptData != nullptr) {
             asJITFunction curJit = impl->scriptData->jitFunction;
@@ -939,6 +945,17 @@ FastThinArrayFn AsmJitCompiler::CompileThinArrayLocked(asIScriptFunction* script
     if (err != asmjit::Error::kOk || thinFn == nullptr) {
         return nullptr;
     }
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    {
+        auto& prov = m_obsProvenance[scriptFunc];
+        prov.allowedIsa = (m_caps.hasAvx2 && effectiveCfg.allowAvx2)
+                              ? JitIsaKind::Avx2
+                              : (m_caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar);
+        prov.emittedThinArrayIsa = (taStats.avx2ReductionLoops > 0)
+                                       ? JitIsaKind::Avx2
+                                       : (m_caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar);
+    }
+#endif
     outCodeSize = code.code_size();
     const auto tEnd = std::chrono::steady_clock::now();
     m_stats.compileUs +=
@@ -1055,6 +1072,18 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
         effectiveCfg.useSsaTier2 || effectiveCfg.ssaAutoProfitable || envSsa != runtime_detail::EnvSsaMode::Off;
     const bool requireProfitable = !effectiveCfg.useSsaTier2 && envSsa != runtime_detail::EnvSsaMode::Always &&
                                    (effectiveCfg.ssaAutoProfitable || envSsa == runtime_detail::EnvSsaMode::Auto);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    const JitBackendKind obsReqBackend =
+        !trySsa ? JitBackendKind::LegacyTier2
+                : (requireProfitable ? JitBackendKind::SsaAutoTier2 : JitBackendKind::SsaAlwaysTier2);
+    const JitIsaKind obsAllowedIsa = (m_caps.hasAvx2 && effectiveCfg.allowAvx2)
+                                         ? JitIsaKind::Avx2
+                                         : (m_caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar);
+    ObsProvenance obsSsaProv;
+    obsSsaProv.requestedBackend = obsReqBackend;
+    obsSsaProv.allowedIsa = obsAllowedIsa;
+    bool obsRanSsa = false;
+#endif
     if (trySsa) {
         asmjit::CodeHolder ssaCode;
         if (ssaCode.init(m_hotRuntime.environment(), m_hotRuntime.cpu_features()) == asmjit::Error::kOk) {
@@ -1065,9 +1094,21 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
 #endif
             asmjit::x86::Compiler ssaCc(&ssaCode);
             ir::SsaOptStats ssaStats;
-            if (ir::EmitTier2SsaFunction(ssaCc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats, &ssaStats,
-                                         hooks.codeGeneration, requireProfitable) &&
-                ssaCc.finalize() == asmjit::Error::kOk) {
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+            obsRanSsa = true;
+#endif
+            const bool ssaOk = ir::EmitTier2SsaFunction(ssaCc, scriptFunc, bc, analysis, effectiveCfg, m_caps, m_stats,
+                                                        &ssaStats, hooks.codeGeneration, requireProfitable) &&
+                               ssaCc.finalize() == asmjit::Error::kOk;
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+            obsSsaProv.ssaProfitableDecision = ssaStats.profitableDecision;
+            obsSsaProv.ssaReductionLoopCount = static_cast<std::uint32_t>(ssaStats.reductionLoopsTotal);
+            obsSsaProv.ssaAvx2LoopCount = static_cast<std::uint32_t>(ssaStats.avx2ReductionLoops);
+            obsSsaProv.ssaSse2LoopCount = static_cast<std::uint32_t>(ssaStats.sse2ReductionLoops);
+            obsSsaProv.ssaUnrolledScalarLoopCount = static_cast<std::uint32_t>(ssaStats.scalarUnrolledLoops);
+            obsSsaProv.ssaBoundsChecksEliminated = static_cast<std::uint32_t>(ssaStats.boundsChecksEliminated);
+#endif
+            if (ssaOk) {
 #if defined(HL_JIT_DIAG_DUMP) && HL_JIT_DIAG_DUMP
                 diag_dump_detail::DumpCodeHolder(ssaStats.avx2ReductionLoops > 0 ? "tier2_ssa_avx2" : "tier2_ssa",
                                                  scriptFunc, ssaCode, ssaLogger);
@@ -1082,6 +1123,18 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
                         outPicSlots->clear();
                     }
                     m_ssaTier2Funcs.insert(scriptFunc);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+                    obsSsaProv.selectedBackend =
+                        requireProfitable ? JitBackendKind::SsaAutoTier2 : JitBackendKind::SsaAlwaysTier2;
+                    obsSsaProv.emittedTier2Isa = (ssaStats.avx2ReductionLoops > 0)
+                                                     ? JitIsaKind::Avx2
+                                                     : (m_caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar);
+                    auto prevIt = m_obsProvenance.find(scriptFunc);
+                    if (prevIt != m_obsProvenance.end()) {
+                        obsSsaProv.emittedThinArrayIsa = prevIt->second.emittedThinArrayIsa;
+                    }
+                    m_obsProvenance[scriptFunc] = obsSsaProv;
+#endif
                     outCodeSize = ssaCode.code_size();
                     const auto tEnd = std::chrono::steady_clock::now();
                     m_stats.compileUs += static_cast<std::uint64_t>(
@@ -1130,6 +1183,15 @@ asJITFunction AsmJitCompiler::CompileTier2Locked(asIScriptFunction* scriptFunc, 
     }
 
     m_ssaTier2Funcs.erase(scriptFunc);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    (void)obsRanSsa;
+    obsSsaProv.selectedBackend = JitBackendKind::LegacyTier2;
+    obsSsaProv.emittedTier2Isa = m_caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar;
+    if (auto prevIt = m_obsProvenance.find(scriptFunc); prevIt != m_obsProvenance.end()) {
+        obsSsaProv.emittedThinArrayIsa = prevIt->second.emittedThinArrayIsa;
+    }
+    m_obsProvenance[scriptFunc] = obsSsaProv;
+#endif
     outCodeSize = code.code_size();
     const auto tEnd = std::chrono::steady_clock::now();
     m_stats.compileUs +=
@@ -1643,6 +1705,9 @@ void AsmJitCompiler::CleanFunction(asIScriptFunction* scriptFunc, asJITFunction 
     m_thinGuardedByFunc.erase(scriptFunc);
     m_thinArrayByFunc.erase(scriptFunc);
     m_ssaTier2Funcs.erase(scriptFunc);
+#if defined(HL_JIT_TEST_OBSERVER) && HL_JIT_TEST_OBSERVER
+    m_obsProvenance.erase(scriptFunc);
+#endif
 #if defined(HL_AS_JIT_OPT_PATCH) && HL_AS_JIT_OPT_PATCH
     if (scriptFunc != nullptr) {
         auto* impl = static_cast<asCScriptFunction*>(scriptFunc);
@@ -1765,8 +1830,10 @@ FunctionJitStateSnapshot AsmJitCompiler::QueryFunctionJitState(asIScriptFunction
     auto* impl = static_cast<asCScriptFunction*>(func);
     if (impl->scriptData != nullptr && impl->scriptData->jitFunction != nullptr &&
         impl->scriptData->jitFunction != &LazyCompileTrampoline) {
+        snap.hasRawJitPtr = true;
         auto eIt = m_entries.find(impl->scriptData->jitFunction);
         if (eIt != m_entries.end()) {
+            snap.rawJitPtrRegistered = true;
             snap.activeTier = eIt->second.isTier2 ? 2 : 1;
         }
     }
@@ -1782,13 +1849,52 @@ FunctionJitStateSnapshot AsmJitCompiler::QueryFunctionJitState(asIScriptFunction
         snap.osrFailed = (failRef.load(std::memory_order_acquire) != 0);
         snap.hardCompileFailed = osrIt->second->hardCompileFailed;
     }
-    snap.hasThinEntry = (m_thinVoidByFunc.find(func) != m_thinVoidByFunc.end()) ||
-                        (m_thinCallByFunc.find(func) != m_thinCallByFunc.end()) ||
-                        (m_thinGuardedByFunc.find(func) != m_thinGuardedByFunc.end()) ||
-                        (m_thinArrayByFunc.find(func) != m_thinArrayByFunc.end());
+    snap.hasThinVoid = (m_thinVoidByFunc.find(func) != m_thinVoidByFunc.end());
+    snap.hasThinCall = (m_thinCallByFunc.find(func) != m_thinCallByFunc.end());
     snap.hasThinGuarded = (m_thinGuardedByFunc.find(func) != m_thinGuardedByFunc.end());
+    snap.hasThinArray = (m_thinArrayByFunc.find(func) != m_thinArrayByFunc.end());
+    snap.hasThinEntry = snap.hasThinVoid || snap.hasThinCall || snap.hasThinGuarded || snap.hasThinArray;
     snap.usedSsaTier2 = (m_ssaTier2Funcs.find(func) != m_ssaTier2Funcs.end());
+    if (auto pIt = m_obsProvenance.find(func); pIt != m_obsProvenance.end()) {
+        const auto& prov = pIt->second;
+        snap.requestedBackend = prov.requestedBackend;
+        snap.selectedBackend = prov.selectedBackend;
+        snap.allowedIsa = prov.allowedIsa;
+        snap.emittedTier2Isa = prov.emittedTier2Isa;
+        snap.emittedThinArrayIsa = prov.emittedThinArrayIsa;
+        snap.ssaProfitableDecision = prov.ssaProfitableDecision;
+        snap.ssaReductionLoopCount = prov.ssaReductionLoopCount;
+        snap.ssaAvx2LoopCount = prov.ssaAvx2LoopCount;
+        snap.ssaSse2LoopCount = prov.ssaSse2LoopCount;
+        snap.ssaUnrolledScalarLoopCount = prov.ssaUnrolledScalarLoopCount;
+        snap.ssaBoundsChecksEliminated = prov.ssaBoundsChecksEliminated;
+    } else if (snap.activeTier == 1) {
+        snap.requestedBackend = JitBackendKind::Tier1;
+        snap.selectedBackend = JitBackendKind::Tier1;
+        snap.allowedIsa = m_caps.hasSse2 ? JitIsaKind::Sse2 : JitIsaKind::Scalar;
+    }
     return snap;
+}
+
+std::vector<BoundPicCacheSnapshot> AsmJitCompiler::QueryBoundPicSlotsForTest(asIScriptFunction* caller) const {
+    std::vector<BoundPicCacheSnapshot> out;
+    if (caller == nullptr) {
+        return out;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_picSlotsByFunc.find(caller);
+    if (it == m_picSlotsByFunc.end()) {
+        return out;
+    }
+    out.reserve(it->second.size());
+    for (const JitInlineCacheSlot* slot : it->second) {
+        if (slot == nullptr) {
+            continue;
+        }
+        out.push_back(
+            BoundPicCacheSnapshot{slot->cachedBoundId, slot->cachedFunc[0] != nullptr, slot->cachedJit[0] != nullptr});
+    }
+    return out;
 }
 
 std::uint32_t AsmJitCompiler::QueryObservedReceiverFreqForTest(asIScriptFunction* caller,
