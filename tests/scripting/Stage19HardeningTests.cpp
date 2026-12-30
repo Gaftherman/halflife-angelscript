@@ -4066,11 +4066,9 @@ struct Bug15ExcState {
 void TestBug15_FusedPshVPtrAddSiNullThrowStackPointer() {
     const JitMode modes[] = {JitMode::SafeFast, JitMode::AdaptiveAuto, JitMode::MaxPerf};
     for (JitMode mode : modes) {
-        asIScriptEngine* engine = asCreateScriptEngine();
-        Require(engine != nullptr, "bug15 engine");
-        ScriptJitManager jit;
-        jit.Attach(*engine, ScriptJitManager::MakePreset(mode));
-        auto* mod = engine->GetModule("bug15", asGM_ALWAYS_CREATE);
+        TestEnv env;
+        env.Init(mode);
+        auto* mod = env.engine->GetModule("bug15", asGM_ALWAYS_CREATE);
         const char* src = "class Bar {}\n"
                           "class Foo { Bar@ Bar; }\n"
                           "void Main() {\n"
@@ -4085,7 +4083,7 @@ void TestBug15_FusedPshVPtrAddSiNullThrowStackPointer() {
         Require(mod->Build() >= 0, "bug15 build");
         auto* fn = mod->GetFunctionByDecl("void Main()");
         Require(fn != nullptr, "bug15 fn");
-        auto* ctx = engine->CreateContext();
+        auto* ctx = env.engine->CreateContext();
         Require(ctx != nullptr, "bug15 ctx");
         Bug15ExcState st;
         Require(ctx->SetExceptionCallback(asMETHOD(Bug15ExcState, OnException), &st, asCALL_THISCALL) >= 0,
@@ -4095,9 +4093,7 @@ void TestBug15_FusedPshVPtrAddSiNullThrowStackPointer() {
         Require(r == asEXECUTION_FINISHED, "bug15 execute");
         Require(st.seen && st.ok && st.count == 1000, "bug15 invariant: " + st.failReason);
         ctx->Release();
-        jit.DetachBeforeEngineShutdown();
-        engine->ShutDownAndRelease();
-        jit.ResetAfterEngineShutdown();
+        env.Shutdown();
     }
     std::cout << "[stage19_hardening] TestBug15_FusedPshVPtrAddSiNullThrowStackPointer PASS\n";
 }
